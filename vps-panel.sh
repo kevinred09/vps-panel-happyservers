@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v3.6.2 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v3.7.0 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
 #  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN, WireGuard y Psiphon
@@ -91,6 +91,14 @@
 #  corrige el aviso "cannot stat health.list.tmp". El diagnostico de red cuenta las perdidas UDP
 #  despues de reiniciar los servicios y, con la CPU llena, muestra que programas la usan.
 #
+#  3.7.0: PAGINA WEB DE CUENTAS (PREPARACION DEL SISTEMA > 29). Una sola pagina para todas tus VPS: tus
+#  clientes crean su usuario y contrasena, los cambian y ven cuando vence su cuenta; el visitante elige el
+#  servidor y la cuenta se crea en esa VPS. En la VPS donde va la pagina: opcion 1 (instalar) y opcion 3
+#  (codigo de conexion). En cada VPS nueva: opcion 2 y pegar el codigo (sirve una sola vez). Sin dominio la
+#  pagina se abre con http://IP:8443; con dominio (Cloudflare) ver DIRECCIONES Y ESTADO. Al actualizar el
+#  panel, la pagina se actualiza sola la proxima vez que se abre. Todo el codigo esta en el bloque
+#  "PAGINA WEB DE CUENTAS" (al final del archivo); lo demas del panel no cambia.
+#
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
 #    VPSPANEL_COLOR=256 vpspanel       terminal sin colores de 24 bits (aproximado)
@@ -104,7 +112,7 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=3.6.2
+VERSION=3.7.0
 PREP_V=3          # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
@@ -4926,6 +4934,7 @@ uninstall_all() {
   fi
   [[ -x /usr/local/bin/vps-fw ]] && { /usr/local/bin/vps-fw udpclean "$PORT_UDP"; /usr/local/bin/vps-fw clear; }
   systemctl daemon-reload
+  web_purge                                      # la pagina web de cuentas (si estaba instalada)
   rm -rf /etc/udp-custom
   rm -f /usr/local/bin/{vps-ws.py,vps-proxy.py,vps-probe,vps-fw,vps-sessions,vps-limiter,vps-cleanup,vps-rollback,vps-netopt,badvpn-udpgw,dnstt-server,psiphond,wireguard-go}
   rm -f /etc/systemd/system/vps-netopt.service "$NETOPT_CONF" "$NETOPT_MODS" "$NETOPT_HASH" "$UDP_RESERVA"
@@ -6507,6 +6516,8 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
       "$GRN" "[27]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$(onoff autodel_on)"
     printf ' %26s%s%4s%s %s>%s %sAUTO-REPARAR%s %s\n' '' \
       "$GRN" "[28]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$(onoff watchdog_on)"
+    printf ' %26s%s%4s%s %s>%s %sPAGINA WEB%s %s\n' '' \
+      "$GRN" "[29]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$(onoff web_on)"
     line_eq
     SVC_ON=()
     ask o || return
@@ -6527,6 +6538,7 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
       26) toggle_autostart ;;
       27) toggle_autodel ;;
       28) toggle_watchdog ;;
+      29) menu_web; continue ;;
       *)  if [[ $o =~ ^[0-9]+$ ]] && (( o >= 1 && o <= ${#PROTO_KEYS[@]} )); then
             proto_menu "${PROTO_KEYS[o-1]}" "${PROTO_NAMES[o-1]}"
           fi
@@ -6726,6 +6738,7 @@ main() {
   banner_migrate
   helpers_update
   panel_unlock
+  web_refresh                     # si el panel trae una pagina web nueva, la actualiza
   case "${1:-}" in
     --install-all) data_recover; default_name; INSTALL_AUTO=1; netopt_update quiet; install_all; exit 0 ;;
     --restore)     [[ -n ${2:-} ]] || { usage; exit 1; }
@@ -6747,6 +6760,6203 @@ main() {
   fi
   netopt_update                                   # optimizacion de red: primera vez o version nueva
   main_menu
+}
+
+
+# ======================================================================================
+#  PAGINA WEB DE CUENTAS  (PREPARACION DEL SISTEMA > [29] PAGINA WEB)
+#
+#  Una pagina web donde tus clientes crean su usuario y contrasena, los cambian y ven cuando
+#  vence su cuenta. Es UNA sola pagina para todas tus VPS:
+#    - En la VPS donde va la pagina:   [1] INSTALAR LA PAGINA   y   [3] CODIGO PARA OTRA VPS
+#    - En cada VPS nueva:              [2] CONECTAR ESTA VPS A UNA PAGINA   (pega el codigo)
+#  El visitante elige el servidor y la cuenta se crea en esa VPS, con los mismos archivos y el
+#  mismo candado que usa este panel. La pagina corre como el usuario "vpsweb" (sin permisos) y solo
+#  puede llamar por sudo al ayudante /usr/local/bin/vps-webctl, sin argumentos. Las VPS conectadas
+#  son las que llaman a la pagina (no abren ningun puerto) y comprueban su certificado con la huella
+#  que lleva el codigo antes de enviar nada. El codigo sirve una sola vez y vence solo.
+#  Todo vive fuera de /etc/vpspanel: actualizar, reinstalar o restaurar el panel no lo toca. Al abrir
+#  el panel, si trae una version nueva de la pagina, la actualiza sola (el servicio se reinicia).
+# ======================================================================================
+WEB_V=bb28a221e952               # version de los archivos de la pagina que trae este panel
+WEB_USER=vpsweb
+WEB_OPT=/opt/vpsweb
+WEB_ETC=/etc/vpsweb
+WEB_VAR=/var/lib/vpsweb
+WEB_HELPER=/usr/local/bin/vps-webctl
+WEB_FWTOOL=/usr/local/bin/vpsweb-fw
+WEB_SUDOERS=/etc/sudoers.d/vpsweb
+WEB_UNIT=/etc/systemd/system/vpsweb.service
+WEB_NODE_UNIT=/etc/systemd/system/vpsweb-node.service
+WEB_PORT_DEF=8443
+WEB_PY=''
+
+# ---- Estado ----------------------------------------------------------------------------
+web_role() {   # central (la pagina esta en esta VPS) | node (esta VPS se conecta a una pagina) | nada
+  local r=''
+  { IFS= read -r r < "$WEB_ETC/role"; } 2>/dev/null
+  case $r in central|node) printf '%s' "$r"; return 0 ;; esac
+  # instalada antes con vpsweb-install.sh: es la pagina central
+  if [[ -f $WEB_ETC/vpsweb.conf && -f $WEB_UNIT ]]; then printf 'central'; fi
+  return 0
+}
+
+web_on() {   # 0 si la pagina (o la conexion con ella) esta funcionando
+  case $(web_role) in
+    central) systemctl is-active --quiet vpsweb ;;
+    node)    systemctl is-active --quiet vpsweb-node ;;
+    *)       return 1 ;;
+  esac
+}
+
+web_py() {   # deja en WEB_PY la ruta de python3
+  [[ -n $WEB_PY && -x $WEB_PY ]] && return 0
+  WEB_PY=$(command -v python3) || { WEB_PY=''; return 1; }
+  return 0
+}
+
+web_admin() { web_py && "$WEB_PY" -I "$WEB_OPT/server.py" admin "$@"; }   # ordenes de la pagina (como root; ella baja sus permisos)
+web_node()  { web_py && "$WEB_PY" -I "$WEB_OPT/node.py" "$@"; }           # ordenes de la conexion con la pagina
+
+web_conf_get() {   # CLAVE -> valor en /etc/vpsweb/vpsweb.conf
+  local v
+  v=$(sed -n "s/^$1=//p" "$WEB_ETC/vpsweb.conf" 2>/dev/null | head -n 1 | tr -d '\r')
+  case $v in \"*\") v=${v#\"}; v=${v%\"} ;; \'*\') v=${v#\'}; v=${v%\'} ;; esac
+  printf '%s' "$v"
+}
+
+web_conf_set() {   # CLAVE VALOR  (el valor puede llevar cualquier caracter menos saltos de linea)
+  local k=$1 v=${2//[$'\r\n']/} f=$WEB_ETC/vpsweb.conf tmp l found=0
+  tmp=$(mktemp "$f.tmp.XXXXXX") || return 1
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l == "$k="* ]]; then
+      (( found )) || printf '%s=%s\n' "$k" "$v"
+      found=1
+    else
+      printf '%s\n' "$l"
+    fi
+  done < "$f" > "$tmp"
+  (( found )) || printf '%s=%s\n' "$k" "$v" >> "$tmp"
+  chmod 640 "$tmp" && chown "root:$WEB_USER" "$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
+web_conf_ensure() {   # CLAVE VALOR  ->  agrega la clave si falta (no cambia la que ya esta)
+  grep -q "^$1=" "$WEB_ETC/vpsweb.conf" 2>/dev/null && return 0
+  web_conf_set "$1" "$2"
+}
+
+web_ago() {   # segundos desde 1970 -> "hace 5 min"
+  local t=${1:-0} now d
+  if ! [[ $t =~ ^[0-9]+$ ]] || (( t <= 0 )); then printf 'nunca'; return 0; fi
+  printf -v now '%(%s)T' -1
+  d=$(( now - t )); (( d < 0 )) && d=0
+  if   (( d < 60 ));    then printf 'hace %d s' "$d"
+  elif (( d < 3600 ));  then printf 'hace %d min' $(( d / 60 ))
+  elif (( d < 86400 )); then printf 'hace %d h' $(( d / 3600 ))
+  else                       printf 'hace %d d' $(( d / 86400 ))
+  fi
+}
+
+# ---- Escritura de archivos -----------------------------------------------------------------
+web_put() {   # RUTA MODO DUENO:GRUPO  (el contenido llega por la entrada estandar; escritura atomica)
+  local dst=$1 mode=$2 own=$3 tmp
+  mkdir -p "$(dirname "$dst")" || { err "No pude crear $(dirname "$dst")"; return 1; }
+  tmp=$(mktemp "$dst.tmp.XXXXXX") || { err "No pude escribir en $(dirname "$dst")"; return 1; }
+  cat > "$tmp" || { rm -f "$tmp"; err "Error al escribir $dst"; return 1; }
+  chmod "$mode" "$tmp" && chown "$own" "$tmp" || { rm -f "$tmp"; err "No pude dar permisos a $dst"; return 1; }
+  mv -f "$tmp" "$dst" || { rm -f "$tmp"; err "No pude dejar $dst en su lugar"; return 1; }
+}
+
+web_b64put() {   # igual que web_put, pero el contenido llega en base64
+  local tmp rc
+  tmp=$(mktemp) || { err "No pude crear un archivo temporal"; return 1; }
+  if ! base64 -d > "$tmp" 2>/dev/null || [[ ! -s $tmp ]]; then
+    rm -f "$tmp"; err "Archivo interno danado ($1): descarga el panel otra vez."; return 1
+  fi
+  web_put "$@" < "$tmp"; rc=$?
+  rm -f "$tmp"
+  return $rc
+}
+
+web_emit_node_py() {   # escribe en la salida el programa de la conexion (se usa para revisar el codigo y para instalarlo)
+  cat <<'__VPSWEB_FILE_NODE_PY__'
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+# VPS WEB 1.1 - agente de una VPS conectada a la pagina (solo biblioteca estandar de Python 3.8 o mas nueva)
+#
+# Esta VPS NO abre ningun puerto para esto: es ella la que llama a la pagina (/node/poll, una espera larga),
+# recibe una operacion de cuentas (crear, entrar, cambiar clave o usuario), la ejecuta con el ayudante
+# /usr/local/bin/vps-webctl (por sudo, igual que la pagina local) y devuelve el resultado (/node/result).
+# La conexion va por TLS y comprueba la huella del certificado de la pagina (la trae el codigo de conexion):
+# nunca manda el token a un servidor que no sea el de la pagina.
+#
+#   node.py connect CODIGO [--name NOMBRE]   canjea el codigo de conexion (un solo uso) y guarda la conexion
+#   node.py run                              servicio: espera trabajo de la pagina y lo ejecuta
+#   node.py status                           CLAVE=valor con el estado de la conexion
+#   node.py forget                           olvida la conexion (esta VPS deja de recibir trabajo)
+import base64
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import pwd
+import re
+import shlex
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+
+VERSION = "1.1"
+SVC_USER = "vpsweb"
+STATE_DIR = os.environ.get("VPSWEB_STATE", "/var/lib/vpsweb")
+HELPER_CMD = shlex.split(os.environ.get("VPSWEB_HELPER", "sudo -n /usr/local/bin/vps-webctl"))
+CFG_FILE = os.path.join(STATE_DIR, "node.json")
+STATUS_FILE = os.path.join(STATE_DIR, "node.status")
+POLL_SECS = 25
+
+# Operaciones permitidas y los campos que se aceptan de cada una (s = texto, i = entero).
+SCHEMA = {
+    "create": {"user": "s", "pass": "s", "days": "i", "limit": "i"},
+    "login": {"user": "s", "pass": "s"},
+    "info": {"user": "s"},
+    "passwd": {"user": "s", "pass": "s"},
+    "rename": {"user": "s", "new": "s"},
+}
+
+
+class PinError(Exception):
+    pass
+
+
+class CodeError(Exception):
+    pass
+
+
+def log(msg):
+    try:
+        sys.stderr.write(re.sub(r"[^\x20-\x7e]", "?", str(msg)) + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def b64d(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def drop_privileges():
+    if os.geteuid() != 0:
+        return
+    try:
+        info = pwd.getpwnam(SVC_USER)
+    except KeyError:
+        return
+    os.setgroups([])
+    os.setgid(info.pw_gid)
+    os.setuid(info.pw_uid)
+    os.umask(0o077)
+
+
+# ------------------------------------------------------------------ codigo de conexion y archivos
+def parse_code(code):
+    """VW1.<base64(direccion|puerto|huella|secreto)>.<4 hex de control>  ->  (direccion, puerto, huella, secreto)."""
+    code = re.sub(r"\s+", "", code or "")
+    m = re.fullmatch(r"VW1\.([A-Za-z0-9_-]{20,400})\.([0-9a-f]{4})", code)
+    if not m:
+        raise CodeError("formato")
+    try:
+        payload = b64d(m.group(1)).decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        raise CodeError("formato")
+    if hashlib.sha256(payload.encode("ascii")).hexdigest()[:4] != m.group(2):
+        raise CodeError("copia")           # faltan o sobran caracteres: se copio mal
+    parts = payload.split("|")
+    if len(parts) != 4:
+        raise CodeError("formato")
+    addr, port, fp, secret = parts
+    if not (re.fullmatch(r"[A-Za-z0-9.:_-]{1,253}", addr) and port.isdigit() and 1 <= int(port) <= 65535
+            and re.fullmatch(r"[0-9a-f]{32}", fp) and re.fullmatch(r"[A-Za-z0-9_-]{16,64}", secret)):
+        raise CodeError("formato")
+    return addr, int(port), fp, secret
+
+
+def write_json(path, obj):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read_json(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+        return obj if isinstance(obj, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def load_cfg():
+    c = read_json(CFG_FILE)
+    if not c:
+        return None
+    ok = (isinstance(c.get("a"), str) and isinstance(c.get("p"), int) and not isinstance(c.get("p"), bool)
+          and isinstance(c.get("f"), str) and isinstance(c.get("id"), str) and isinstance(c.get("t"), str))
+    return c if ok else None
+
+
+# ------------------------------------------------------------------ conexion con la pagina
+def open_conn(cfg, timeout):
+    """Conexion TLS hacia la pagina. No usa autoridades de certificados: exige que la huella sea la del codigo."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    conn = http.client.HTTPSConnection(cfg["a"], cfg["p"], timeout=timeout, context=ctx)
+    try:
+        conn.connect()
+        der = conn.sock.getpeercert(binary_form=True)
+        if not der or not hmac.compare_digest(hashlib.sha256(der).hexdigest()[:32], cfg["f"]):
+            raise PinError("la huella del certificado no coincide")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def call(cfg, path, body, timeout, token=None, on_connect=None):
+    conn = open_conn(cfg, timeout)
+    try:
+        if on_connect is not None:
+            on_connect()
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Content-Length": str(len(data)), "Connection": "close"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        conn.request("POST", path, body=data, headers=headers)
+        r = conn.getresponse()
+        raw = r.read(65536)
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            obj = {}
+        return r.status, (obj if isinstance(obj, dict) else {}), r.getheader("Retry-After")
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------------ conectar
+def opt(args, name, default=None):
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith(name + "="):
+            return a[len(name) + 1:]
+    return default
+
+
+def code_arg(args):
+    """El codigo va como argumento, o por la entrada estandar si el argumento es "-" (asi no se ve en la lista de procesos)."""
+    code = [a for a in args if not a.startswith("--")]
+    name = opt(args, "--name", "")
+    if name:
+        code = [a for a in code if a != name]
+    if code and code[0] == "-":
+        return sys.stdin.readline(1024).strip()
+    return code[0] if code else ""
+
+
+def cmd_connect(args):
+    """Salida: CLAVE=valor. OK=1 si quedo conectada; si no, ERR=<motivo>."""
+    drop_privileges()
+    name = opt(args, "--name", "")
+    try:
+        addr, port, fp, secret = parse_code(code_arg(args))
+    except CodeError as e:
+        print("ERR=%s" % e)
+        return 2
+    cfg = {"a": addr, "p": port, "f": fp}
+    try:
+        status, obj, _ = call(cfg, "/node/register", {"code": secret, "name": name, "ver": VERSION}, 20)
+    except PinError:
+        print("ERR=huella")
+        return 3
+    except (OSError, ssl.SSLError, http.client.HTTPException) as e:
+        print("ERR=red")
+        print("MSG=%s" % re.sub(r"[^\x20-\x7e]", "?", str(e))[:160])
+        return 4
+    if status == 200 and obj.get("ok") is True and isinstance(obj.get("id"), str) and isinstance(obj.get("token"), str):
+        cfg.update({"id": obj["id"], "t": obj["token"], "n": str(obj.get("name") or "")[:24]})
+        try:
+            write_json(CFG_FILE, cfg)
+            write_json(STATUS_FILE, {"ts": int(time.time()), "state": "ok", "err": ""})
+        except OSError as e:
+            print("ERR=disco")
+            print("MSG=%s" % e)
+            return 6
+        print("OK=1")
+        print("ID=%s" % obj["id"])
+        print("NAME=%s" % cfg["n"])
+        return 0
+    err = obj.get("error")
+    if err == "node_code":
+        print("ERR=codigo_vencido")
+    elif err == "rate":
+        print("ERR=limite")
+    elif status == 404:
+        print("ERR=sin_pagina")
+    else:
+        print("ERR=rechazado")
+        print("MSG=%s %s" % (status, err))
+    return 5
+
+
+def cmd_show(args):
+    """Revisa un codigo SIN conectar. Salida: ADDR= y PORT=, o ERR=<motivo> (formato, copia)."""
+    try:
+        addr, port, _fp, _secret = parse_code(code_arg(args))
+    except CodeError as e:
+        print("ERR=%s" % e)
+        return 2
+    print("ADDR=%s" % addr)
+    print("PORT=%d" % port)
+    return 0
+
+
+def cmd_forget(args):
+    drop_privileges()
+    for p in (CFG_FILE, STATUS_FILE):
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+    print("OK=1")
+    return 0
+
+
+def cmd_status(args):
+    drop_privileges()
+    cfg = load_cfg()
+    if not cfg:
+        print("CONFIGURED=0")
+        return 0
+    print("CONFIGURED=1")
+    print("ADDR=%s" % re.sub(r"[^A-Za-z0-9.:_-]", "", cfg["a"]))
+    print("PORT=%d" % cfg["p"])
+    print("ID=%s" % re.sub(r"[^a-z0-9]", "", cfg["id"]))
+    print("NAME=%s" % re.sub(r"[^\w .+()\-]", "", str(cfg.get("n", ""))))
+    st = read_json(STATUS_FILE) or {}
+    ts = st.get("ts") if isinstance(st.get("ts"), (int, float)) and not isinstance(st.get("ts"), bool) else 0
+    print("STATE=%s" % (st.get("state") if st.get("state") in ("ok", "error", "revoked", "pin") else "unknown"))
+    print("AGE=%d" % (int(time.time() - ts) if ts else -1))
+    print("ERR=%s" % re.sub(r"[^\x20-\x7e]", "?", str(st.get("err") or ""))[:160])
+    return 0
+
+
+# ------------------------------------------------------------------ servicio
+_last = {"state": None, "t": 0.0}
+
+
+def set_status(state, err=""):
+    """Deja el estado en un archivo para que el panel lo muestre (se reescribe si cambia o cada minuto)."""
+    now = time.time()
+    if _last["state"] == (state, err) and now - _last["t"] < 60:
+        return
+    _last["state"], _last["t"] = (state, err), now
+    try:
+        write_json(STATUS_FILE, {"ts": int(now), "state": state, "err": err})
+    except OSError:
+        pass
+
+
+def clean_req(op, req):
+    """Solo pasan los campos esperados de la operacion, con su tipo y tamano; todo lo demas se descarta."""
+    schema = SCHEMA.get(op)
+    if schema is None or not isinstance(req, dict) or req.get("op") != op:
+        return None
+    out = {"op": op}
+    for k, kind in schema.items():
+        if k not in req:
+            continue
+        v = req[k]
+        if kind == "s":
+            if not isinstance(v, str) or len(v) > 128 or "\x00" in v:
+                return None
+        else:
+            if isinstance(v, bool) or not isinstance(v, int) or abs(v) > 10 ** 7:
+                return None
+        out[k] = v
+    return out
+
+
+def helper(req):
+    try:
+        p = subprocess.run(HELPER_CMD, input=json.dumps(req).encode("utf-8"), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=45)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "busy"}
+    except OSError as e:
+        log("ayudante: no se pudo ejecutar (%s)" % e)
+        return {"ok": False, "error": "helper"}
+    if p.stderr.strip():
+        log("ayudante: " + p.stderr.decode("utf-8", "replace").strip()[:300].replace("\n", " | "))
+    try:
+        out = json.loads(p.stdout.decode("utf-8"))
+        if isinstance(out, dict) and len(p.stdout) <= 8192:
+            return out
+    except ValueError:
+        pass
+    return {"ok": False, "error": "helper"}
+
+
+def do_job(cfg, job, slot):
+    try:
+        jid, op = job.get("id"), job.get("op")
+        if not (isinstance(jid, str) and re.fullmatch(r"[0-9a-f]{16}", jid)):
+            return
+        req = clean_req(op, job.get("req"))
+        res = helper(req) if req is not None else {"ok": False, "error": "bad_request"}
+        for attempt in range(3):
+            try:
+                call(cfg, "/node/result", {"id": jid, "res": res, "ver": VERSION}, 15, cfg["t"])
+                return
+            except (OSError, ssl.SSLError, http.client.HTTPException, PinError) as e:
+                log("no se pudo entregar el resultado (%s)" % e)
+                time.sleep(1)
+    except Exception as e:                      # un trabajo con problemas nunca debe tumbar el servicio
+        log("error en un trabajo: %r" % (e,))
+    finally:
+        slot.release()
+
+
+def cmd_run(args):
+    slots = threading.BoundedSemaphore(4)
+    backoff = 1
+    cfg = None
+    while True:
+        if cfg is None:
+            cfg = load_cfg()
+            if cfg is None:
+                time.sleep(15)
+                continue
+            log("conectando con la pagina %s:%d como %s" % (cfg["a"], cfg["p"], cfg["id"]))
+        slots.acquire()
+        started = False
+        try:
+            status, obj, retry = call(cfg, "/node/poll", {"wait": POLL_SECS, "ver": VERSION}, POLL_SECS + 15, cfg["t"],
+                                      on_connect=lambda: set_status("ok"))
+            if status == 200 and obj.get("ok") is True:
+                set_status("ok")
+                backoff = 1
+                job = obj.get("job")
+                if isinstance(job, dict):
+                    threading.Thread(target=do_job, args=(cfg, job, slots), daemon=True).start()
+                    started = True
+                continue
+            if status == 401:
+                set_status("revoked", "la pagina ya no reconoce esta VPS (la quitaron o cambiaron su configuracion)")
+                log("la pagina rechazo el token: esta VPS fue quitada. Se vuelve a intentar en 5 minutos.")
+                time.sleep(300)
+                cfg = None
+                continue
+            wait = backoff
+            if status == 429 and retry and str(retry).isdigit():
+                wait = max(wait, min(int(retry), 600))
+            set_status("error", "la pagina contesto %s" % status)
+            time.sleep(wait)
+            backoff = min(60, backoff * 2)
+        except PinError:
+            set_status("pin", "el certificado de la pagina cambio: hay que conectar de nuevo con un codigo nuevo")
+            log("la huella del certificado no coincide con la del codigo; no se envia nada")
+            time.sleep(60)
+        except (OSError, ssl.SSLError, http.client.HTTPException, socket.timeout) as e:
+            set_status("error", "sin conexion con la pagina")
+            log("sin conexion con la pagina (%s)" % e)
+            time.sleep(backoff)
+            backoff = min(60, backoff * 2)
+        finally:
+            if not started:
+                slots.release()
+
+
+def main(argv):
+    cmd = argv[0] if argv else ""
+    if cmd == "connect":
+        return cmd_connect(argv[1:])
+    if cmd == "run":
+        return cmd_run(argv[1:])
+    if cmd == "status":
+        return cmd_status(argv[1:])
+    if cmd == "forget":
+        return cmd_forget(argv[1:])
+    if cmd == "show":
+        return cmd_show(argv[1:])
+    sys.stderr.write("uso: node.py connect CODIGO [--name NOMBRE] | show CODIGO | run | status | forget\n")
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
+__VPSWEB_FILE_NODE_PY__
+}
+
+web_deps() {   # python3 (3.8 o mas), sudo, openssl y base64: lo que falte se instala con apt
+  local -a miss=()
+  command -v python3 >/dev/null 2>&1 || miss+=(python3)
+  { command -v sudo >/dev/null 2>&1 && command -v visudo >/dev/null 2>&1; } || miss+=(sudo)
+  command -v openssl >/dev/null 2>&1 || miss+=(openssl)
+  if (( ${#miss[@]} )); then
+    apt_i "${miss[@]}" || { err "No pude instalar: ${miss[*]}"; return 1; }
+  fi
+  WEB_PY=''
+  web_py || { err "No encuentro python3."; return 1; }
+  "$WEB_PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' ||
+    { err "Hace falta Python 3.8 o mas nuevo (aqui hay $("$WEB_PY" -V 2>&1))."; return 1; }
+  command -v base64 >/dev/null 2>&1 || { err "Falta el programa base64 (paquete coreutils)."; return 1; }
+  return 0
+}
+
+web_make_user() {
+  local uid sh=/usr/sbin/nologin
+  if id "$WEB_USER" >/dev/null 2>&1; then
+    uid=$(id -u "$WEB_USER")
+    if (( uid >= 1000 )); then
+      err "El usuario $WEB_USER ya existe con UID $uid y el panel lo tomaria por una cuenta VPN. Borralo o renombralo y repite."
+      return 1
+    fi
+    return 0
+  fi
+  [[ -x $sh ]] || sh=/bin/false
+  getent group "$WEB_USER" >/dev/null 2>&1 || groupadd --system "$WEB_USER" 2>/dev/null || groupadd -r "$WEB_USER" ||
+    { err "No pude crear el grupo $WEB_USER"; return 1; }
+  useradd --system --gid "$WEB_USER" --no-create-home --home-dir "$WEB_VAR" --shell "$sh" "$WEB_USER" 2>/dev/null ||
+    useradd -r -g "$WEB_USER" -M -d "$WEB_VAR" -s "$sh" "$WEB_USER" || { err "No pude crear el usuario $WEB_USER"; return 1; }
+  return 0
+}
+
+web_make_dirs() {   # central | node
+  install -d -m 755 -o root -g root "$WEB_OPT" || { err "No pude crear $WEB_OPT"; return 1; }
+  install -d -m 750 -o root -g "$WEB_USER" "$WEB_ETC" || { err "No pude crear $WEB_ETC"; return 1; }
+  install -d -m 700 -o "$WEB_USER" -g "$WEB_USER" "$WEB_VAR" || { err "No pude crear $WEB_VAR"; return 1; }
+  if [[ $1 == central ]]; then
+    install -d -m 755 -o root -g root "$WEB_OPT/static" "$WEB_OPT/static/fonts" || { err "No pude crear $WEB_OPT/static"; return 1; }
+    install -d -m 750 -o root -g "$WEB_USER" "$WEB_ETC/tls" || { err "No pude crear $WEB_ETC/tls"; return 1; }
+  fi
+  return 0
+}
+
+web_write_conf() {   # PUERTO
+  local fresh=0 nm
+  if [[ ! -f $WEB_ETC/vpsweb.conf ]]; then
+    fresh=1
+    web_put "$WEB_ETC/vpsweb.conf" 640 "root:$WEB_USER" <<'__VPSWEB_FILE_CONF__' || return 1
+# VPS WEB - configuración de la página de cuentas
+# Después de cambiar algo, aplica los cambios con:  systemctl restart vpsweb
+
+# Puerto donde atiende (HTTP y HTTPS en el MISMO puerto).
+# Si tu dominio pasa por Cloudflare (nube naranja), usa un puerto que Cloudflare acepte para HTTPS:
+# 443, 2053, 2083, 2087, 2096 u 8443.
+PORT=8443
+
+# Dirección donde escucha. 0.0.0.0 = IPv4. Usa :: para IPv4 e IPv6.
+BIND=0.0.0.0
+
+# Título de la página.
+SITE_NAME=Cuenta VPN
+
+# Los usuarios que se generan solos empiezan así (por ejemplo vpn48213).
+USER_PREFIX=vpn
+
+# Duración (días) y conexiones a la vez de las cuentas nuevas.
+DEFAULT_DAYS=30
+DEFAULT_LIMIT=1
+
+# 1 = el formulario deja elegir usuario, contraseña, días y conexiones (modo prueba, sin restricciones).
+# 0 = solo se pueden elegir usuario y contraseña; días y conexiones salen de los valores de arriba.
+ALLOW_CHOOSE=1
+
+# Máximo de días que se pueden pedir.
+MAX_DAYS=3650
+
+# Código de acceso para poder crear cuentas.
+# Vacío = cualquiera que tenga el enlace puede crear cuentas.
+REG_CODE=
+
+# Cuentas que una misma IP puede crear por hora (0 = sin límite).
+CREATE_PER_HOUR=60
+
+# Horas que dura la sesión iniciada en la página.
+SESSION_HOURS=168
+
+# Nombre de ESTA VPS en la lista de servidores de la página (cuando hay más de una VPS conectada).
+LOCAL_NAME=Servidor 1
+
+# 1 = otras VPS se pueden conectar a esta página con un código (PREPARACIÓN DEL SISTEMA > PÁGINA WEB).
+# 0 = la página solo maneja las cuentas de esta VPS.
+NODES=1
+__VPSWEB_FILE_CONF__
+  fi
+  nm=$(vps_name)
+  if (( fresh )) && [[ -n $nm ]]; then web_conf_set LOCAL_NAME "$nm"; fi
+  web_conf_ensure LOCAL_NAME "${nm:-Servidor 1}"
+  web_conf_ensure NODES 1
+  [[ $(web_conf_get PORT) == "$1" ]] || web_conf_set PORT "$1" || return 1
+  chown "root:$WEB_USER" "$WEB_ETC/vpsweb.conf" && chmod 640 "$WEB_ETC/vpsweb.conf"
+}
+
+web_write_helper() {   # el ayudante que crea y cambia cuentas (root, por sudo)
+  web_put "$WEB_HELPER" 755 root:root <<'__VPSWEB_FILE_HELPER_PY__' || return 1
+#!/usr/bin/python3 -I
+# -*- coding: utf-8 -*-
+# vps-webctl - ayudante con permisos de root de la pagina web (VPS WEB 1.0)
+#
+# El servicio web (usuario "vpsweb") lo llama con sudo. Lee UNA peticion JSON por la entrada
+# estandar y escribe UNA respuesta JSON por la salida estandar.
+#
+# Trabaja con los mismos archivos y el mismo candado que vps-panel.sh (users.db, users.exp y
+# cleanup.lock): asi el panel, vps-cleanup, vps-limiter y la pagina nunca se pisan entre si.
+# Solo toca cuentas "del estilo del panel": estan en users.db, tienen UID 1000-59999 y no tienen
+# shell. Nunca toca root ni cuentas del sistema.
+#
+# Operaciones: create, login, info, passwd, rename
+import datetime
+import errno
+import fcntl
+import grp
+import hmac
+import json
+import os
+import pwd
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+os.environ["LC_ALL"] = "C"
+os.umask(0o077)
+
+BASE = "/etc/vpspanel"
+# Solo para pruebas: ejecutado directamente como root (nunca por sudo) acepta otra carpeta.
+if os.geteuid() == 0 and not os.environ.get("SUDO_USER") and os.environ.get("VPSWEB_TEST_BASE"):
+    BASE = os.environ["VPSWEB_TEST_BASE"]
+USERDB = BASE + "/users.db"      # usuario|clave|vence(AAAA-MM-DD)|limite
+PXDB = BASE + "/users.exp"       # usuario|segundos (vencimiento exacto de las cuentas de prueba)
+LOCKF = BASE + "/cleanup.lock"   # el mismo candado que usa el panel para sus bases
+SESSIONS = "/usr/local/bin/vps-sessions"
+
+NAME_RE = re.compile(r"[a-z_][a-z0-9_-]{2,30}")                  # igual que valid_name del panel
+PASS_RE = re.compile(r"[\x21-\x7b\x7d-\x7e]{4,64}")              # ASCII visible, sin espacios ni '|'
+NOLOGIN = ("/bin/false", "/usr/bin/false", "/usr/sbin/nologin", "/sbin/nologin", "/bin/nologin")
+MAX_DAYS = 3650
+
+
+class Fail(Exception):
+    def __init__(self, code, note=""):
+        Exception.__init__(self, code)
+        self.code = code
+        self.note = note
+
+
+def reply(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=True) + "\n")
+    sys.stdout.flush()
+
+
+def run(cmd, data=None, timeout=30):
+    """Ejecuta un programa SIN shell. Devuelve (codigo, salida, errores)."""
+    try:
+        p = subprocess.run(cmd, input=(data or "").encode("utf-8"), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=timeout)
+        return (p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"))
+    except subprocess.TimeoutExpired:
+        return (124, "", "tiempo agotado")
+    except OSError as e:
+        return (127, "", str(e))
+
+
+# ---------------------------------------------------------------- candado de las bases
+class DbLock(object):
+    """flock exclusivo sobre cleanup.lock (el mismo que DB_LOCK del panel), espera hasta 30 s."""
+
+    def __enter__(self):
+        self.fd = os.open(LOCKF, os.O_RDWR | os.O_CREAT, 0o600)
+        limit = time.time() + 30
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                    os.close(self.fd)
+                    raise
+                if time.time() > limit:
+                    os.close(self.fd)
+                    raise Fail("busy")
+                time.sleep(0.05)
+
+    def __exit__(self, *a):
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+        finally:
+            os.close(self.fd)
+        return False
+
+
+# ---------------------------------------------------------------- bases de cuentas
+def read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def write_atomic(path, text):
+    """Archivo temporal en la misma carpeta y reemplazo de una sola vez (como _db_filter del panel)."""
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def db_lines():
+    ls = read_text(USERDB).split("\n")
+    if ls and ls[-1] == "":
+        ls.pop()
+    return ls
+
+
+def save_db(lines):
+    write_atomic(USERDB, "".join(l + "\n" for l in lines))
+
+
+def find_row(lines, user):
+    for i, l in enumerate(lines):
+        p = l.split("|")
+        if p[0] == user:
+            return i, p
+    return -1, None
+
+
+def px_get(user):
+    for l in read_text(PXDB).split("\n"):
+        p = l.split("|")
+        if len(p) >= 2 and p[0] == user and p[1].isdigit():
+            return int(p[1])
+    return None
+
+
+def px_drop(user, rename_to=None):
+    """Quita (o renombra) la hora exacta de vencimiento de una cuenta de prueba."""
+    text = read_text(PXDB)
+    if not text:
+        return
+    out, changed = [], False
+    for l in text.split("\n"):
+        if l == "":
+            continue
+        p = l.split("|")
+        if p[0] == user:
+            changed = True
+            if rename_to:
+                p[0] = rename_to
+                out.append("|".join(p))
+            continue
+        out.append(l)
+    if changed:
+        write_atomic(PXDB, "".join(x + "\n" for x in out))
+
+
+# ---------------------------------------------------------------- cuentas del sistema
+def sys_user(name):
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        return None
+
+
+def sys_group(name):
+    try:
+        return grp.getgrnam(name)
+    except KeyError:
+        return None
+
+
+def is_panel_acct(name):
+    """Igual que panel_acct del panel: UID normal y sin shell."""
+    pw = sys_user(name)
+    return bool(pw) and 1000 <= pw.pw_uid < 60000 and pw.pw_shell in NOLOGIN
+
+
+def date_plus(days):
+    """AAAA-MM-DD de hoy + dias, calculado con date igual que el panel."""
+    rc, out, _ = run(["date", "-d", "+%d days" % days, "+%F"])
+    out = out.strip()
+    if rc == 0 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", out):
+        return out
+    return (datetime.date.today() + datetime.timedelta(days=days)).isoformat()
+
+
+def midnight_utc(datestr):
+    try:
+        y, m, d = [int(x) for x in datestr.split("-")]
+        return int(datetime.datetime(y, m, d, tzinfo=datetime.timezone.utc).timestamp())
+    except Exception:
+        return None
+
+
+def make_info(user, parts):
+    """Datos de la cuenta. La cuenta vence a las 00:00 UTC de su fecha (como en el panel); las de
+    prueba, a la hora exacta de users.exp."""
+    pw = parts[1] if len(parts) > 1 else ""
+    exp = parts[2] if len(parts) > 2 else ""
+    lim = parts[3] if len(parts) > 3 else ""
+    now = int(time.time())
+    px = px_get(user)
+    eff = px if px is not None else midnight_utc(exp)
+    if eff is None:
+        eff = 0
+    return {
+        "ok": True, "user": user, "pass": pw, "exp": exp, "exp_ts": eff,
+        "exact": px is not None,
+        "days_left": (eff - now) // 86400,          # hacia abajo, igual que days_left del panel
+        "expired": now >= eff,
+        "limit": int(lim) if lim.isdigit() else None,
+    }
+
+
+# ---------------------------------------------------------------- validaciones
+def want_name(v):
+    if not isinstance(v, str) or not NAME_RE.fullmatch(v):
+        raise Fail("bad_user")
+    return v
+
+
+def want_pass(v):
+    if not isinstance(v, str) or not PASS_RE.fullmatch(v):
+        raise Fail("bad_pass")
+    return v
+
+
+def want_int(v, lo, hi, code):
+    if isinstance(v, bool):
+        raise Fail(code)
+    if isinstance(v, str) and re.fullmatch(r"[0-9]{1,6}", v):
+        v = int(v)
+    if not isinstance(v, int) or v < lo or v > hi:
+        raise Fail(code)
+    return v
+
+
+def need_account(user, lines):
+    i, parts = find_row(lines, user)
+    if parts is None or not is_panel_acct(user):
+        raise Fail("not_found")
+    return i, parts
+
+
+def kill_sessions(user):
+    """Corta las conexiones de la cuenta (SSH y Dropbear), como hace el panel al borrarla."""
+    pids = set()
+    if os.path.exists(SESSIONS):
+        rc, out, _ = run([SESSIONS], timeout=25)
+        for line in out.splitlines():
+            f = line.split()
+            if len(f) >= 2 and f[0] == user and f[1].isdigit() and int(f[1]) > 1 and int(f[1]) != os.getpid():
+                pids.add(int(f[1]))
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    run(["pkill", "-KILL", "-u", user])
+
+
+# ---------------------------------------------------------------- operaciones
+def op_create(r):
+    user = want_name(r.get("user"))
+    pw = want_pass(r.get("pass"))
+    days = want_int(r.get("days", 30), 1, MAX_DAYS, "bad_days")
+    limit = want_int(r.get("limit", 1), 1, 999, "bad_limit")
+    with DbLock():
+        lines = db_lines()
+        if find_row(lines, user)[0] >= 0 or sys_user(user) or sys_group(user):
+            raise Fail("exists")
+        exp = date_plus(days)
+        rc, _, err = run(["useradd", "-M", "-s", "/bin/false", "-e", exp, user])
+        if rc != 0:
+            raise Fail("exists" if rc == 9 else "create_failed", err)
+        try:
+            rc, _, err = run(["chpasswd"], "%s:%s\n" % (user, pw))
+            if rc != 0:
+                raise Fail("create_failed", err)
+            px_drop(user)                       # una cuenta normal no tiene hora exacta de vencimiento
+            lines.append("%s|%s|%s|%d" % (user, pw, exp, limit))
+            save_db(lines)
+        except BaseException:
+            run(["userdel", "-f", user])
+            raise
+        return make_info(user, [user, pw, exp, str(limit)])
+
+
+def op_login(r):
+    user, pw = r.get("user"), r.get("pass")
+    fmt_ok = (isinstance(user, str) and NAME_RE.fullmatch(user) is not None
+              and isinstance(pw, str) and 0 < len(pw) <= 128)
+    parts = None
+    if fmt_ok:
+        parts = find_row(db_lines(), user)[1]
+    stored = parts[1] if parts is not None and len(parts) > 1 else "\x00sin-cuenta"
+    given = pw if isinstance(pw, str) else ""
+    same = hmac.compare_digest(stored.encode("utf-8", "surrogateescape"), given.encode("utf-8", "surrogateescape"))
+    if not (fmt_ok and parts is not None and same and is_panel_acct(user)):
+        raise Fail("bad_login")
+    return make_info(user, parts)
+
+
+def op_info(r):
+    user = want_name(r.get("user"))
+    parts = need_account(user, db_lines())[1]
+    return make_info(user, parts)
+
+
+def op_passwd(r):
+    user = want_name(r.get("user"))
+    pw = want_pass(r.get("pass"))
+    with DbLock():
+        lines = db_lines()
+        i, parts = need_account(user, lines)
+        old = parts[1] if len(parts) > 1 else ""
+        rc, _, err = run(["chpasswd"], "%s:%s\n" % (user, pw))
+        if rc != 0:
+            raise Fail("passwd_failed", err)
+        while len(parts) < 4:
+            parts.append("")
+        parts[1] = pw
+        new_lines = list(lines)
+        new_lines[i] = "|".join(parts)
+        try:
+            save_db(new_lines)
+        except BaseException:
+            if PASS_RE.fullmatch(old):          # la base no cambio: la clave del sistema vuelve a la anterior
+                run(["chpasswd"], "%s:%s\n" % (user, old))
+            raise
+        return make_info(user, parts)
+
+
+def rename_system(old, new):
+    for _ in range(4):
+        rc, _, err = run(["usermod", "-l", new, old])
+        if rc == 0:
+            return True
+        if rc != 8:                              # 8 = la cuenta tiene procesos (conexiones) activos
+            sys.stderr.write("usermod -l: %s\n" % err.strip()[:200])
+            return False
+        kill_sessions(old)
+        time.sleep(0.4)
+    return False
+
+
+def op_rename(r):
+    old = want_name(r.get("user"))
+    new = want_name(r.get("new"))
+    if old == new:
+        raise Fail("same")
+    with DbLock():
+        lines = db_lines()
+        i, parts = need_account(old, lines)
+        if find_row(lines, new)[0] >= 0 or sys_user(new) or sys_group(new):
+            raise Fail("exists")
+        if not rename_system(old, new):
+            raise Fail("rename_failed")
+        grp_done = False
+        g, pw_new = sys_group(old), sys_user(new)
+        if g is not None and pw_new is not None and g.gr_gid == pw_new.pw_gid and not sys_group(new):
+            grp_done = run(["groupmod", "-n", new, old])[0] == 0   # el grupo privado sigue al usuario
+        steps = []
+        try:
+            new_parts = [new] + parts[1:]
+            new_lines = list(lines)
+            new_lines[i] = "|".join(new_parts)
+            save_db(new_lines)
+            steps.append("db")
+            px_drop(old, rename_to=new)
+            steps.append("px")
+        except BaseException:
+            try:                                  # volver atras todo lo que se alcanzo a cambiar
+                if "px" in steps:
+                    px_drop(new, rename_to=old)
+                if "db" in steps:
+                    save_db(lines)
+            except Exception:
+                pass
+            if grp_done:
+                run(["groupmod", "-n", old, new])
+            run(["usermod", "-l", old, new])
+            raise
+        return make_info(new, new_parts)
+
+
+OPS = {"create": op_create, "login": op_login, "info": op_info, "passwd": op_passwd, "rename": op_rename}
+
+
+def main():
+    raw = sys.stdin.buffer.read(8192)
+    try:
+        req = json.loads(raw.decode("utf-8"))
+        if not isinstance(req, dict):
+            raise ValueError("no es un objeto")
+    except Exception:
+        return reply({"ok": False, "error": "bad_request"})
+    fn = OPS.get(req.get("op"))
+    if fn is None:
+        return reply({"ok": False, "error": "bad_request"})
+    if os.geteuid() != 0:
+        return reply({"ok": False, "error": "need_root"})
+    if not os.path.isdir(BASE):
+        return reply({"ok": False, "error": "no_panel"})
+    try:
+        out = fn(req)
+    except Fail as e:
+        if e.note:
+            sys.stderr.write("%s: %s\n" % (e.code, e.note.strip()[:300]))
+        out = {"ok": False, "error": e.code}
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        out = {"ok": False, "error": "internal"}
+    reply(out)
+
+
+if __name__ == "__main__":
+    main()
+__VPSWEB_FILE_HELPER_PY__
+  sed -i "1s|^#!.*|#!$WEB_PY -I|" "$WEB_HELPER"
+}
+
+web_write_central_files() {
+  web_put "$WEB_OPT/server.py" 755 root:root <<'__VPSWEB_FILE_SERVER_PY__' || return 1
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+# VPS WEB 1.1 - servidor de la pagina de cuentas (solo biblioteca estandar de Python 3.8 o mas nueva)
+#
+# Corre como el usuario "vpsweb" (sin permisos). Todo lo que toca cuentas del sistema lo pide al
+# ayudante /usr/local/bin/vps-webctl (root) con sudo; este programa nunca lee users.db.
+#
+#   - HTTP y HTTPS en el MISMO puerto (se detecta si la conexion empieza con un saludo TLS).
+#   - Sesion con cookie firmada (HttpOnly, SameSite=Strict); cambiar la clave cierra las demas sesiones.
+#   - Limite de intentos fallidos por IP y por usuario, y de cuentas creadas por hora y por IP.
+#   - Varias VPS: las VPS nuevas se conectan a esta pagina con un codigo de un solo uso. Ellas llaman
+#     (long-poll, TLS fijado al certificado de esta pagina) y reciben las operaciones de cuentas; esta
+#     pagina nunca abre conexiones hacia ellas. La VPS donde corre la pagina es el servidor "local".
+#   - Administracion (la usa el panel, como root):  server.py admin code|nodes|remove|rename|fp|...
+import base64
+import fcntl
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import pwd
+import re
+import secrets
+import shlex
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+VERSION = "1.1"
+
+CONF_FILE = os.environ.get("VPSWEB_CONF", "/etc/vpsweb/vpsweb.conf")
+STATIC_DIR = os.environ.get("VPSWEB_STATIC", "/opt/vpsweb/static")
+STATE_DIR = os.environ.get("VPSWEB_STATE", "/var/lib/vpsweb")
+HELPER_CMD = shlex.split(os.environ.get("VPSWEB_HELPER", "sudo -n /usr/local/bin/vps-webctl"))
+
+DEFAULTS = {
+    "PORT": "8443",                 # puerto (HTTP y HTTPS a la vez)
+    "BIND": "0.0.0.0",              # direccion; "::" para IPv4 e IPv6
+    "SITE_NAME": "Cuenta VPN",      # titulo de la pagina
+    "USER_PREFIX": "vpn",           # prefijo de los usuarios que se generan solos
+    "DEFAULT_DAYS": "30",           # dias de validez por defecto
+    "DEFAULT_LIMIT": "1",           # conexiones simultaneas por defecto
+    "ALLOW_CHOOSE": "1",            # 1 = el formulario deja elegir dias y conexiones (prueba); 0 = no
+    "MAX_DAYS": "3650",             # maximo de dias que se pueden pedir
+    "REG_CODE": "",                 # vacio = cualquiera puede crear cuentas; con valor, pide ese codigo
+    "CREATE_PER_HOUR": "60",        # cuentas que una misma IP puede crear por hora (0 = sin limite)
+    "SESSION_HOURS": "168",         # duracion de la sesion
+    "LOCAL_NAME": "Servidor 1",     # como se llama esta VPS en la lista de servidores de la pagina
+    "NODES": "1",                   # 1 = acepta VPS conectadas con codigo; 0 = solo esta VPS
+    "TLS_CERT": "/etc/vpsweb/tls/cert.pem",
+    "TLS_KEY": "/etc/vpsweb/tls/key.pem",
+}
+
+# Rangos de IP de Cloudflare (https://www.cloudflare.com/ips). Solo si la conexion llega desde uno de
+# ellos se cree en CF-Connecting-IP; si Cloudflare agrega rangos nuevos, simplemente se usa la IP directa.
+CF_NETS = [ipaddress.ip_network(n) for n in (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+    "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+    "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
+    "2a06:98c0::/29", "2c0f:f248::/32")]
+
+NAME_RE = re.compile(r"[a-z_][a-z0-9_-]{2,30}")                 # igual que valid_name del panel
+PASS_RE = re.compile(r"[\x21-\x7b\x7d-\x7e]{4,64}")             # ASCII visible, sin espacios ni '|'
+PW_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"   # sin 0/O/1/l/I
+
+STATUS = {
+    "bad_request": 400, "bad_user": 400, "bad_pass": 400, "bad_days": 400, "bad_limit": 400, "same": 400,
+    "bad_server": 400,
+    "bad_login": 401, "no_session": 401, "not_found": 401, "node_auth": 401,
+    "code": 403, "node_code": 403, "origin": 403, "page": 404, "method": 405, "exists": 409,
+    "length": 411, "big": 413, "ctype": 415, "rate": 429,
+    "internal": 500, "create_failed": 500, "passwd_failed": 500, "rename_failed": 500,
+    "busy": 503, "helper": 503, "need_root": 503, "no_panel": 503, "node_offline": 503, "node_timeout": 504,
+}
+MSG = {
+    "bad_request": "Solicitud no válida.",
+    "bad_user": "Usuario no válido: usa de 3 a 31 caracteres (letras minúsculas, números, _ o -) y empieza con una letra o _.",
+    "bad_pass": "Contraseña no válida: de 4 a 64 caracteres, sin espacios y sin el símbolo |.",
+    "bad_days": "Días no válidos.",
+    "bad_limit": "Conexiones no válidas (de 1 a 999).",
+    "same": "El usuario nuevo es igual al actual.",
+    "bad_login": "Usuario o contraseña incorrectos.",
+    "no_session": "Inicia sesión para continuar.",
+    "not_found": "Esa cuenta ya no existe.",
+    "code": "Código de acceso incorrecto.",
+    "origin": "Solicitud rechazada.",
+    "page": "No encontrado.",
+    "method": "Método no permitido.",
+    "exists": "Ese usuario ya existe. Elige otro.",
+    "length": "Solicitud no válida.",
+    "big": "Solicitud demasiado grande.",
+    "ctype": "Solicitud no válida.",
+    "rate": "Demasiados intentos. Espera un momento y vuelve a intentar.",
+    "internal": "Error interno. Intenta otra vez.",
+    "create_failed": "No se pudo crear la cuenta en el servidor.",
+    "passwd_failed": "No se pudo cambiar la contraseña en el servidor.",
+    "rename_failed": "No se pudo cambiar el usuario (si estaba conectado, vuelve a intentar).",
+    "busy": "El servidor está ocupado. Intenta otra vez en unos segundos.",
+    "helper": "El servidor no pudo completar la operación. Revisa que VPS PANEL siga instalado.",
+    "need_root": "El servidor no pudo completar la operación.",
+    "no_panel": "VPS PANEL no está instalado en este servidor.",
+    "bad_server": "Elige un servidor de la lista.",
+    "node_auth": "No autorizado.",
+    "node_code": "Código de conexión no válido o vencido.",
+    "node_offline": "Ese servidor no está disponible ahora. Inténtalo de nuevo en unos minutos.",
+    "node_timeout": "El servidor tardó demasiado en responder. Inténtalo otra vez.",
+}
+
+SEC_HEADERS = (
+    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                                "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+)
+
+NOCACHE = "no-store"
+LONGCACHE = "public, max-age=604800"
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8", NOCACHE),
+    "/index.html": ("index.html", "text/html; charset=utf-8", NOCACHE),
+    "/app.css": ("app.css", "text/css; charset=utf-8", NOCACHE),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8", NOCACHE),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml", LONGCACHE),
+    "/fonts/b612-400.woff2": ("fonts/b612-400.woff2", "font/woff2", LONGCACHE),
+    "/fonts/b612-700.woff2": ("fonts/b612-700.woff2", "font/woff2", LONGCACHE),
+    "/fonts/b612-mono-400.woff2": ("fonts/b612-mono-400.woff2", "font/woff2", LONGCACHE),
+    "/fonts/b612-mono-700.woff2": ("fonts/b612-mono-700.woff2", "font/woff2", LONGCACHE),
+}
+
+CONF = dict(DEFAULTS)
+SECRET = b""
+TLS_CTX = None
+SLOTS = threading.BoundedSemaphore(100)         # conexiones atendidas a la vez (cada VPS conectada ocupa una)
+HELPER_SLOTS = threading.BoundedSemaphore(6)    # llamadas al ayudante a la vez
+COOKIE = "vw_session"
+
+
+def log(msg):
+    try:
+        sys.stderr.write(re.sub(r"[^\x20-\x7e -￿]", "?", str(msg)) + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ configuracion
+def load_conf(path):
+    conf = dict(DEFAULTS)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k, v = k.strip().upper(), v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                    v = v[1:-1]
+                if k in DEFAULTS:
+                    conf[k] = v
+    except FileNotFoundError:
+        pass
+    return conf
+
+
+def conf_int(key, lo, hi):
+    try:
+        v = int(CONF[key])
+    except ValueError:
+        v = int(DEFAULTS[key])
+    return max(lo, min(hi, v))
+
+
+def load_secret():
+    path = os.path.join(STATE_DIR, "secret")
+    try:
+        with open(path, "rb") as f:
+            s = f.read().strip()
+            if len(s) >= 32:
+                return s
+    except OSError:
+        pass
+    s = secrets.token_hex(32).encode("ascii")
+    try:
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(s + b"\n")
+    except OSError:
+        log("aviso: no se pudo guardar la clave de las sesiones; se cerraran al reiniciar el servicio")
+    return s
+
+
+def make_tls():
+    cert, key = CONF["TLS_CERT"], CONF["TLS_KEY"]
+    if cert and key and os.path.exists(cert) and os.path.exists(key):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(cert, key)
+        try:
+            ctx.set_alpn_protocols(["http/1.1"])
+        except (NotImplementedError, ssl.SSLError):
+            pass
+        return ctx
+    return None
+
+
+# ------------------------------------------------------------------ red / limites
+def parse_ip(s):
+    try:
+        ip = ipaddress.ip_address(str(s).split("%")[0])
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip
+
+
+def from_cloudflare(peer):
+    ip = parse_ip(peer)
+    return ip is not None and any(ip.version == n.version and ip in n for n in CF_NETS)
+
+
+class Window(object):
+    """Cuenta eventos por clave en una ventana de tiempo (en memoria)."""
+
+    def __init__(self, limit, seconds):
+        self.limit, self.seconds = limit, seconds
+        self.hits = {}
+        self.lock = threading.Lock()
+
+    def _prune(self, key, now):
+        q = [t for t in self.hits.get(key, []) if now - t < self.seconds]
+        if q:
+            self.hits[key] = q
+        else:
+            self.hits.pop(key, None)
+        return q
+
+    def wait(self, key):
+        """Segundos que faltan para poder volver a intentar (0 = libre)."""
+        if self.limit <= 0:
+            return 0
+        now = time.time()
+        with self.lock:
+            q = self._prune(key, now)
+            if len(q) < self.limit:
+                return 0
+            return int(self.seconds - (now - q[0])) + 1
+
+    def add(self, key):
+        if self.limit <= 0:
+            return
+        now = time.time()
+        with self.lock:
+            q = self._prune(key, now)
+            q.append(now)
+            self.hits[key] = q
+            if len(self.hits) > 20000:
+                for k in list(self.hits)[:10000]:
+                    self._prune(k, now)
+
+    def reset(self, key):
+        with self.lock:
+            self.hits.pop(key, None)
+
+
+FAIL_IP = Window(30, 600)       # 30 intentos fallidos por IP en 10 minutos
+FAIL_USER = Window(10, 600)     # 10 intentos fallidos por usuario en 10 minutos
+CREATE_WIN = Window(60, 3600)   # se ajusta al arrancar con CREATE_PER_HOUR
+
+
+# ------------------------------------------------------------------ sesion
+def b64e(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+
+def b64d(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def fingerprint(user, pw):
+    return hmac.new(SECRET, ("pw\x00%s\x00%s" % (user, pw)).encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+
+
+def make_token(user, pw, ttl, node=None):
+    body = json.dumps({"u": user, "n": node or LOCAL, "pf": fingerprint(user, pw), "exp": int(time.time()) + ttl},
+                      separators=(",", ":")).encode("utf-8")
+    return b64e(body) + "." + b64e(hmac.new(SECRET, body, hashlib.sha256).digest())
+
+
+def read_token(tok):
+    try:
+        body_b64, sig_b64 = tok.split(".", 1)
+        body, sig = b64d(body_b64), b64d(sig_b64)
+        if not hmac.compare_digest(sig, hmac.new(SECRET, body, hashlib.sha256).digest()):
+            return None
+        data = json.loads(body.decode("utf-8"))
+        if (not isinstance(data, dict) or not isinstance(data.get("u"), str)
+                or not isinstance(data.get("pf"), str) or int(data.get("exp", 0)) < time.time()):
+            return None
+        if not isinstance(data.get("n", LOCAL), str):
+            return None
+        data["n"] = data.get("n", LOCAL)          # las sesiones de la version 1.0 no traen servidor: eran de la local
+        return data
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------------ ayudante root
+def helper(req):
+    with HELPER_SLOTS:
+        try:
+            p = subprocess.run(HELPER_CMD, input=json.dumps(req).encode("utf-8"), stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, timeout=45)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "busy"}
+        except OSError as e:
+            log("ayudante: no se pudo ejecutar (%s)" % e)
+            return {"ok": False, "error": "helper"}
+    if p.stderr.strip():
+        log("ayudante: " + p.stderr.decode("utf-8", "replace").strip()[:300].replace("\n", " | "))
+    try:
+        out = json.loads(p.stdout.decode("utf-8"))
+        if isinstance(out, dict):
+            return out
+    except ValueError:
+        pass
+    return {"ok": False, "error": "helper"}
+
+
+def public(acc, node=None):
+    out = dict((k, acc.get(k)) for k in ("user", "pass", "exp", "exp_ts", "exact", "days_left", "expired"))
+    out["server"] = server_name(node or acc.get("node"))
+    return out
+
+
+def gen_password(n=10):
+    return "".join(secrets.choice(PW_ALPHABET) for _ in range(n))
+
+
+def gen_username():
+    return "%s%05d" % (CONF["USER_PREFIX"], secrets.randbelow(100000))
+
+
+class ApiError(Exception):
+    def __init__(self, code, status=None, retry=None):
+        Exception.__init__(self, code)
+        self.code = code if code in MSG else "internal"
+        self.status = status or STATUS.get(self.code, 400)
+        self.retry = retry
+
+
+def from_helper(res):
+    return ApiError(res.get("error") if isinstance(res.get("error"), str) else "helper")
+
+
+def sget(b, key, maxlen):
+    v = b.get(key, "")
+    if v is None:
+        return ""
+    if not isinstance(v, str) or len(v) > maxlen:
+        raise ApiError("bad_request")
+    return v
+
+
+def to_int(v, default, lo, hi, code):
+    if v is None or v == "":
+        return default
+    if isinstance(v, bool):
+        raise ApiError(code)
+    if isinstance(v, str) and re.fullmatch(r"[0-9]{1,6}", v):
+        v = int(v)
+    if not isinstance(v, int) or v < lo or v > hi:
+        raise ApiError(code)
+    return v
+
+
+# ------------------------------------------------------------------ servidores (varias VPS)
+LOCAL = "local"                 # id de la VPS donde corre la pagina
+SVC_USER = "vpsweb"
+NODE_ID_RE = re.compile(r"n[0-9a-f]{8}")
+NODE_TOKEN_RE = re.compile(r"(n[0-9a-f]{8})\.([A-Za-z0-9_-]{20,64})")
+NODE_OPS = ("create", "login", "info", "passwd", "rename")
+def _env_secs(name, default):       # las variables VPSWEB_* de tiempos son solo para pruebas
+    try:
+        return max(1, min(600, int(os.environ.get(name, default))))
+    except ValueError:
+        return default
+
+
+ONLINE_SECS = _env_secs("VPSWEB_ONLINE_SECS", 35)   # una VPS cuenta como conectada si llamo hace menos de esto
+MAX_NODES = 30                  # VPS conectadas como maximo
+MAX_CODES = 20                  # codigos de conexion pendientes como maximo
+CODE_HOURS = 24                 # validez de un codigo de conexion
+JOB_SECS = _env_secs("VPSWEB_JOB_SECS", 12)         # cuanto espera la pagina la respuesta de una VPS (el navegador corta a los 15 s)
+POLL_SECS = _env_secs("VPSWEB_POLL_SECS", 25)       # cuanto espera una VPS por trabajo antes de volver a llamar
+MAX_QUEUE = 40                  # operaciones en espera por VPS
+NOSAVE = object()
+NODES_FILE = os.path.join(STATE_DIR, "nodes.json")
+USERMAP_FILE = os.path.join(STATE_DIR, "users.map")
+NODE_FAIL = None                # se crea mas abajo (Window)
+
+
+def sha(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def num(v, default=0):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return default
+    return v
+
+
+def clean_name(v, fallback):
+    s = re.sub(r"[^\w .+()\-]", "", str(v if v is not None else ""))
+    s = re.sub(r" +", " ", s).strip()[:24].strip()
+    return s or fallback
+
+
+def clean_ver(v):
+    return re.sub(r"[^0-9A-Za-z._-]", "", str(v if v is not None else ""))[:12]
+
+
+def clean_ip(v):
+    return re.sub(r"[^0-9A-Fa-f.:]", "", str(v if v is not None else ""))[:45]
+
+
+def unique_name(nodes, want, reserved=()):
+    taken = set(str(v.get("name", "")).lower() for v in nodes.values() if isinstance(v, dict))
+    taken.update(str(r).lower() for r in reserved)
+    if want.lower() not in taken:
+        return want
+    for i in range(2, 100):
+        cand = "%s %d" % (want[:20].strip(), i)
+        if cand.lower() not in taken:
+            return cand
+    return want
+
+
+class Registry(object):
+    """VPS conectadas y codigos de conexion pendientes. Es un archivo JSON compartido con "server.py admin"
+    (candado flock + escritura atomica); solo se vuelve a leer cuando cambia."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.RLock()
+        self.data = {"nodes": {}, "codes": {}}
+        self.sig = None
+        self.seen = {}              # id -> ultima vez que llamo (en memoria; al archivo va cada minuto)
+
+    def _read(self):
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            if self.sig is not None:
+                self.data, self.sig = {"nodes": {}, "codes": {}}, None
+            return
+        sig = (st.st_mtime_ns, st.st_size)
+        if sig == self.sig:
+            return
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if not (isinstance(d, dict) and isinstance(d.get("nodes"), dict) and isinstance(d.get("codes"), dict)):
+                raise ValueError("formato")
+        except (OSError, ValueError) as e:
+            log("aviso: no se pudo leer %s (%s); se sigue con lo que habia en memoria" % (self.path, e))
+            self.sig = sig
+            return
+        self.data, self.sig = d, sig
+
+    def _write(self):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        tmp = "%s.tmp%d" % (self.path, os.getpid())
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, separators=(",", ":"), sort_keys=True)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        st = os.stat(self.path)
+        self.sig = (st.st_mtime_ns, st.st_size)
+
+    def mutate(self, fn):
+        """Lee el archivo con candado, aplica fn(data) y lo guarda. fn puede devolver NOSAVE para no escribir."""
+        with self.lock:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            fd = os.open(self.path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.sig = None
+                self._read()
+                out = fn(self.data)
+                if out is not NOSAVE:
+                    self._write()
+                    return out
+                return None
+            finally:
+                os.close(fd)
+
+    # --- consulta
+    def nodes(self):
+        with self.lock:
+            self._read()
+            items = [(k, dict(v)) for k, v in self.data["nodes"].items()
+                     if NODE_ID_RE.fullmatch(k) and isinstance(v, dict) and isinstance(v.get("tok"), str)]
+        items.sort(key=lambda kv: (num(kv[1].get("added")), kv[0]))
+        return items
+
+    def get(self, nid):
+        with self.lock:
+            self._read()
+            v = self.data["nodes"].get(nid) if isinstance(nid, str) else None
+            if isinstance(v, dict) and isinstance(v.get("tok"), str):
+                return dict(v)
+        return None
+
+    def name(self, nid):
+        n = self.get(nid)
+        return clean_name(n.get("name"), "Servidor") if n else "Servidor"
+
+    def auth(self, token):
+        """id de la VPS dueña del token, o None."""
+        m = NODE_TOKEN_RE.fullmatch(token or "")
+        if not m:
+            return None
+        n = self.get(m.group(1))
+        if n is not None and hmac.compare_digest(n["tok"], sha(token)):
+            return m.group(1)
+        return None
+
+    def pending_codes(self):
+        now = time.time()
+        with self.lock:
+            self._read()
+            return sorted(int(num(c.get("exp"))) for c in self.data["codes"].values()
+                          if isinstance(c, dict) and num(c.get("exp")) > now)
+
+    # --- cambios
+    def touch(self, nid, ip, ver):
+        now = time.time()
+        self.seen[nid] = now
+        with self.lock:
+            self._read()
+            n = self.data["nodes"].get(nid)
+            if not isinstance(n, dict):
+                return
+            stale = now - num(n.get("seen")) >= 60 or n.get("ip") != ip or n.get("ver") != ver
+        if not stale:
+            return
+
+        def fn(d):
+            m = d["nodes"].get(nid)
+            if not isinstance(m, dict):
+                return NOSAVE
+            m["seen"], m["ip"], m["ver"] = int(now), ip, ver
+
+        try:
+            self.mutate(fn)
+        except OSError as e:
+            log("aviso: no se pudo guardar el estado de una VPS (%s)" % e)
+
+    def enroll(self, secret, name, ip, ver, reserved=()):
+        """Canjea un codigo de un solo uso por una VPS nueva. Devuelve (id, token, nombre) o None."""
+        h = sha(secret)
+        now = int(time.time())
+
+        def fn(d):
+            codes = d["codes"]
+            for k in [k for k, c in codes.items() if not isinstance(c, dict) or num(c.get("exp")) < now]:
+                del codes[k]
+            if h not in codes or len(d["nodes"]) >= MAX_NODES:
+                return None
+            del codes[h]
+            nid = "n" + secrets.token_hex(4)
+            while nid in d["nodes"]:
+                nid = "n" + secrets.token_hex(4)
+            token = "%s.%s" % (nid, secrets.token_urlsafe(32))
+            nm = unique_name(d["nodes"], clean_name(name, "VPS %d" % (len(d["nodes"]) + 2)), reserved)
+            d["nodes"][nid] = {"name": nm, "tok": sha(token), "added": round(time.time(), 3), "seen": now, "ip": ip, "ver": ver}
+            return (nid, token, nm)
+
+        return self.mutate(fn)
+
+    def new_code(self, hours):
+        secret = secrets.token_urlsafe(18)
+        now = int(time.time())
+        exp = now + int(hours * 3600)
+
+        def fn(d):
+            codes = d["codes"]
+            for k in [k for k, c in codes.items() if not isinstance(c, dict) or num(c.get("exp")) < now]:
+                del codes[k]
+            while len(codes) >= MAX_CODES:
+                del codes[min(codes, key=lambda k: num(codes[k].get("exp")))]
+            codes[sha(secret)] = {"exp": exp}
+
+        self.mutate(fn)
+        return secret, exp
+
+    def drop_codes(self):
+        self.mutate(lambda d: d["codes"].clear())
+
+    def remove(self, nid):
+        def fn(d):
+            return True if d["nodes"].pop(nid, None) is not None else NOSAVE
+        done = bool(self.mutate(fn))
+        self.seen.pop(nid, None)
+        return done
+
+    def rename(self, nid, name, reserved=()):
+        def fn(d):
+            n = d["nodes"].get(nid)
+            if not isinstance(n, dict):
+                return NOSAVE
+            others = dict((k, v) for k, v in d["nodes"].items() if k != nid)
+            n["name"] = unique_name(others, name, reserved)
+            return n["name"]
+        return self.mutate(fn)
+
+
+class UserMap(object):
+    """usuario -> servidor donde se creo la cuenta. Archivo de lineas "usuario|servidor" (la ultima gana;
+    "usuario|" borra). Solo escribe este programa."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.map = {}
+        self.loaded = False
+
+    def load(self):
+        with self.lock:
+            self.map, lines = {}, 0
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        lines += 1
+                        u, _, n = line.rstrip("\n").partition("|")
+                        if not NAME_RE.fullmatch(u):
+                            continue
+                        if n == LOCAL or NODE_ID_RE.fullmatch(n):
+                            self.map[u] = n
+                        else:
+                            self.map.pop(u, None)
+            except OSError:
+                pass
+            self.loaded = True
+            if lines > 2 * len(self.map) + 200:
+                self._rewrite()
+
+    def _rewrite(self):
+        tmp = "%s.tmp%d" % (self.path, os.getpid())
+        try:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                for u, n in sorted(self.map.items()):
+                    f.write("%s|%s\n" % (u, n))
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log("aviso: no se pudo compactar %s (%s)" % (self.path, e))
+
+    def _append(self, line):
+        try:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                f.write(line)
+        except OSError as e:
+            log("aviso: no se pudo guardar %s (%s)" % (self.path, e))
+
+    def get(self, user):
+        with self.lock:
+            return self.map.get(user)
+
+    def set(self, user, node):
+        if not NAME_RE.fullmatch(user or ""):
+            return
+        with self.lock:
+            if self.map.get(user) == node:
+                return
+            self.map[user] = node
+            self._append("%s|%s\n" % (user, node))
+
+    def delete(self, user):
+        with self.lock:
+            if self.map.pop(user, None) is not None:
+                self._append("%s|\n" % user)
+
+
+class Job(object):
+    __slots__ = ("id", "node", "op", "req", "ev", "res", "taken")
+
+    def __init__(self, node, op, req):
+        self.id = secrets.token_hex(8)
+        self.node, self.op, self.req = node, op, req
+        self.ev = threading.Event()
+        self.res = None
+        self.taken = False
+
+
+class Hub(object):
+    """Cola de operaciones por VPS. La pagina deja la operacion aqui; la VPS la recoge con /node/poll y
+    devuelve el resultado con /node/result."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.queues = {}            # id de VPS -> [Job] (aun sin recoger)
+        self.waiting = {}           # id de trabajo -> Job (esperando respuesta)
+        self.polls = {}             # id de VPS -> llamadas esperando trabajo ahora mismo
+
+    def active(self, nid):
+        with self.cond:
+            return self.polls.get(nid, 0) > 0
+
+    def enter(self, nid):
+        with self.cond:
+            self.polls[nid] = self.polls.get(nid, 0) + 1
+
+    def leave(self, nid):
+        with self.cond:
+            n = self.polls.get(nid, 0) - 1
+            if n > 0:
+                self.polls[nid] = n
+            else:
+                self.polls.pop(nid, None)
+
+    def submit(self, nid, op, req, timeout):
+        job = Job(nid, op, req)
+        with self.cond:
+            q = self.queues.setdefault(nid, [])
+            if len(q) >= MAX_QUEUE:
+                raise ApiError("busy")
+            q.append(job)
+            self.waiting[job.id] = job
+            self.cond.notify_all()
+        got = job.ev.wait(timeout)
+        with self.cond:
+            self.waiting.pop(job.id, None)
+            q = self.queues.get(nid, [])
+            if job in q:
+                q.remove(job)
+        if not got:
+            raise ApiError("node_timeout")
+        return job.res
+
+    def poll(self, nid, wait):
+        end = time.time() + wait
+        with self.cond:
+            while True:
+                q = self.queues.get(nid)
+                if q:
+                    job = q.pop(0)
+                    job.taken = True
+                    return job
+                left = end - time.time()
+                if left <= 0:
+                    return None
+                self.cond.wait(left)
+
+    def requeue(self, job):
+        """La respuesta no llego a la VPS: el trabajo vuelve al principio de la cola."""
+        with self.cond:
+            if job.id in self.waiting and not job.ev.is_set():
+                job.taken = False
+                self.queues.setdefault(job.node, []).insert(0, job)
+                self.cond.notify_all()
+
+    def finish(self, nid, job_id, res):
+        with self.cond:
+            job = self.waiting.get(job_id)
+            if job is None or job.node != nid or not job.taken or job.ev.is_set():
+                return False
+            job.res = res
+        job.ev.set()
+        return True
+
+
+REG = Registry(NODES_FILE)
+HUB = Hub()
+USERS = UserMap(USERMAP_FILE)
+NODE_FAIL = Window(20, 600)     # 20 intentos fallidos de una VPS por IP en 10 minutos
+
+
+def local_name():
+    return clean_name(CONF.get("LOCAL_NAME"), "Servidor 1")
+
+
+def node_online(nid):
+    if nid == LOCAL:
+        return True
+    return HUB.active(nid) or time.time() - REG.seen.get(nid, 0) < ONLINE_SECS
+
+
+def servers():
+    """[(id, nombre, conectada)] con la VPS local primero."""
+    out = [(LOCAL, local_name(), True)]
+    for nid, n in REG.nodes():
+        out.append((nid, clean_name(n.get("name"), "Servidor"), node_online(nid)))
+    return out
+
+
+def server_name(nid):
+    return local_name() if nid in (None, LOCAL) else REG.name(nid)
+
+
+def valid_server(nid):
+    return nid == LOCAL or (isinstance(nid, str) and REG.get(nid) is not None)
+
+
+def clean_res(res):
+    """Las respuestas de otras VPS no son de fiar: solo pasan los campos esperados, con su tipo."""
+    if not isinstance(res, dict):
+        return {"ok": False, "error": "helper"}
+    if res.get("ok") is True:
+        u, p = res.get("user"), res.get("pass")
+        if not (isinstance(u, str) and 0 < len(u) <= 64 and "\x00" not in u
+                and isinstance(p, str) and 0 < len(p) <= 128 and "\x00" not in p):
+            return {"ok": False, "error": "helper"}
+        exp = res.get("exp")
+        ts, dl = res.get("exp_ts"), res.get("days_left")
+        return {
+            "ok": True, "user": u, "pass": p,
+            "exp": exp if isinstance(exp, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", exp) else "",
+            "exp_ts": ts if isinstance(ts, int) and not isinstance(ts, bool) and 0 <= ts <= 4102444800 else 0,
+            "exact": res.get("exact") is True,
+            "days_left": dl if isinstance(dl, int) and not isinstance(dl, bool) and -100000 <= dl <= 100000 else 0,
+            "expired": res.get("expired") is True,
+        }
+    err = res.get("error")
+    return {"ok": False, "error": err if isinstance(err, str) and err in MSG else "helper"}
+
+
+def backend(node, req):
+    """Ejecuta una operacion de cuentas en la VPS indicada (la local o una conectada)."""
+    if node == LOCAL:
+        return clean_res(helper(req))
+    if REG.get(node) is None:
+        raise ApiError("bad_server")
+    if not node_online(node):
+        raise ApiError("node_offline")
+    return clean_res(HUB.submit(node, req["op"], req, JOB_SECS))
+
+
+def name_taken(user, node):
+    """Otro servidor (no el elegido) ya tiene una cuenta con ese nombre, creada desde la pagina. Se comprueba
+    con el servidor dueño: si la cuenta ya no existe (vencio y la borraron), el nombre vuelve a estar libre."""
+    other = USERS.get(user)
+    if other is None or other == node or not valid_server(other):
+        return False
+    try:
+        res = backend(other, {"op": "info", "user": user})
+    except ApiError:
+        return True                 # no se puede comprobar ahora: mejor evitar el choque
+    if res.get("ok"):
+        return True
+    if res.get("error") in ("not_found", "bad_user"):
+        USERS.delete(user)
+        return False
+    return True
+
+
+def login_any(user, pw):
+    """Busca la cuenta: en su servidor si ya se sabe cual es; si no, en cada VPS conectada. (servidor, cuenta)."""
+    mapped = USERS.get(user)
+    if mapped is not None and not valid_server(mapped):
+        mapped = None
+    if mapped is not None:
+        order = [mapped]
+    else:
+        order = [LOCAL] + [nid for nid, _ in REG.nodes() if node_online(nid)]
+    req = {"op": "login", "user": user, "pass": pw}
+    for n in order:
+        try:
+            res = backend(n, req)
+        except ApiError as e:
+            if e.code in ("node_offline", "node_timeout", "busy") and mapped is None:
+                continue
+            raise
+        if res.get("ok"):
+            USERS.set(res["user"], n)
+            return n, res
+        if res.get("error") != "bad_login":
+            raise from_helper(res)
+    raise ApiError("bad_login")
+
+
+# ------------------------------------------------------------------ HTTP
+class Handler(BaseHTTPRequestHandler):
+    server_version = "vpsweb"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+    timeout = 20
+    is_tls = False
+    _timer = None
+    _body_read = False
+
+    # --- conexion: HTTP o HTTPS segun el primer byte
+    def setup(self):
+        conn = self.request
+        conn.settimeout(10)
+        try:
+            first = conn.recv(1, socket.MSG_PEEK)
+        except OSError:
+            first = b""
+        if not first:
+            raise ConnectionError("conexion vacia")
+        if first == b"\x16":
+            if TLS_CTX is None:
+                raise ConnectionError("HTTPS no esta activado")
+            conn = TLS_CTX.wrap_socket(conn, server_side=True)
+            self.request = conn
+            self.is_tls = True
+        # una conexion no puede vivir mas de 60 s (frena conexiones lentas que ocupan un lugar)
+        self._timer = threading.Timer(60, self._cut)
+        self._timer.daemon = True
+        self._timer.start()
+        BaseHTTPRequestHandler.setup(self)
+
+    def _cut(self):
+        for fn in (lambda: self.request.shutdown(socket.SHUT_RDWR), lambda: self.request.close()):
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def finish(self):
+        if self._timer is not None:
+            self._timer.cancel()
+        try:
+            BaseHTTPRequestHandler.finish(self)
+        finally:
+            try:
+                self.connection.close()
+            except Exception:
+                pass
+
+    # --- datos del cliente
+    def get_ip(self):
+        peer = self.client_address[0]
+        if from_cloudflare(peer):
+            ip = parse_ip((self.headers.get("CF-Connecting-IP") or "").strip())
+            if ip is not None:
+                return str(ip)
+        p = parse_ip(peer)
+        return str(p) if p is not None else str(peer)
+
+    def is_secure(self):
+        if self.is_tls:
+            return True
+        if from_cloudflare(self.client_address[0]):
+            if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https":
+                return True
+            if '"https"' in (self.headers.get("CF-Visitor") or ""):
+                return True
+        return False
+
+    def log_message(self, fmt, *args):
+        try:
+            ip = self.get_ip()
+        except Exception:
+            ip = self.client_address[0]
+        log("%s %s" % (ip, fmt % args))
+
+    # --- respuestas
+    def _send(self, status, body, ctype, extra=None, head=False, cache=NOCACHE):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        for k, v in SEC_HEADERS:
+            self.send_header(k, v)
+        for k, v in (extra or []):
+            self.send_header(k, v)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        if not head and body:
+            self.wfile.write(body)
+
+    def send_json(self, status, obj, extra=None, head=False):
+        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", extra, head)
+
+    def send_error(self, code, message=None, explain=None):
+        self._send(code, ("error %d\n" % code).encode("ascii"), "text/plain; charset=utf-8",
+                   head=(getattr(self, "command", None) == "HEAD"))
+
+    def drain(self):
+        """Descarta el cuerpo que no se alcanzo a leer: si se cierra con datos pendientes, el cliente puede
+        recibir un reinicio de conexion en vez de ver el mensaje de error."""
+        if self._body_read:
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if 0 < n <= 65536:
+                self.rfile.read(n)
+            self._body_read = True
+        except (ValueError, OSError):
+            pass
+
+    def fail(self, e, head=False):
+        extra = [("Retry-After", str(e.retry))] if e.retry else None
+        out = {"ok": False, "error": e.code, "message": MSG.get(e.code, MSG["internal"])}
+        if e.retry:
+            out["retry"] = e.retry
+        self.send_json(e.status, out, extra, head)
+
+    def cookie(self, token, max_age):
+        parts = ["%s=%s" % (COOKIE, token), "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=%d" % max_age]
+        if self.is_secure():
+            parts.append("Secure")
+        return ("Set-Cookie", "; ".join(parts))
+
+    def session_reply(self, status, acc, node, **more):
+        ttl = conf_int("SESSION_HOURS", 1, 24 * 90) * 3600
+        out = {"ok": True, "account": public(acc, node)}
+        out.update(more)
+        self.send_json(status, out, [self.cookie(make_token(acc["user"], acc["pass"], ttl, node), ttl)])
+
+    # --- sesion actual
+    def session_account(self):
+        raw = self.headers.get("Cookie") or ""
+        try:
+            ck = SimpleCookie()
+            ck.load(raw)
+        except CookieError:
+            return None
+        m = ck.get(COOKIE)
+        data = read_token(m.value) if m else None
+        if not data:
+            return None
+        try:
+            res = backend(data["n"], {"op": "info", "user": data["u"]})
+        except ApiError as e:
+            if e.code == "bad_server":          # esa VPS ya no esta conectada: la sesion no sirve
+                return None
+            raise
+        if res.get("ok"):
+            if hmac.compare_digest(fingerprint(res["user"], res["pass"]), data["pf"]):
+                res["node"] = data["n"]
+                return res
+            return None
+        if res.get("error") in ("not_found", "bad_user"):
+            return None
+        raise from_helper(res)
+
+    # --- entrada
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_HEAD(self):
+        self.dispatch("HEAD")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+    def do_PUT(self):
+        self.dispatch("OTHER")
+
+    do_DELETE = do_PATCH = do_OPTIONS = do_PUT
+
+    def dispatch(self, method):
+        try:
+            path = urlsplit(self.path).path
+            if method == "OTHER":
+                raise ApiError("method")
+            if method == "POST":
+                self.handle_post(path)
+            else:
+                self.handle_get(path, method == "HEAD")
+        except ApiError as e:
+            self.drain()
+            self.fail(e, head=(method == "HEAD"))
+        except (ConnectionError, socket.timeout, ssl.SSLError):
+            self.close_connection = True
+        except Exception:
+            log(traceback.format_exc())
+            try:
+                self.fail(ApiError("internal"))
+            except Exception:
+                self.close_connection = True
+
+    def handle_get(self, path, head):
+        if path in STATIC:
+            name, ctype, cache = STATIC[path]
+            try:
+                with open(os.path.join(STATIC_DIR, name), "rb") as f:
+                    body = f.read()
+            except OSError:
+                raise ApiError("page")
+            return self._send(200, body, ctype, head=head, cache=cache)
+        if path == "/healthz":
+            return self._send(200, b"ok\n", "text/plain; charset=utf-8", head=head)
+        if path == "/api/config":
+            return self.send_json(200, {
+                "ok": True, "site": CONF["SITE_NAME"], "needs_code": bool(CONF["REG_CODE"]),
+                "allow_choose": CONF["ALLOW_CHOOSE"] == "1",
+                "default_days": conf_int("DEFAULT_DAYS", 1, conf_int("MAX_DAYS", 1, 3650)),
+                "default_limit": conf_int("DEFAULT_LIMIT", 1, 999),
+                "max_days": conf_int("MAX_DAYS", 1, 3650),
+                "servers": [{"id": i, "name": n, "online": o} for i, n, o in servers()],
+            }, head=head)
+        if path == "/api/me":
+            acc = self.session_account()
+            if acc is None:
+                raise ApiError("no_session")
+            return self.send_json(200, {"ok": True, "account": public(acc, acc["node"])}, head=head)
+        raise ApiError("page")
+
+    ROUTES = {"/api/create": "api_create", "/api/login": "api_login", "/api/logout": "api_logout",
+              "/api/password": "api_password", "/api/username": "api_username"}
+    NODE_ROUTES = {"/node/register": "node_register", "/node/poll": "node_poll", "/node/result": "node_result"}
+
+    def handle_post(self, path):
+        name = self.NODE_ROUTES.get(path)
+        if name is not None:
+            if CONF["NODES"] != "1":
+                raise ApiError("page")
+            return getattr(self, name)(self.read_json(8192))
+        name = self.ROUTES.get(path)
+        if name is None:
+            raise ApiError("page")
+        self.check_origin()
+        getattr(self, name)(self.read_json())
+
+    def check_origin(self):
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return
+        host = (self.headers.get("Host") or "").lower()
+        try:
+            same = urlsplit(origin).netloc.lower() == host and origin != "null"
+        except ValueError:
+            same = False
+        if not same:
+            raise ApiError("origin")
+
+    def read_json(self, limit=4096):
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            raise ApiError("ctype")
+        try:
+            n = int(self.headers.get("Content-Length") or "-1")
+        except ValueError:
+            n = -1
+        if n < 0:
+            raise ApiError("length")
+        if n > limit:
+            raise ApiError("big")
+        try:
+            raw = self.rfile.read(n)
+            self._body_read = True
+            obj = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ApiError("bad_request")
+        if not isinstance(obj, dict):
+            raise ApiError("bad_request")
+        return obj
+
+    # --- acciones
+    def api_create(self, b):
+        ip = self.get_ip()
+        w = max(CREATE_WIN.wait(ip), FAIL_IP.wait(ip))
+        if w:
+            raise ApiError("rate", retry=w)
+        CREATE_WIN.add(ip)
+        if CONF["REG_CODE"]:
+            code = sget(b, "code", 128)
+            if not hmac.compare_digest(code.encode("utf-8"), CONF["REG_CODE"].encode("utf-8")):
+                FAIL_IP.add(ip)
+                raise ApiError("code")
+        node = self.pick_server(b)
+        user = sget(b, "user", 64).strip().lower()
+        pw = sget(b, "pass", 128)
+        auto_user = (user == "")
+        if CONF["ALLOW_CHOOSE"] == "1":
+            max_days = conf_int("MAX_DAYS", 1, 3650)
+            days = to_int(b.get("days"), conf_int("DEFAULT_DAYS", 1, max_days), 1, max_days, "bad_days")
+            limit = to_int(b.get("limit"), conf_int("DEFAULT_LIMIT", 1, 999), 1, 999, "bad_limit")
+        else:
+            days = conf_int("DEFAULT_DAYS", 1, 3650)
+            limit = conf_int("DEFAULT_LIMIT", 1, 999)
+        generated_pass = (pw == "")
+        if generated_pass:
+            pw = gen_password()
+        if not auto_user and not NAME_RE.fullmatch(user):
+            raise ApiError("bad_user")
+        if not PASS_RE.fullmatch(pw):
+            raise ApiError("bad_pass")
+        if not auto_user and name_taken(user, node):
+            raise ApiError("exists")
+        res = {}
+        for _ in range(8 if auto_user else 1):
+            if auto_user:
+                user = gen_username()
+                if name_taken(user, node):
+                    continue
+            res = backend(node, {"op": "create", "user": user, "pass": pw, "days": days, "limit": limit})
+            if res.get("ok") or res.get("error") != "exists" or not auto_user:
+                break
+        if not res.get("ok"):
+            raise from_helper(res)
+        USERS.set(res["user"], node)
+        self.session_reply(200, res, node, created=True, generated_user=auto_user, generated_pass=generated_pass)
+
+    def pick_server(self, b):
+        """Servidor elegido en el formulario (o el primero conectado). Falla si no existe o esta desconectado."""
+        sid = sget(b, "server", 16)
+        if sid == "":
+            for i, _, online in servers():
+                if online:
+                    return i
+            raise ApiError("node_offline")
+        if sid != LOCAL and not (NODE_ID_RE.fullmatch(sid) and REG.get(sid) is not None):
+            raise ApiError("bad_server")
+        if not node_online(sid):
+            raise ApiError("node_offline")
+        return sid
+
+
+    def api_login(self, b):
+        ip = self.get_ip()
+        user = sget(b, "user", 64).strip().lower()
+        pw = sget(b, "pass", 128)
+        w = max(FAIL_IP.wait(ip), FAIL_USER.wait(user))
+        if w:
+            raise ApiError("rate", retry=w)
+        try:
+            node, res = login_any(user, pw)
+        except ApiError as e:
+            if e.code == "bad_login":
+                FAIL_IP.add(ip)
+                FAIL_USER.add(user)
+                time.sleep(0.4)
+            raise
+        FAIL_USER.reset(user)
+        self.session_reply(200, res, node)
+
+    def api_logout(self, b):
+        self.send_json(200, {"ok": True}, [("Set-Cookie", "%s=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0" % COOKIE)])
+
+    def api_password(self, b):
+        acc = self.session_account()
+        if acc is None:
+            raise ApiError("no_session")
+        pw = sget(b, "new_pass", 128)
+        generated = (pw == "")
+        if generated:
+            pw = gen_password()
+        if not PASS_RE.fullmatch(pw):
+            raise ApiError("bad_pass")
+        res = backend(acc["node"], {"op": "passwd", "user": acc["user"], "pass": pw})
+        if not res.get("ok"):
+            raise from_helper(res)
+        self.session_reply(200, res, acc["node"], generated_pass=generated)
+
+    def api_username(self, b):
+        acc = self.session_account()
+        if acc is None:
+            raise ApiError("no_session")
+        new = sget(b, "new_user", 64).strip().lower()
+        if not NAME_RE.fullmatch(new):
+            raise ApiError("bad_user")
+        if new != acc["user"] and name_taken(new, acc["node"]):
+            raise ApiError("exists")
+        res = backend(acc["node"], {"op": "rename", "user": acc["user"], "new": new})
+        if not res.get("ok"):
+            raise from_helper(res)
+        USERS.delete(acc["user"])
+        USERS.set(res["user"], acc["node"])
+        self.session_reply(200, res, acc["node"])
+
+
+    # --- VPS conectadas (no son para navegadores: llevan el codigo o el token en el cuerpo / cabecera)
+    def node_auth(self):
+        ip = self.get_ip()
+        w = NODE_FAIL.wait(ip)
+        if w:
+            raise ApiError("rate", retry=w)
+        h = self.headers.get("Authorization") or ""
+        nid = REG.auth(h[7:].strip()) if h[:7].lower() == "bearer " else None
+        if nid is None:
+            NODE_FAIL.add(ip)
+            raise ApiError("node_auth")
+        return nid
+
+    def node_register(self, b):
+        ip = self.get_ip()
+        w = NODE_FAIL.wait(ip)
+        if w:
+            raise ApiError("rate", retry=w)
+        code = sget(b, "code", 64)
+        got = REG.enroll(code, sget(b, "name", 80), ip, clean_ver(b.get("ver")), [local_name()]) if code else None
+        if got is None:
+            NODE_FAIL.add(ip)
+            raise ApiError("node_code")
+        nid, token, name = got
+        REG.touch(nid, ip, clean_ver(b.get("ver")))
+        log("VPS conectada: %s (%s) desde %s" % (name, nid, ip))
+        self.send_json(200, {"ok": True, "id": nid, "token": token, "name": name})
+
+    def node_poll(self, b):
+        nid = self.node_auth()
+        wait = min(to_int(b.get("wait"), POLL_SECS, 1, 60, "bad_request"), POLL_SECS)
+        ip, ver = self.get_ip(), clean_ver(b.get("ver"))
+        REG.touch(nid, ip, ver)
+        HUB.enter(nid)
+        try:
+            job = HUB.poll(nid, wait)
+        finally:
+            HUB.leave(nid)
+        REG.touch(nid, ip, ver)
+        if job is None:
+            return self.send_json(200, {"ok": True, "job": None})
+        try:
+            self.send_json(200, {"ok": True, "job": {"id": job.id, "op": job.op, "req": job.req}})
+        except BaseException:
+            HUB.requeue(job)
+            raise
+
+    def node_result(self, b):
+        nid = self.node_auth()
+        jid = sget(b, "id", 32)
+        res = b.get("res")          # cualquier cosa: clean_res() se encarga de lo que no sea una respuesta valida
+        REG.touch(nid, self.get_ip(), clean_ver(b.get("ver")))
+        self.send_json(200, {"ok": True, "used": HUB.finish(nid, jid, res)})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, addr, handler):
+        if ":" in addr[0]:
+            self.address_family = socket.AF_INET6
+        ThreadingHTTPServer.__init__(self, addr, handler)
+
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            except OSError:
+                pass
+        ThreadingHTTPServer.server_bind(self)
+
+    def process_request(self, request, client_address):
+        if not SLOTS.acquire(blocking=False):       # demasiadas conexiones a la vez: se corta la nueva
+            self.shutdown_request(request)
+            return
+        try:
+            ThreadingHTTPServer.process_request(self, request, client_address)
+        except BaseException:
+            SLOTS.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            ThreadingHTTPServer.process_request_thread(self, request, client_address)
+        finally:
+            SLOTS.release()
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (OSError, ssl.SSLError, ConnectionError)):
+            log("%s conexion terminada: %s" % (client_address[0], exc))
+        else:
+            log(traceback.format_exc())
+
+
+def main():
+    global CONF, SECRET, TLS_CTX
+    CONF = load_conf(CONF_FILE)
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,20}", CONF["USER_PREFIX"]):
+        CONF["USER_PREFIX"] = "vpn"
+    CREATE_WIN.limit = conf_int("CREATE_PER_HOUR", 0, 100000)
+    SECRET = load_secret()
+    USERS.load()
+    try:
+        TLS_CTX = make_tls()
+    except (OSError, ssl.SSLError) as e:
+        log("aviso: no se pudo cargar el certificado, solo HTTP (%s)" % e)
+        TLS_CTX = None
+    port = conf_int("PORT", 1, 65535)
+    srv = Server((CONF["BIND"], port), Handler)
+    log("VPS WEB %s en %s:%d (%s)" % (VERSION, CONF["BIND"], port, "HTTP y HTTPS" if TLS_CTX else "solo HTTP"))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+# ------------------------------------------------------------------ administracion (la usa el panel, como root)
+def drop_privileges():
+    """Si lo ejecuta root, pasa al usuario del servicio: asi los archivos de estado siempre quedan suyos."""
+    if os.geteuid() != 0:
+        return
+    try:
+        info = pwd.getpwnam(SVC_USER)
+    except KeyError:
+        return
+    os.setgroups([])
+    os.setgid(info.pw_gid)
+    os.setuid(info.pw_uid)
+    os.umask(0o077)
+
+
+def cert_fingerprint():
+    """Huella (32 caracteres hex) del certificado de esta pagina: las VPS que se conectan la comprueban."""
+    with open(CONF["TLS_CERT"], "r", encoding="ascii", errors="replace") as f:
+        pem = f.read()
+    m = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S)
+    if not m:
+        raise ValueError("el certificado no tiene el formato esperado")
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(m.group(0))).hexdigest()[:32]
+
+
+def make_code(addr, port, fp, secret):
+    """Codigo de conexion: VW1.<base64(direccion|puerto|huella|secreto)>.<4 hex de control>."""
+    payload = "%s|%d|%s|%s" % (addr, port, fp, secret)
+    return "VW1.%s.%s" % (b64e(payload.encode("ascii")), sha(payload)[:4])
+
+
+def admin_opt(args, name, default=None):
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith(name + "="):
+            return a[len(name) + 1:]
+    return default
+
+
+def admin_find(ref):
+    """Un id (n1234abcd) o un nombre -> id."""
+    nodes = REG.nodes()
+    for nid, n in nodes:
+        if nid == ref:
+            return nid
+    for nid, n in nodes:
+        if clean_name(n.get("name"), "").lower() == str(ref).strip().lower():
+            return nid
+    return None
+
+
+def admin(argv):
+    """server.py admin <orden>. Escribe resultados simples (CLAVE=valor o lineas con |) y devuelve 0 si salio bien."""
+    global CONF
+    drop_privileges()
+    CONF = load_conf(CONF_FILE)
+    reserved = [local_name()]
+    cmd, args = (argv[0] if argv else ""), argv[1:]
+    try:
+        if cmd == "code":
+            addr = admin_opt(args, "--addr", "")
+            if not re.fullmatch(r"[A-Za-z0-9.:_-]{1,253}", addr or ""):
+                sys.stderr.write("falta --addr con la direccion de esta VPS (IP o dominio)\n")
+                return 2
+            try:
+                hours = float(admin_opt(args, "--hours", CODE_HOURS))
+            except ValueError:
+                hours = CODE_HOURS
+            hours = max(0.1, min(24 * 30, hours))
+            fp = cert_fingerprint()
+            secret, exp = REG.new_code(hours)
+            print("CODE=" + make_code(addr, conf_int("PORT", 1, 65535), fp, secret))
+            print("EXP=%d" % exp)
+            return 0
+        if cmd == "nodes":
+            now = time.time()
+            for nid, n in REG.nodes():
+                online = 1 if now - num(n.get("seen")) < 150 else 0
+                print("%s|%s|%d|%d|%d|%s|%s" % (nid, clean_name(n.get("name"), "Servidor"), online, int(num(n.get("seen"))),
+                                                int(num(n.get("added"))), clean_ip(n.get("ip")), clean_ver(n.get("ver"))))
+            return 0
+        if cmd == "remove":
+            nid = admin_find(args[0]) if args else None
+            if nid is None or not REG.remove(nid):
+                sys.stderr.write("no existe esa VPS\n")
+                return 1
+            print("OK")
+            return 0
+        if cmd == "rename":
+            nid = admin_find(args[0]) if len(args) >= 2 else None
+            if nid is None:
+                sys.stderr.write("no existe esa VPS\n")
+                return 1
+            name = clean_name(" ".join(args[1:]), "")
+            if not name:
+                sys.stderr.write("nombre no valido\n")
+                return 2
+            print("NAME=" + str(REG.rename(nid, name, reserved)))
+            return 0
+        if cmd == "codes":
+            pend = REG.pending_codes()
+            print("COUNT=%d" % len(pend))
+            print("NEXT_EXP=%d" % (pend[0] if pend else 0))
+            return 0
+        if cmd == "reset-codes":
+            REG.drop_codes()
+            print("OK")
+            return 0
+        if cmd == "fp":
+            print("FP=" + cert_fingerprint())
+            return 0
+    except (OSError, ValueError) as e:
+        sys.stderr.write("error: %s\n" % e)
+        return 1
+    sys.stderr.write("uso: server.py admin code --addr IP [--hours N] | nodes | remove ID | rename ID NOMBRE | "
+                     "codes | reset-codes | fp\n")
+    return 2
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "admin":
+        sys.exit(admin(sys.argv[2:]))
+    main()
+__VPSWEB_FILE_SERVER_PY__
+  sed -i "1s|^#!.*|#!$WEB_PY|" "$WEB_OPT/server.py"
+  web_write_helper || return 1
+  web_put "$WEB_FWTOOL" 755 root:root <<'__VPSWEB_FILE_FW__' || return 1
+#!/bin/bash
+# vpsweb-fw - abre (o con --remove cierra) el puerto de la página web en el firewall del VPS.
+# Lo ejecuta el servicio antes de arrancar. Nunca falla: si no hay firewall o no se puede, sigue.
+# Las reglas se marcan con el comentario "vpsweb" para no mezclarse con las de VPS PANEL
+# (que reescribe las suyas desde cero cada vez).
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+CONF=/etc/vpsweb/vpsweb.conf
+LAST=/etc/vpsweb/fw.last
+TAG=vpsweb
+
+remove=0
+[ "${1:-}" = "--remove" ] && remove=1
+
+port=$(sed -n 's/^PORT=//p' "$CONF" 2>/dev/null | head -n 1 | tr -cd '0-9')
+[ -n "$port" ] || port=8443
+last=$(tr -cd '0-9' 2>/dev/null < "$LAST")      # (2>/dev/null va antes: si el archivo no existe, el aviso es del shell)
+
+# --- iptables / ip6tables
+for bin in iptables ip6tables; do
+  command -v "$bin" >/dev/null 2>&1 || continue
+  # -w: espera si otro programa (VPS PANEL) está usando iptables en ese momento
+  W=""
+  "$bin" -w -S INPUT >/dev/null 2>&1 && W="-w"
+  # shellcheck disable=SC2086
+  "$bin" $W -S INPUT >/dev/null 2>&1 || continue
+  # quita las reglas anteriores de esta página (por si cambió el puerto) y pone la nueva primero
+  # shellcheck disable=SC2086
+  "$bin" $W -S INPUT 2>/dev/null | grep -E -- "--comment \"?$TAG\"? " | while read -r rule; do
+    # shellcheck disable=SC2086
+    "$bin" $W ${rule/#-A/-D} >/dev/null 2>&1
+  done
+  if [ "$remove" = 0 ]; then
+    # shellcheck disable=SC2086
+    "$bin" $W -I INPUT 1 -p tcp --dport "$port" -m comment --comment "$TAG" -j ACCEPT >/dev/null 2>&1
+  fi
+done
+
+# --- ufw
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+  if [ -n "$last" ] && { [ "$remove" = 1 ] || [ "$last" != "$port" ]; }; then
+    ufw delete allow "$last/tcp" >/dev/null 2>&1
+  fi
+  if [ "$remove" = 0 ]; then
+    ufw allow "$port/tcp" comment "$TAG" >/dev/null 2>&1 || ufw allow "$port/tcp" >/dev/null 2>&1
+  fi
+fi
+
+# --- firewalld
+if command -v firewall-cmd >/dev/null 2>&1 && [ "$(firewall-cmd --state 2>/dev/null)" = running ]; then
+  if [ -n "$last" ] && { [ "$remove" = 1 ] || [ "$last" != "$port" ]; }; then
+    firewall-cmd --permanent --remove-port="$last/tcp" >/dev/null 2>&1
+    firewall-cmd --remove-port="$last/tcp" >/dev/null 2>&1
+  fi
+  if [ "$remove" = 0 ]; then
+    firewall-cmd --permanent --add-port="$port/tcp" >/dev/null 2>&1
+    firewall-cmd --add-port="$port/tcp" >/dev/null 2>&1
+  fi
+fi
+
+if [ "$remove" = 1 ]; then
+  rm -f "$LAST"
+else
+  { echo "$port" > "$LAST"; } 2>/dev/null
+fi
+exit 0
+__VPSWEB_FILE_FW__
+  web_put "$WEB_OPT/static/index.html" 644 root:root <<'__VPSWEB_FILE_INDEX_HTML__' || return 1
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#E8EEF2">
+<title>Cuenta VPN</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/b612-mono-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/b612-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="page">
+
+  <header class="top">
+    <h1 class="brand" id="brand">Cuenta VPN</h1>
+    <button class="link" id="btn-logout" type="button" hidden>Salir</button>
+  </header>
+
+  <main id="main">
+    <noscript><p class="msg">Activa JavaScript en tu navegador para crear tu cuenta o ver tus datos.</p></noscript>
+
+    <section class="offline" id="offline" hidden>
+      <p class="msg" id="offline-msg" role="alert"></p>
+      <button class="btn btn-line" id="btn-retry" type="button">Reintentar</button>
+    </section>
+
+    <section class="pass is-empty" id="pass" aria-label="Datos de tu cuenta" tabindex="-1" hidden>
+      <dl class="pass-body">
+        <div class="field">
+          <dt class="field-label">Usuario</dt>
+          <dd class="field-row">
+            <span class="value" id="v-user">se crea al instante</span>
+            <button class="chip" id="b-copy-user" type="button" aria-label="Copiar usuario" hidden>Copiar</button>
+          </dd>
+        </div>
+        <div class="field">
+          <dt class="field-label">Contraseña</dt>
+          <dd class="field-row">
+            <span class="value" id="v-pass"></span>
+            <button class="chip" id="b-reveal" type="button" aria-controls="v-pass" hidden>Ver</button>
+            <button class="chip" id="b-copy-pass" type="button" aria-label="Copiar contraseña" hidden>Copiar</button>
+          </dd>
+        </div>
+        <div class="field" id="f-server" hidden>
+          <dt class="field-label">Servidor</dt>
+          <dd class="field-row">
+            <span class="value value-plain" id="v-server"></span>
+          </dd>
+        </div>
+      </dl>
+      <div class="perf" aria-hidden="true"></div>
+      <div class="pass-stub">
+        <p class="stub-label" id="s-label">Duración</p>
+        <p class="stub-date" id="s-date">30 días</p>
+        <p class="stub-time" id="s-time" hidden></p>
+        <div class="gauge" id="gauge" aria-hidden="true"></div>
+        <p class="stub-left" id="s-left"></p>
+      </div>
+    </section>
+
+    <section class="guest" id="guest" hidden>
+      <div class="tabs" role="tablist" aria-label="Elige una opción">
+        <button class="tab" id="tab-create" type="button" role="tab" aria-selected="true" aria-controls="panel-create">Crear cuenta</button>
+        <button class="tab" id="tab-login" type="button" role="tab" aria-selected="false" aria-controls="panel-login" tabindex="-1">Ingresar</button>
+      </div>
+
+      <div class="panel" id="panel-create" role="tabpanel" aria-labelledby="tab-create">
+        <form id="form-create" novalidate>
+          <div class="block" id="code-block" hidden>
+            <label class="label" for="in-code">Código de acceso</label>
+            <input class="input" id="in-code" name="code" type="password" maxlength="128" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+          </div>
+
+          <fieldset class="servers" id="servers-block" hidden>
+            <legend class="label">Servidor</legend>
+            <div class="server-list" id="server-list"></div>
+          </fieldset>
+
+          <details class="opts" id="opts">
+            <summary class="opts-sum" id="opts-sum">Elegir usuario, contraseña y duración</summary>
+            <div class="opts-body">
+              <div class="block">
+                <label class="label" for="in-user">Usuario</label>
+                <input class="input input-mono" id="in-user" name="user" type="text" maxlength="31" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="h-user">
+                <p class="hint" id="h-user">Opcional. De 3 a 31 caracteres: minúsculas, números, - y _.</p>
+              </div>
+              <div class="block">
+                <label class="label" for="in-pass">Contraseña</label>
+                <input class="input input-mono" id="in-pass" name="pass" type="text" maxlength="64" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="h-pass">
+                <p class="hint" id="h-pass">Opcional. De 4 a 64 caracteres, sin espacios.</p>
+              </div>
+              <div class="pair" id="choose-block">
+                <div class="block">
+                  <label class="label" for="in-days">Días</label>
+                  <input class="input" id="in-days" name="days" type="number" inputmode="numeric" min="1" max="3650" step="1" aria-describedby="h-days">
+                  <p class="hint" id="h-days">De 1 a 3650.</p>
+                </div>
+                <div class="block">
+                  <label class="label" for="in-limit">Conexiones</label>
+                  <input class="input" id="in-limit" name="limit" type="number" inputmode="numeric" min="1" max="999" step="1" aria-describedby="h-limit">
+                  <p class="hint" id="h-limit">A la vez, de 1 a 999.</p>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <p class="msg" id="msg-create" role="alert" hidden></p>
+          <button class="btn btn-signal" id="btn-create" type="submit">Crear mi cuenta</button>
+          <p class="fine">Se genera un usuario y una contraseña. Después puedes cambiarlos aquí.</p>
+        </form>
+      </div>
+
+      <div class="panel" id="panel-login" role="tabpanel" aria-labelledby="tab-login" hidden>
+        <form id="form-login" novalidate>
+          <div class="block">
+            <label class="label" for="in-login-user">Usuario</label>
+            <input class="input input-mono" id="in-login-user" name="username" type="text" maxlength="64" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
+          </div>
+          <div class="block">
+            <label class="label" for="in-login-pass">Contraseña</label>
+            <div class="pw">
+              <input class="input input-mono" id="in-login-pass" name="password" type="password" maxlength="128" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false">
+              <button class="pw-toggle" id="b-login-reveal" type="button" aria-controls="in-login-pass">Ver</button>
+            </div>
+          </div>
+          <p class="msg" id="msg-login" role="alert" hidden></p>
+          <button class="btn btn-signal" id="btn-login" type="submit">Ingresar</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="tools" id="tools" hidden aria-label="Cambiar datos">
+      <p class="notice" id="notice" role="status" hidden></p>
+
+      <form class="tool" id="form-user" novalidate>
+        <h2 class="tool-title">Cambiar usuario</h2>
+        <label class="label" for="new-user">Nuevo usuario</label>
+        <input class="input input-mono" id="new-user" name="new_user" type="text" maxlength="31" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="h-new-user">
+        <p class="hint" id="h-new-user">De 3 a 31 caracteres: minúsculas, números, - y _.</p>
+        <p class="msg" id="msg-user" role="alert" hidden></p>
+        <button class="btn btn-ink" id="btn-user" type="submit">Guardar usuario</button>
+      </form>
+
+      <form class="tool" id="form-pass" novalidate>
+        <h2 class="tool-title">Cambiar contraseña</h2>
+        <label class="label" for="new-pass">Nueva contraseña</label>
+        <input class="input input-mono" id="new-pass" name="new_pass" type="text" maxlength="64" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="h-new-pass">
+        <p class="hint" id="h-new-pass">De 4 a 64 caracteres, sin espacios. Con Generar se crea una al azar.</p>
+        <p class="msg" id="msg-pass" role="alert" hidden></p>
+        <div class="btn-row">
+          <button class="btn btn-line" id="btn-gen" type="button">Generar</button>
+          <button class="btn btn-ink" id="btn-pass" type="submit">Guardar contraseña</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="sr-only" id="live" role="status" aria-live="polite"></div>
+</body>
+</html>
+__VPSWEB_FILE_INDEX_HTML__
+  web_put "$WEB_OPT/static/app.css" 644 root:root <<'__VPSWEB_FILE_APP_CSS__' || return 1
+/* Cuenta VPN: un pase de acceso.
+   Tipografía B612 y B612 Mono (diseñadas para pantallas de cabina: 0/O y 1/l/I se distinguen). Licencia OFL en /fonts. */
+
+@font-face { font-family: "B612"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/b612-400.woff2") format("woff2"); }
+@font-face { font-family: "B612"; font-style: normal; font-weight: 700; font-display: swap; src: url("/fonts/b612-700.woff2") format("woff2"); }
+@font-face { font-family: "B612 Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/b612-mono-400.woff2") format("woff2"); }
+@font-face { font-family: "B612 Mono"; font-style: normal; font-weight: 700; font-display: swap; src: url("/fonts/b612-mono-700.woff2") format("woff2"); }
+
+:root {
+  --hielo: #E8EEF2;    /* fondo de la página */
+  --tinta: #0D2B45;    /* texto y botones oscuros */
+  --cabina: #123A5C;   /* cuerpo del pase */
+  --senal: #FF8A1F;    /* talón del pase y acción principal */
+  --niebla: #4A6073;   /* texto secundario */
+  --papel: #F4F8FB;    /* texto sobre el pase */
+  --linea: #9DB1C0;    /* borde de los campos */
+  --error: #B3261E;
+
+  --font: "B612", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: "B612 Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --r-pass: 20px;
+  --r-ctl: 12px;
+  --r-chip: 9px;
+  --notch: 12px;
+}
+
+[hidden] { display: none !important; }
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  background: var(--hielo);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--hielo);
+  color: var(--tinta);
+  font: 400 1rem/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: rgba(13, 43, 69, .12);
+}
+
+button, input { font: inherit; color: inherit; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- estructura ---------- */
+
+.page {
+  width: calc(100% - 2.5rem);
+  max-width: 28rem;
+  margin: 0 auto;
+  padding: 1.25rem 0 3rem;
+  padding-top: max(1.25rem, env(safe-area-inset-top));
+  padding-bottom: max(3rem, env(safe-area-inset-bottom));
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.75rem;
+  margin-bottom: 1.25rem;
+}
+
+.brand {
+  margin: 0;
+  font-size: 1.125rem;
+  line-height: 1.2;
+  font-weight: 700;
+}
+
+.link {
+  min-height: 2.75rem;
+  margin-right: -.5rem;
+  padding: 0 .5rem;
+  border: 0;
+  background: none;
+  font-size: .9375rem;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: .22em;
+  cursor: pointer;
+}
+
+/* ---------- el pase ---------- */
+
+.pass { position: relative; margin: 0 0 1.75rem; color: var(--papel); }
+.pass:focus { outline: none; }
+
+.pass-body {
+  margin: 0;
+  padding: 1.25rem 1.25rem 1.5rem;
+  background: var(--cabina);
+  border-radius: var(--r-pass) var(--r-pass) 0 0;
+}
+
+.field { margin: 0; }
+.field + .field { margin-top: 1.125rem; }
+
+.field-label {
+  margin: 0 0 .25rem;
+  font-size: .875rem;
+  line-height: 1.3;
+  color: #AFC6DA;
+}
+
+.field-row { display: flex; align-items: center; margin: 0; }
+.field-row > * + * { margin-left: .5rem; }
+
+.value {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 1.1875rem;
+  font-size: clamp(1.1875rem, 5.6vw, 1.5rem);
+  line-height: 1.3;
+  letter-spacing: .02em;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  -webkit-user-select: all;
+  user-select: all;
+}
+
+.chip {
+  flex: none;
+  min-width: 4.25rem;
+  min-height: 2.5rem;
+  padding: 0 .75rem;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: rgba(244, 248, 251, .15);
+  color: var(--papel);
+  font-size: .875rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+.chip:hover { background: rgba(244, 248, 251, .26); }
+.chip:active { transform: translateY(1px); }
+.chip:focus { outline: 3px solid var(--papel); outline-offset: 2px; }
+.chip:focus:not(:focus-visible) { outline: none; }
+
+/* línea de perforación: agujeros entre el cuerpo y el talón */
+.perf {
+  position: relative;
+  z-index: 1;
+  height: 4px;
+  margin: -2px calc(var(--notch) + .5rem);
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, var(--hielo) 0, var(--hielo) 1.5px, transparent 2px) 0 0 / 10px 4px repeat-x;
+}
+
+.pass-stub {
+  position: relative;
+  padding: 1.25rem 1.25rem 1.375rem;
+  background: var(--senal);
+  color: var(--tinta);
+  border-radius: 0 0 var(--r-pass) var(--r-pass);
+}
+
+/* muescas laterales */
+.pass-stub::before,
+.pass-stub::after {
+  content: "";
+  position: absolute;
+  top: calc(var(--notch) * -1);
+  width: calc(var(--notch) * 2);
+  height: calc(var(--notch) * 2);
+  border-radius: 50%;
+  background: var(--hielo);
+}
+.pass-stub::before { left: calc(var(--notch) * -1); }
+.pass-stub::after { right: calc(var(--notch) * -1); }
+
+.stub-label { margin: 0; font-size: .875rem; line-height: 1.3; font-weight: 700; }
+
+.stub-date {
+  margin: .125rem 0 0;
+  font-size: 1.1875rem;
+  font-size: clamp(1.1875rem, 5.6vw, 1.375rem);
+  line-height: 1.25;
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+.stub-time { margin: .125rem 0 0; font-size: .9375rem; line-height: 1.35; }
+
+.gauge {
+  display: grid;
+  grid-template-columns: repeat(30, 1fr);
+  grid-gap: 3px;
+  gap: 3px;
+  margin: 1rem 0 .75rem;
+}
+.gauge i {
+  display: block;
+  height: 1.125rem;
+  border-radius: 2px;
+  background: rgba(13, 43, 69, .2);
+  transform-origin: 50% 100%;
+}
+.gauge i.on { background: var(--tinta); }
+
+.stub-left { margin: 0; font-size: 1rem; line-height: 1.35; font-weight: 700; }
+
+/* el nombre del servidor va en letra normal: no es un dato que se copie */
+.value-plain {
+  font-family: var(--font);
+  font-size: 1.0625rem;
+  font-size: clamp(1.0625rem, 4.8vw, 1.25rem);
+  letter-spacing: 0;
+  word-break: normal;
+}
+
+/* pase vacío: vista previa antes de crear la cuenta */
+.pass.is-empty .pass-body { background: rgba(18, 58, 92, .09); color: var(--tinta); }
+.pass.is-empty .field-label { color: var(--niebla); }
+.pass.is-empty .value {
+  font-weight: 400;
+  font-size: 1.0625rem;
+  color: rgba(13, 43, 69, .6);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.pass.is-empty .value-plain { font-family: var(--font); }
+.pass.is-empty .pass-stub { background: rgba(255, 138, 31, .3); }
+.pass.is-empty .gauge i { background: rgba(13, 43, 69, .1); }
+.pass.is-empty .gauge i.on { background: rgba(13, 43, 69, .26); }
+.pass.is-empty .stub-left { font-weight: 400; }
+
+/* pase vencido */
+.pass.is-expired .pass-stub { background: #C3CFD9; }
+
+/* único movimiento de la página: el medidor se llena al mostrar el pase */
+@media (prefers-reduced-motion: no-preference) {
+  .pass.is-fresh .gauge i.on {
+    animation: tick .34s cubic-bezier(.2, .8, .2, 1) both;
+    animation-delay: calc(var(--i, 0) * 14ms);
+  }
+}
+@keyframes tick {
+  from { transform: scaleY(.15); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+/* ---------- formularios ---------- */
+
+.tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-gap: .25rem;
+  gap: .25rem;
+  margin: 0 0 1.375rem;
+  padding: .25rem;
+  border-radius: var(--r-ctl);
+  background: rgba(13, 43, 69, .09);
+}
+.tab {
+  min-height: 2.75rem;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--tinta);
+  font-size: .9375rem;
+  font-weight: 700;
+  line-height: 1.1;
+  cursor: pointer;
+}
+.tab[aria-selected="true"] { background: var(--tinta); color: var(--papel); }
+.tab:focus { outline: 3px solid var(--tinta); outline-offset: 2px; }
+.tab:focus:not(:focus-visible) { outline: none; }
+
+.block { margin: 0 0 1.125rem; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; grid-gap: .875rem; gap: .875rem; }
+.pair .block { margin-bottom: 1.125rem; min-width: 0; }
+
+.label { display: block; margin: 0 0 .375rem; font-size: .9375rem; line-height: 1.3; font-weight: 700; }
+
+.input {
+  display: block;
+  width: 100%;
+  min-height: 3.25rem;
+  padding: .5rem .875rem;
+  border: 2px solid var(--linea);
+  border-radius: var(--r-ctl);
+  background: #fff;
+  color: var(--tinta);
+  font-size: 1rem;
+  line-height: 1.4;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.input-mono { font-family: var(--mono); font-size: 1.0625rem; letter-spacing: .02em; }
+.input::placeholder { color: #6B7F90; opacity: 1; }
+.input:focus { outline: 3px solid var(--tinta); outline-offset: 1px; border-color: var(--tinta); }
+.input[aria-invalid="true"] { border-color: var(--error); }
+.input[aria-invalid="true"]:focus { outline-color: var(--error); }
+
+.hint { margin: .375rem 0 0; font-size: .875rem; line-height: 1.4; color: var(--niebla); }
+.fine { margin: .875rem 0 0; font-size: .875rem; line-height: 1.45; color: var(--niebla); }
+
+.pw { position: relative; }
+.pw .input { padding-right: 4.5rem; }
+.pw-toggle {
+  position: absolute;
+  top: 50%;
+  right: .375rem;
+  min-width: 3.75rem;
+  min-height: 2.5rem;
+  margin-top: -1.25rem;
+  padding: 0 .5rem;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(13, 43, 69, .09);
+  font-size: .875rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pw-toggle:hover { background: rgba(13, 43, 69, .16); }
+.pw-toggle:focus { outline: 3px solid var(--tinta); outline-offset: 1px; }
+.pw-toggle:focus:not(:focus-visible) { outline: none; }
+
+/* "Elegir usuario, contraseña y duración" */
+/* elegir el servidor (solo cuando hay dos o más) */
+.servers { margin: 0 0 1.125rem; padding: 0; border: 0; min-width: 0; }
+.servers .label { padding: 0; }
+.server-list { display: grid; grid-gap: .5rem; gap: .5rem; }
+.server { position: relative; display: block; cursor: pointer; }
+.server-input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+.server-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 3.25rem;
+  padding: .5rem .875rem;
+  border: 2px solid var(--linea);
+  border-radius: var(--r-ctl);
+  background: #fff;
+  color: var(--tinta);
+}
+.server-name { min-width: 0; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.server-state { flex: none; display: flex; align-items: center; margin-left: .75rem; font-size: .875rem; color: var(--niebla); }
+.server-state::before {
+  content: "";
+  width: .5rem;
+  height: .5rem;
+  margin-right: .4rem;
+  border-radius: 50%;
+  background: #2E8B57;
+}
+.server-input:checked + .server-box { border-color: var(--tinta); background: var(--tinta); color: var(--papel); }
+.server-input:checked + .server-box .server-state { color: #C9DAE8; }
+.server-input:focus + .server-box { outline: 3px solid var(--tinta); outline-offset: 2px; }
+.server-input:focus:not(:focus-visible) + .server-box { outline: none; }
+.server-input:disabled + .server-box { background: transparent; color: var(--niebla); border-style: dashed; cursor: not-allowed; }
+.server-input:disabled + .server-box .server-state::before { background: var(--linea); }
+.server.is-off { cursor: not-allowed; }
+
+.opts { margin: 0 0 1.125rem; border-top: 2px solid rgba(13, 43, 69, .14); border-bottom: 2px solid rgba(13, 43, 69, .14); }
+.opts-sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 3rem;
+  font-size: .9375rem;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+.opts-sum::-webkit-details-marker { display: none; }
+.opts-sum::after {
+  content: "";
+  flex: none;
+  width: .5rem;
+  height: .5rem;
+  margin: 0 .25rem 0 .75rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg) translate(-2px, -2px);
+}
+.opts[open] .opts-sum::after { transform: rotate(-135deg) translate(-2px, -2px); }
+.opts-sum:focus { outline: 3px solid var(--tinta); outline-offset: 2px; }
+.opts-sum:focus:not(:focus-visible) { outline: none; }
+.opts-body { padding: .5rem 0 0; }
+
+.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 3.25rem;
+  padding: .5rem 1.25rem;
+  border: 2px solid transparent;
+  border-radius: var(--r-ctl);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+}
+.btn:active { transform: translateY(1px); }
+.btn:focus { outline: 3px solid var(--tinta); outline-offset: 3px; }
+.btn:focus:not(:focus-visible) { outline: none; }
+.btn:disabled { opacity: .65; cursor: progress; }
+
+.btn-signal { background: var(--senal); color: var(--tinta); }
+.btn-signal:hover { background: #FF9A3D; }
+.btn-ink { background: var(--tinta); color: var(--papel); }
+.btn-ink:hover { background: #18405F; }
+.btn-line { background: transparent; border-color: var(--tinta); color: var(--tinta); }
+.btn-line:hover { background: rgba(13, 43, 69, .08); }
+
+.btn-row { display: grid; grid-template-columns: auto 1fr; grid-gap: .75rem; gap: .75rem; }
+
+/* ---------- mensajes ---------- */
+
+.msg {
+  margin: 0 0 1rem;
+  padding: .625rem .75rem;
+  border-left: 4px solid var(--error);
+  background: #fff;
+  color: var(--error);
+  font-size: .9375rem;
+  line-height: 1.4;
+  font-weight: 700;
+}
+
+.notice {
+  margin: 0 0 .5rem;
+  padding: .625rem .75rem;
+  border-left: 4px solid var(--senal);
+  background: #fff;
+  font-size: .9375rem;
+  line-height: 1.45;
+}
+
+.offline { margin-top: 1.5rem; }
+
+/* ---------- cambiar datos ---------- */
+
+.tool { margin-top: 1.75rem; padding-top: 1.5rem; border-top: 2px solid rgba(13, 43, 69, .14); }
+.notice + .tool { margin-top: 1.25rem; }
+.tool-title { margin: 0 0 1rem; font-size: 1.125rem; line-height: 1.25; font-weight: 700; }
+.tool .hint { margin-bottom: 1rem; }
+
+/* ---------- avisos flotantes ---------- */
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.25rem;
+  bottom: max(1.25rem, env(safe-area-inset-bottom));
+  z-index: 10;
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  max-width: min(26rem, calc(100% - 2rem));
+  padding: .75rem 1rem;
+  border-radius: var(--r-ctl);
+  background: var(--tinta);
+  color: var(--papel);
+  font-size: .9375rem;
+  line-height: 1.4;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, .5rem);
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+@media (prefers-reduced-motion: no-preference) {
+  .toast { transition: opacity .2s ease, transform .2s ease; }
+}
+
+.clip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+  pointer-events: none;
+}
+
+/* ---------- pantallas amplias y muy pequeñas ---------- */
+
+@media (min-width: 40rem) {
+  .page { padding-top: 3rem; }
+  .top { margin-bottom: 1.75rem; }
+  .pass-body { padding: 1.5rem 1.5rem 1.75rem; }
+  .pass-stub { padding: 1.5rem 1.5rem 1.625rem; }
+}
+
+@media (max-width: 22rem) {
+  .page { width: calc(100% - 1.75rem); }
+  .pass-body, .pass-stub { padding-left: 1rem; padding-right: 1rem; }
+  .chip { min-width: 3.5rem; padding: 0 .5rem; }
+  .pair { grid-template-columns: 1fr; }
+}
+__VPSWEB_FILE_APP_CSS__
+  web_put "$WEB_OPT/static/app.js" 644 root:root <<'__VPSWEB_FILE_APP_JS__' || return 1
+(function () {
+  "use strict";
+
+  var MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+  var TICKS = 30;
+  var ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  var NBSP = " ";
+  var MASK = "••••••••••";
+  var NOTICE_NEW = "Tu cuenta está lista. Guarda tu usuario y contraseña: los necesitas para volver a entrar.";
+
+  var cfg = { site: "Cuenta VPN", needs_code: false, allow_choose: true, default_days: 30, default_limit: 1, max_days: 3650, servers: [] };
+  var state = { account: null, revealed: false, busy: false, notice: "", loadedAt: 0 };
+  var ticks = [];
+  var toastTimer = 0;
+  var liveTimer = 0;
+
+  function $(id) { return document.getElementById(id); }
+  function show(node, on) { node.hidden = !on; }
+  function two(n) { return n < 10 ? "0" + n : String(n); }
+  function reduceMotion() {
+    return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  /* ---------- fechas ---------- */
+
+  function dayText(d) {
+    return d.getDate() + " de " + MONTHS[d.getMonth()] + " de " + d.getFullYear();
+  }
+
+  function clockText(d) {
+    var h = d.getHours();
+    var suffix = h >= 12 ? "p." + NBSP + "m." : "a." + NBSP + "m.";
+    h = h % 12;
+    if (h === 0) { h = 12; }
+    return h + ":" + two(d.getMinutes()) + NBSP + suffix;
+  }
+
+  // Muestra el momento real del corte en la zona horaria del dispositivo.
+  function expiryOf(a) {
+    var ts = Number(a.exp_ts);
+    if (isFinite(ts) && ts > 0) {
+      var d = new Date(ts * 1000);
+      return { date: dayText(d), time: clockText(d) };
+    }
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(a.exp || ""));
+    if (m) { return { date: dayText(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))), time: "" }; }
+    return { date: String(a.exp || "Sin fecha"), time: "" };
+  }
+
+  function leftText(a) {
+    if (a.expired) { return "Esta cuenta ya no funciona."; }
+    var n = Number(a.days_left);
+    if (n >= 2) { return "Faltan " + n + " días"; }
+    if (n === 1) { return "Falta 1 día"; }
+    return "Queda menos de un día";
+  }
+
+  /* ---------- red ---------- */
+
+  function api(method, path, body) {
+    var opts = { method: method, credentials: "same-origin", cache: "no-store", headers: {} };
+    var timer = 0;
+    if (typeof AbortController === "function") {
+      var ctl = new AbortController();
+      opts.signal = ctl.signal;
+      timer = setTimeout(function () { ctl.abort(); }, 15000);
+    }
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(function (r) {
+      return r.text().then(function (t) {
+        var data = {};
+        try { data = JSON.parse(t) || {}; } catch (e) { data = {}; }
+        return { status: r.status, data: data };
+      });
+    }).catch(function () {
+      return { status: 0, data: { ok: false, error: "network" } };
+    }).then(function (res) {
+      if (timer) { clearTimeout(timer); }
+      return res;
+    });
+  }
+
+  function waitText(s) {
+    s = Math.max(1, Math.ceil(Number(s) || 30));
+    if (s < 60) { return "en " + s + (s === 1 ? " segundo" : " segundos"); }
+    var m = Math.ceil(s / 60);
+    return "en " + m + (m === 1 ? " minuto" : " minutos");
+  }
+
+  function errorText(res) {
+    var d = res.data || {};
+    if (res.status === 0) { return "No se pudo conectar con el servidor. Revisa tu conexión e inténtalo de nuevo."; }
+    if (d.error === "rate") { return "Demasiados intentos. Vuelve a intentarlo " + waitText(d.retry) + "."; }
+    if (d.error === "bad_days") { return "Elige una duración de 1 a " + cfg.max_days + " días."; }
+    if (typeof d.message === "string" && d.message) { return d.message; }
+    return "Algo salió mal. Inténtalo de nuevo.";
+  }
+
+  /* ---------- servidores ---------- */
+
+  function cleanServers(list) {
+    var out = [];
+    if (!Array.isArray(list)) { return out; }
+    for (var i = 0; i < list.length && out.length < 30; i++) {
+      var s = list[i];
+      if (s && typeof s.id === "string" && typeof s.name === "string" && s.id && s.name) {
+        out.push({ id: s.id, name: s.name, online: s.online !== false });
+      }
+    }
+    return out;
+  }
+
+  function multi() { return cfg.servers.length >= 2; }
+
+  function selectedServer() {
+    var r = document.querySelector("#server-list input[name=server]:checked");
+    return r ? r.value : "";
+  }
+
+  function serverLabel(id) {
+    for (var i = 0; i < cfg.servers.length; i++) {
+      if (cfg.servers[i].id === id) { return cfg.servers[i].name; }
+    }
+    return "";
+  }
+
+  // Dibuja la lista de servidores (solo si hay dos o más). Conserva la elección si sigue disponible.
+  function buildServers(keep) {
+    var box = $("server-list");
+    box.textContent = "";
+    show($("servers-block"), multi());
+    if (!multi()) { return; }
+    var pick = "";
+    var i;
+    for (i = 0; i < cfg.servers.length; i++) {
+      if (cfg.servers[i].id === keep && cfg.servers[i].online) { pick = keep; }
+    }
+    if (!pick) {
+      for (i = 0; i < cfg.servers.length; i++) {
+        if (cfg.servers[i].online) { pick = cfg.servers[i].id; break; }
+      }
+    }
+    for (i = 0; i < cfg.servers.length; i++) {
+      var sv = cfg.servers[i];
+      var label = document.createElement("label");
+      label.className = sv.online ? "server" : "server is-off";
+      var input = document.createElement("input");
+      input.type = "radio";
+      input.name = "server";
+      input.className = "server-input";
+      input.value = sv.id;
+      input.disabled = !sv.online;
+      input.defaultChecked = input.checked = (sv.id === pick);
+      input.addEventListener("change", function () { if (!state.account) { paintPass(false); } });
+      var face = document.createElement("span");
+      face.className = "server-box";
+      var nm = document.createElement("span");
+      nm.className = "server-name";
+      nm.textContent = sv.name;
+      var st = document.createElement("span");
+      st.className = "server-state";
+      st.textContent = sv.online ? "En línea" : "Sin conexión";
+      face.appendChild(nm);
+      face.appendChild(st);
+      label.appendChild(input);
+      label.appendChild(face);
+      box.appendChild(label);
+    }
+  }
+
+  function reloadServers() {
+    api("GET", "/api/config").then(function (res) {
+      if (res.status === 200 && res.data && res.data.ok) {
+        cfg.servers = cleanServers(res.data.servers);
+        buildServers(selectedServer());
+        if (!state.account) { paintPass(false); }
+      }
+    });
+  }
+
+  /* ---------- pintar el pase ---------- */
+
+  function buildGauge() {
+    var g = $("gauge");
+    for (var i = 0; i < TICKS; i++) {
+      var t = document.createElement("i");
+      t.style.setProperty("--i", String(i));
+      g.appendChild(t);
+      ticks.push(t);
+    }
+  }
+
+  function setGauge(n) {
+    for (var i = 0; i < TICKS; i++) { ticks[i].classList.toggle("on", i < n); }
+  }
+
+  function setMask(node, srText) {
+    node.textContent = "";
+    var m = document.createElement("span");
+    m.setAttribute("aria-hidden", "true");
+    m.textContent = MASK;
+    var s = document.createElement("span");
+    s.className = "sr-only";
+    s.textContent = srText;
+    node.appendChild(m);
+    node.appendChild(s);
+  }
+
+  function paintSecret() {
+    var a = state.account;
+    var vp = $("v-pass");
+    if (a && state.revealed) {
+      vp.textContent = a.pass;
+      $("b-reveal").textContent = "Ocultar";
+    } else {
+      setMask(vp, a ? "Contraseña oculta" : "Se genera al crear la cuenta");
+      $("b-reveal").textContent = "Ver";
+    }
+  }
+
+  function paintPass(fresh) {
+    var a = state.account;
+    var pass = $("pass");
+    pass.classList.toggle("is-empty", !a);
+    pass.classList.toggle("is-expired", !!(a && a.expired));
+    pass.classList.remove("is-fresh");
+    show($("b-copy-user"), !!a);
+    show($("b-copy-pass"), !!a);
+    show($("b-reveal"), !!a);
+
+    var time = $("s-time");
+    var fs = $("f-server");
+    if (!a) {
+      var dd = Number(cfg.default_days) || 30;
+      show(fs, multi());
+      $("v-server").textContent = serverLabel(selectedServer());
+      $("v-user").textContent = "se crea al instante";
+      $("s-label").textContent = "Duración";
+      $("s-date").textContent = dd + (dd === 1 ? " día" : " días");
+      time.textContent = "";
+      show(time, false);
+      $("s-left").textContent = "Empieza a contar cuando la creas";
+      setGauge(Math.min(TICKS, dd));
+      paintSecret();
+      return;
+    }
+
+    var when = expiryOf(a);
+    show(fs, multi() && !!a.server);
+    $("v-server").textContent = a.server || "";
+    $("v-user").textContent = a.user;
+    $("s-label").textContent = a.expired ? "Venció" : "Vence";
+    $("s-date").textContent = when.date;
+    time.textContent = when.time ? "a las " + when.time : "";
+    show(time, !!when.time);
+    $("s-left").textContent = leftText(a);
+    setGauge(a.expired ? 0 : Math.max(1, Math.min(TICKS, Number(a.days_left) || 0)));
+    paintSecret();
+
+    if (fresh) {
+      void pass.offsetWidth;
+      pass.classList.add("is-fresh");
+    }
+  }
+
+  function render(o) {
+    var a = state.account;
+    show($("offline"), false);
+    show($("pass"), true);
+    show($("guest"), !a);
+    show($("tools"), !!a);
+    show($("btn-logout"), !!a);
+    paintPass(!!(o && o.fresh));
+    var n = $("notice");
+    n.textContent = a ? state.notice : "";
+    show(n, !!(a && state.notice));
+  }
+
+  function offline(text) {
+    show($("pass"), false);
+    show($("guest"), false);
+    show($("tools"), false);
+    show($("btn-logout"), false);
+    $("offline-msg").textContent = text;
+    show($("offline"), true);
+  }
+
+  function applyConfig(c) {
+    if (typeof c.site === "string" && c.site) { cfg.site = c.site; }
+    cfg.needs_code = !!c.needs_code;
+    cfg.allow_choose = !!c.allow_choose;
+    cfg.default_days = Number(c.default_days) || 30;
+    cfg.default_limit = Number(c.default_limit) || 1;
+    cfg.max_days = Number(c.max_days) || 3650;
+    cfg.servers = cleanServers(c.servers);
+    buildServers(selectedServer());
+
+    $("brand").textContent = cfg.site;
+    document.title = cfg.site;
+    show($("code-block"), cfg.needs_code);
+    show($("choose-block"), cfg.allow_choose);
+    $("opts-sum").textContent = cfg.allow_choose ? "Elegir usuario, contraseña y duración" : "Elegir usuario y contraseña";
+    var days = $("in-days");
+    days.max = String(cfg.max_days);
+    days.placeholder = String(cfg.default_days);
+    $("h-days").textContent = "De 1 a " + cfg.max_days + ". Vacío: " + cfg.default_days + ".";
+    $("in-limit").placeholder = String(cfg.default_limit);
+    $("h-limit").textContent = "A la vez, de 1 a 999. Vacío: " + cfg.default_limit + ".";
+  }
+
+  /* ---------- mensajes y estados ---------- */
+
+  function showMsg(node, text) {
+    node.textContent = text || "";
+    node.hidden = !text;
+  }
+
+  function markInvalid(input) {
+    var det = input.closest ? input.closest("details") : null;
+    if (det) { det.open = true; }
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+  }
+
+  function clearInvalid(form) {
+    var list = form.querySelectorAll("[aria-invalid]");
+    for (var i = 0; i < list.length; i++) { list[i].removeAttribute("aria-invalid"); }
+  }
+
+  function failLocal(msgNode, text, fieldId) {
+    showMsg(msgNode, text);
+    if (fieldId) { markInvalid($(fieldId)); }
+  }
+
+  function failForm(res, msgNode, fields) {
+    showMsg(msgNode, errorText(res));
+    var id = fields && res.data ? fields[res.data.error] : "";
+    if (id) { markInvalid($(id)); }
+  }
+
+  function busy(btn, on, text) {
+    state.busy = on;
+    if (on) {
+      btn.setAttribute("data-label", btn.textContent);
+      btn.textContent = text;
+      btn.disabled = true;
+      btn.setAttribute("aria-busy", "true");
+    } else {
+      btn.textContent = btn.getAttribute("data-label") || btn.textContent;
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+    }
+  }
+
+  function toast(text) {
+    var t = $("toast");
+    t.textContent = text;
+    t.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove("show"); }, 4500);
+  }
+
+  function announce(text) {
+    var live = $("live");
+    live.textContent = "";
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(function () { live.textContent = text; }, 40);
+  }
+
+  function flash(btn, text) {
+    if (!btn.getAttribute("data-label")) { btn.setAttribute("data-label", btn.textContent); }
+    btn.textContent = text;
+    clearTimeout(btn._t);
+    btn._t = setTimeout(function () { btn.textContent = btn.getAttribute("data-label"); }, 1600);
+  }
+
+  function toTop() {
+    try { window.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" }); }
+    catch (e) { window.scrollTo(0, 0); }
+  }
+
+  /* ---------- copiar ---------- */
+
+  function legacyCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.className = "clip";
+    document.body.appendChild(ta);
+    ta.select();
+    try { ta.setSelectionRange(0, text.length); } catch (e) { /* nada */ }
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return legacyCopy(text); });
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+
+  function wireCopy(btnId, getText, what) {
+    var btn = $(btnId);
+    btn.addEventListener("click", function () {
+      var text = getText();
+      if (!text) { return; }
+      copyText(text).then(function (ok) {
+        if (ok) {
+          flash(btn, "Copiado");
+          announce(what + " copiado");
+        } else {
+          flash(btn, "No se pudo");
+          announce("No se pudo copiar. Toca el texto para seleccionarlo y cópialo a mano.");
+        }
+      });
+    });
+  }
+
+  /* ---------- contraseña al azar ---------- */
+
+  function randomPassword(n) {
+    var out = "";
+    var len = ALPHABET.length;
+    var limit = 256 - (256 % len);
+    var rng = window.crypto || window.msCrypto;
+    while (out.length < n) {
+      var buf = new Uint8Array(n * 2);
+      if (rng && rng.getRandomValues) {
+        rng.getRandomValues(buf);
+      } else {
+        for (var i = 0; i < buf.length; i++) { buf[i] = Math.floor(Math.random() * 256); }
+      }
+      for (var j = 0; j < buf.length && out.length < n; j++) {
+        if (buf[j] < limit) { out += ALPHABET.charAt(buf[j] % len); }
+      }
+    }
+    return out;
+  }
+
+  /* ---------- sesión ---------- */
+
+  function onSession(account, o) {
+    o = o || {};
+    state.account = account;
+    state.revealed = !!o.revealed;
+    state.notice = o.notice || "";
+    state.loadedAt = Date.now();
+    render({ fresh: true });
+    if (!o.quiet) {
+      toTop();
+      try { $("pass").focus({ preventScroll: true }); } catch (e) { $("pass").focus(); }
+    }
+  }
+
+  function sessionLost(text) {
+    state.account = null;
+    state.revealed = false;
+    state.notice = "";
+    selectTab("login", false);
+    render();
+    showMsg($("msg-login"), text || "Tu sesión terminó. Ingresa otra vez.");
+  }
+
+  function afterChange(account, message) {
+    state.account = account;
+    state.loadedAt = Date.now();
+    paintPass(false);
+    toast(message);
+    announce(message);
+    var r = $("pass").getBoundingClientRect();
+    if (r.top < 0) { toTop(); }
+  }
+
+  function refresh() {
+    api("GET", "/api/me").then(function (res) {
+      if (res.status === 200 && res.data.ok) {
+        state.account = res.data.account;
+        state.loadedAt = Date.now();
+        paintPass(false);
+      } else if (res.status === 401) {
+        sessionLost("Tu sesión terminó. Ingresa otra vez.");
+      }
+    });
+  }
+
+  /* ---------- pestañas ---------- */
+
+  var tabs = [$("tab-create"), $("tab-login")];
+
+  function selectTab(name, focus) {
+    for (var i = 0; i < tabs.length; i++) {
+      var t = tabs[i];
+      var on = t.id === "tab-" + name;
+      t.setAttribute("aria-selected", on ? "true" : "false");
+      t.tabIndex = on ? 0 : -1;
+      $(t.getAttribute("aria-controls")).hidden = !on;
+      if (on && focus) { t.focus(); }
+    }
+  }
+
+  function wireTab(t, i) {
+    t.addEventListener("click", function () { selectTab(t.id.slice(4), false); });
+    t.addEventListener("keydown", function (e) {
+      var k = e.key;
+      var j = -1;
+      if (k === "ArrowRight" || k === "ArrowDown") { j = (i + 1) % tabs.length; }
+      else if (k === "ArrowLeft" || k === "ArrowUp") { j = (i + tabs.length - 1) % tabs.length; }
+      else if (k === "Home") { j = 0; }
+      else if (k === "End") { j = tabs.length - 1; }
+      if (j >= 0) {
+        e.preventDefault();
+        selectTab(tabs[j].id.slice(4), true);
+      }
+    });
+  }
+
+  /* ---------- formularios ---------- */
+
+  function wireCreate() {
+    var form = $("form-create");
+    var btn = $("btn-create");
+    var msg = $("msg-create");
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (state.busy) { return; }
+      showMsg(msg, "");
+      clearInvalid(form);
+      var body = {};
+
+      if (cfg.needs_code) {
+        var code = $("in-code").value.trim();
+        if (!code) { return failLocal(msg, "Escribe el código de acceso.", "in-code"); }
+        body.code = code;
+      }
+      if (multi()) {
+        var sv = selectedServer();
+        if (!sv) { return failLocal(msg, "Elige un servidor.", ""); }
+        body.server = sv;
+      }
+      var user = $("in-user").value.trim();
+      if (user) { body.user = user; }
+      var pw = $("in-pass").value;
+      if (pw) { body.pass = pw; }
+
+      if (cfg.allow_choose) {
+        var d = $("in-days").value.trim();
+        if (d) {
+          var nd = Number(d);
+          if (!isFinite(nd) || nd < 1 || nd > cfg.max_days || Math.floor(nd) !== nd) {
+            return failLocal(msg, "Elige una duración de 1 a " + cfg.max_days + " días.", "in-days");
+          }
+          body.days = nd;
+        }
+        var l = $("in-limit").value.trim();
+        if (l) {
+          var nl = Number(l);
+          if (!isFinite(nl) || nl < 1 || nl > 999 || Math.floor(nl) !== nl) {
+            return failLocal(msg, "Elige de 1 a 999 conexiones.", "in-limit");
+          }
+          body.limit = nl;
+        }
+      }
+
+      busy(btn, true, "Creando…");
+      api("POST", "/api/create", body).then(function (res) {
+        busy(btn, false);
+        if (res.data && res.data.ok) {
+          form.reset();
+          $("opts").open = false;
+          onSession(res.data.account, { revealed: true, notice: NOTICE_NEW });
+          return;
+        }
+        failForm(res, msg, { bad_user: "in-user", exists: "in-user", bad_pass: "in-pass", bad_days: "in-days", bad_limit: "in-limit", code: "in-code" });
+        var err = res.data && res.data.error;
+        if (err === "node_offline" || err === "node_timeout" || err === "bad_server") {
+          if (multi() && err !== "bad_server") { msg.textContent += " Prueba con otro servidor."; }
+          reloadServers();
+        }
+      });
+    });
+  }
+
+  function wireLogin() {
+    var form = $("form-login");
+    var btn = $("btn-login");
+    var msg = $("msg-login");
+    var passIn = $("in-login-pass");
+    var toggle = $("b-login-reveal");
+
+    toggle.addEventListener("click", function () {
+      var hidden = passIn.type === "password";
+      passIn.type = hidden ? "text" : "password";
+      toggle.textContent = hidden ? "Ocultar" : "Ver";
+    });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (state.busy) { return; }
+      showMsg(msg, "");
+      clearInvalid(form);
+      var user = $("in-login-user").value.trim();
+      var pw = passIn.value;
+      if (!user) { return failLocal(msg, "Escribe tu usuario.", "in-login-user"); }
+      if (!pw) { return failLocal(msg, "Escribe tu contraseña.", "in-login-pass"); }
+
+      busy(btn, true, "Ingresando…");
+      api("POST", "/api/login", { user: user, pass: pw }).then(function (res) {
+        busy(btn, false);
+        if (res.data && res.data.ok) {
+          form.reset();
+          passIn.type = "password";
+          toggle.textContent = "Ver";
+          onSession(res.data.account, { revealed: false });
+          return;
+        }
+        showMsg(msg, errorText(res));
+        if (res.data && res.data.error === "bad_login") { markInvalid(passIn); passIn.select(); }
+      });
+    });
+  }
+
+  function wireUserForm() {
+    var form = $("form-user");
+    var btn = $("btn-user");
+    var msg = $("msg-user");
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (state.busy || !state.account) { return; }
+      showMsg(msg, "");
+      clearInvalid(form);
+      var v = $("new-user").value.trim();
+      if (!v) { return failLocal(msg, "Escribe el nuevo usuario.", "new-user"); }
+      if (v.toLowerCase() === state.account.user) { return failLocal(msg, "Ese ya es tu usuario.", "new-user"); }
+
+      busy(btn, true, "Guardando…");
+      api("POST", "/api/username", { new_user: v }).then(function (res) {
+        busy(btn, false);
+        if (res.data && res.data.ok) {
+          form.reset();
+          afterChange(res.data.account, "Usuario cambiado. Actualízalo también en tu app.");
+        } else if (res.status === 401) {
+          sessionLost();
+        } else {
+          failForm(res, msg, { bad_user: "new-user", exists: "new-user", same: "new-user" });
+        }
+      });
+    });
+  }
+
+  function wirePassForm() {
+    var form = $("form-pass");
+    var btn = $("btn-pass");
+    var msg = $("msg-pass");
+    var input = $("new-pass");
+
+    $("btn-gen").addEventListener("click", function () {
+      input.value = randomPassword(10);
+      input.removeAttribute("aria-invalid");
+      showMsg(msg, "");
+      input.focus();
+      announce("Contraseña generada: " + input.value.split("").join(" "));
+    });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (state.busy || !state.account) { return; }
+      showMsg(msg, "");
+      clearInvalid(form);
+      var v = input.value;
+      if (!v) { return failLocal(msg, "Escribe la nueva contraseña o toca Generar.", "new-pass"); }
+
+      busy(btn, true, "Guardando…");
+      api("POST", "/api/password", { new_pass: v }).then(function (res) {
+        busy(btn, false);
+        if (res.data && res.data.ok) {
+          form.reset();
+          afterChange(res.data.account, "Contraseña cambiada. Actualízala también en tu app.");
+        } else if (res.status === 401) {
+          sessionLost();
+        } else {
+          failForm(res, msg, { bad_pass: "new-pass" });
+        }
+      });
+    });
+  }
+
+  function wireLogout() {
+    $("btn-logout").addEventListener("click", function () {
+      api("POST", "/api/logout", {}).then(function (res) {
+        if (!(res.data && res.data.ok)) {
+          toast("No se pudo cerrar la sesión. Inténtalo de nuevo.");
+          return;
+        }
+        state.account = null;
+        state.revealed = false;
+        state.notice = "";
+        selectTab("login", false);
+        render();
+        showMsg($("msg-login"), "");
+        $("tab-login").focus();
+        toast("Sesión cerrada");
+      });
+    });
+  }
+
+  /* ---------- arranque ---------- */
+
+  function boot() {
+    show($("offline"), false);
+    Promise.all([api("GET", "/api/config"), api("GET", "/api/me")]).then(function (r) {
+      var c = r[0];
+      var me = r[1];
+      if (c.status !== 200 || !c.data || !c.data.ok) { return offline(errorText(c)); }
+      applyConfig(c.data);
+      if (me.status === 200 && me.data && me.data.ok) { return onSession(me.data.account, { quiet: true }); }
+      if (me.status === 401) { return render(); }
+      offline(errorText(me));
+    });
+  }
+
+  function init() {
+    buildGauge();
+    for (var i = 0; i < tabs.length; i++) { wireTab(tabs[i], i); }
+
+    var inputs = document.querySelectorAll(".input");
+    for (var k = 0; k < inputs.length; k++) {
+      inputs[k].addEventListener("input", function () { this.removeAttribute("aria-invalid"); });
+    }
+
+    $("b-reveal").addEventListener("click", function () {
+      state.revealed = !state.revealed;
+      paintSecret();
+    });
+    wireCopy("b-copy-user", function () { return state.account && state.account.user; }, "Usuario");
+    wireCopy("b-copy-pass", function () { return state.account && state.account.pass; }, "Contraseña");
+
+    wireCreate();
+    wireLogin();
+    wireUserForm();
+    wirePassForm();
+    wireLogout();
+    $("btn-retry").addEventListener("click", boot);
+
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible" && state.account && Date.now() - state.loadedAt > 60000) { refresh(); }
+    });
+
+    boot();
+  }
+
+  init();
+})();
+__VPSWEB_FILE_APP_JS__
+  web_put "$WEB_OPT/static/favicon.svg" 644 root:root <<'__VPSWEB_FILE_FAVICON__' || return 1
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Cuenta VPN">
+  <rect width="64" height="64" rx="14" fill="#123A5C"/>
+  <path d="M18 12h28a6 6 0 0 1 6 6v28a6 6 0 0 1-6 6H18a6 6 0 0 1-6-6V18a6 6 0 0 1 6-6z" fill="#F4F8FB"/>
+  <path d="M12 38h40v8a6 6 0 0 1-6 6H18a6 6 0 0 1-6-6z" fill="#FF8A1F"/>
+  <circle cx="12" cy="38" r="4.5" fill="#123A5C"/>
+  <circle cx="52" cy="38" r="4.5" fill="#123A5C"/>
+  <rect x="19" y="20" width="18" height="4" rx="2" fill="#123A5C"/>
+  <rect x="19" y="28" width="26" height="4" rx="2" fill="#123A5C" opacity=".35"/>
+</svg>
+__VPSWEB_FILE_FAVICON__
+  web_put "$WEB_OPT/static/fonts/LICENSE-B612.txt" 644 root:root <<'__VPSWEB_FILE_LICENSE__' || return 1
+Copyright 2012 The B612 Project Authors (https://github.com/polarsys/b612) B612-Italic.ttf: Copyright 2012 The B612 Project Authors (https://github.com/polarsys/b612) B612-Bold.ttf: Copyright 2012 The B612 Project Authors (https://github.com/polarsys/b612) B612-BoldItalic.ttf: Copyright 2012 The B612 Project Authors (https://github.com/polarsys/b612)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+__VPSWEB_FILE_LICENSE__
+  web_b64put "$WEB_OPT/static/fonts/b612-400.woff2" 644 root:root <<'__VPSWEB_FILE_FONT1__' || return 1
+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
+i43ggLngHUK4fkIdAA==
+__VPSWEB_FILE_FONT1__
+  web_b64put "$WEB_OPT/static/fonts/b612-700.woff2" 644 root:root <<'__VPSWEB_FILE_FONT2__' || return 1
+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
+NDOrK0tsO/A/ekofM/va+TGkHwA=
+__VPSWEB_FILE_FONT2__
+  web_b64put "$WEB_OPT/static/fonts/b612-mono-400.woff2" 644 root:root <<'__VPSWEB_FILE_FONT3__' || return 1
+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
+O4OB/02E7UEXAA==
+__VPSWEB_FILE_FONT3__
+  web_b64put "$WEB_OPT/static/fonts/b612-mono-700.woff2" 644 root:root <<'__VPSWEB_FILE_FONT4__' || return 1
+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
+AAAA
+__VPSWEB_FILE_FONT4__
+  "$WEB_PY" -I -m py_compile "$WEB_OPT/server.py" 2>/dev/null ||
+    { err "El programa de la pagina no compila con este Python."; return 1; }
+  rm -rf "$WEB_OPT/__pycache__"
+  return 0
+}
+
+web_write_node_files() {
+  web_emit_node_py | web_put "$WEB_OPT/node.py" 755 root:root || return 1
+  sed -i "1s|^#!.*|#!$WEB_PY|" "$WEB_OPT/node.py"
+  web_write_helper || return 1
+  "$WEB_PY" -I -m py_compile "$WEB_OPT/node.py" 2>/dev/null ||
+    { err "El programa de la conexion no compila con este Python."; return 1; }
+  rm -rf "$WEB_OPT/__pycache__"
+  return 0
+}
+
+web_make_cert() {   # certificado propio de la pagina (10 anos): la huella que va en los codigos
+  local host=''
+  [[ -s $WEB_ETC/tls/cert.pem && -s $WEB_ETC/tls/key.pem ]] && return 0
+  { IFS= read -r host < "$DOMAIN_F"; } 2>/dev/null
+  host=${host//[^A-Za-z0-9.-]/}
+  [[ -n $host ]] || host=vpsweb
+  openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 -subj "/CN=$host" \
+    -keyout "$WEB_ETC/tls/key.pem" -out "$WEB_ETC/tls/cert.pem" >/dev/null 2>&1 ||
+    { err "No pude crear el certificado propio con openssl."; return 1; }
+  chown "root:$WEB_USER" "$WEB_ETC/tls/key.pem" "$WEB_ETC/tls/cert.pem"
+  chmod 640 "$WEB_ETC/tls/key.pem"
+  chmod 644 "$WEB_ETC/tls/cert.pem"
+  return 0
+}
+
+web_write_sudoers() {   # la pagina puede ejecutar SOLO el ayudante, sin argumentos y sin contrasena
+  local tmp
+  tmp=$(mktemp) || { err "No pude crear un archivo temporal"; return 1; }
+  cat > "$tmp" <<'__VPSWEB_FILE_SUDOERS__'
+# VPS WEB: la pagina puede ejecutar SOLO el ayudante, sin argumentos y sin contrasena.
+Defaults:vpsweb !requiretty
+vpsweb ALL=(root) NOPASSWD: /usr/local/bin/vps-webctl ""
+__VPSWEB_FILE_SUDOERS__
+  if ! visudo -cf "$tmp" >/dev/null 2>&1; then
+    rm -f "$tmp"; err "El permiso de sudo no paso la revision de visudo; no se instalo."; return 1
+  fi
+  mkdir -p /etc/sudoers.d
+  install -m 440 -o root -g root "$tmp" "$WEB_SUDOERS" || { rm -f "$tmp"; err "No pude instalar $WEB_SUDOERS"; return 1; }
+  rm -f "$tmp"
+  return 0
+}
+
+web_write_unit() {   # central | node
+  local sdv pre=''
+  if [[ $1 == central ]]; then
+    sdv=$(systemctl --version 2>/dev/null | sed -n '1s/^systemd \([0-9][0-9]*\).*/\1/p')
+    if (( ${sdv:-0} >= 231 )); then
+      pre="ExecStartPre=+$WEB_FWTOOL"
+    else
+      pre="PermissionsStartOnly=true
+ExecStartPre=$WEB_FWTOOL"
+    fi
+    # No se usan NoNewPrivileges ni ProtectSystem: impedirian que el ayudante funcione con sudo.
+    web_put "$WEB_UNIT" 644 root:root <<EOF
+[Unit]
+Description=VPS WEB - pagina de cuentas del VPS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$WEB_USER
+Group=$WEB_USER
+$pre
+ExecStart=$WEB_PY $WEB_OPT/server.py
+Restart=always
+RestartSec=3
+UMask=0077
+LimitNOFILE=8192
+PrivateTmp=true
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  else
+    web_put "$WEB_NODE_UNIT" 644 root:root <<EOF
+[Unit]
+Description=VPS WEB - conexion de esta VPS con la pagina de cuentas
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$WEB_USER
+Group=$WEB_USER
+ExecStart=$WEB_PY $WEB_OPT/node.py run
+Restart=always
+RestartSec=5
+UMask=0077
+LimitNOFILE=1024
+PrivateTmp=true
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  fi
+}
+
+web_stamp() {   # role  ->  deja escritos el tipo de instalacion y la version de los archivos
+  printf '%s\n' "$1" | web_put "$WEB_ETC/role" 640 "root:$WEB_USER" || return 1
+  printf '%s\n' "$WEB_V" | web_put "$WEB_ETC/.v" 640 "root:$WEB_USER"
+}
+
+# ---- Pruebas ---------------------------------------------------------------------------------
+web_http_ok() {   # PUERTO  ->  0 si la pagina contesta
+  web_py || return 1
+  "$WEB_PY" - "$1" <<'PYEOF' >/dev/null 2>&1
+import sys, urllib.request
+sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:%s/healthz" % sys.argv[1], timeout=3).read().strip() == b"ok" else 1)
+PYEOF
+}
+
+web_wait_http() {   # PUERTO  ->  espera hasta 20 s a que la pagina conteste
+  local i
+  for i in {1..20}; do
+    web_http_ok "$1" && return 0
+    sleep 1
+  done
+  return 1
+}
+
+web_sudo_test() {   # 0 si el usuario de la pagina puede llamar al ayudante con sudo
+  local out
+  out=$(printf '{"op":"info","user":"zz_instalacion"}' | su -s /bin/sh -c "sudo -n $WEB_HELPER" "$WEB_USER" 2>&1)
+  case $out in *'"error"'*) return 0 ;; esac
+  printf '%s\n' "$out" | head -n 5 >&2
+  return 1
+}
+
+web_chain_test() {   # PUERTO  ->  pide entrar con un usuario que no existe: debe contestar "usuario o contrasena incorrectos"
+  web_py || return 1
+  "$WEB_PY" - "$1" <<'PYEOF'
+import json, sys, urllib.request, urllib.error
+req = urllib.request.Request("http://127.0.0.1:%s/api/login" % sys.argv[1],
+                             data=json.dumps({"user": "zz_instalacion", "pass": "x1234"}).encode(),
+                             headers={"Content-Type": "application/json"})
+try:
+    urllib.request.urlopen(req, timeout=20)
+    sys.exit(2)
+except urllib.error.HTTPError as e:
+    body = e.read().decode("utf-8", "replace")
+    sys.exit(0 if (e.code == 401 and "bad_login" in body) else 1)
+except Exception:
+    sys.exit(1)
+PYEOF
+}
+
+web_port_valid() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1024 && 10#$1 <= 65535 )); }
+
+web_port_busy() {   # 0 si algun programa ya usa ese puerto
+  web_py || return 1
+  "$WEB_PY" - "$1" <<'PYEOF'
+import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("0.0.0.0", int(sys.argv[1])))
+except OSError:
+    sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+
+web_port_check() {   # PUERTO  ->  0 si se puede usar (si no, dice por que)
+  local p=$1 k
+  if [[ $p == "${SSH_PORT:-22}" ]]; then err "El puerto $p es el de SSH."; return 1; fi
+  for k in "${PORT_KEYS[@]}"; do
+    if [[ $(pget "$k") == "$p" ]]; then err "El puerto $p ya esta asignado a un protocolo del panel ($k)."; return 1; fi
+  done
+  if [[ $(web_role) == central && $(web_conf_get PORT) == "$p" ]] && systemctl is-active --quiet vpsweb 2>/dev/null; then
+    return 0                                  # es el puerto de la propia pagina: se reinicia mas abajo
+  fi
+  if web_port_busy "$p"; then err "El puerto $p ya lo usa otro programa. Elige otro."; return 1; fi
+  return 0
+}
+
+web_urls() {   # PUERTO  ->  direcciones para abrir la pagina
+  local port=$1 ip='' dom='' FW=10
+  ip=$(public_ip) || ip=''
+  { IFS= read -r dom < "$DOMAIN_F"; } 2>/dev/null
+  dom=${dom//[^A-Za-z0-9._-]/}
+  echo
+  info "Abre la pagina en cualquiera de estas direcciones:"
+  if [[ -n $ip ]]; then
+    field "HTTP"  "http://$ip:$port"  "$PNK"
+    field "HTTPS" "https://$ip:$port" "$PNK"
+  fi
+  if [[ -n $dom ]]; then field "DOMINIO" "https://$dom:$port" "$PNK"; fi
+  info "Con la IP, HTTPS usa un certificado propio: el navegador avisara; acepta la excepcion."
+  return 0
+}
+
+# ---- Instalar la pagina en esta VPS ----------------------------------------------------------------
+web_setup_central() {   # PUERTO  (corre dentro de "run": todo lo que escribe va al registro)
+  web_make_user && web_make_dirs central && web_write_conf "$1" && web_write_central_files &&
+    web_make_cert && web_write_sudoers && web_write_unit central || return 1
+  systemctl daemon-reload || { err "systemctl daemon-reload fallo."; return 1; }
+  systemctl enable vpsweb >/dev/null 2>&1
+  web_stamp central || return 1
+  if ! systemctl restart vpsweb; then
+    journalctl -u vpsweb -n 20 --no-pager 2>/dev/null >&2
+    err "El servicio no arranco."
+    return 1
+  fi
+  return 0
+}
+
+web_install_central() {
+  local role port cur was=0
+  role=$(web_role)
+  if [[ $role == node ]]; then
+    err "Esta VPS esta conectada a otra pagina. Primero desconectala (opcion 7)."
+    return 1
+  fi
+  [[ $role == central ]] && was=1
+  cur=$(web_conf_get PORT); cur=${cur:-$WEB_PORT_DEF}
+  if (( was )); then info "La pagina ya esta instalada: se actualiza y se conservan sus datos."; fi
+  info "Con Cloudflare (nube naranja) usa 8443, 2053, 2083, 2087 o 2096."
+  menu_end1
+  rd_def0 "PUERTO DE LA PAGINA [$cur]:" port "$cur" || return 3
+  web_port_valid "$port" || { err "Puerto no valido: $port (usa de 1024 a 65535)."; return 1; }
+  port=$(( 10#$port ))
+  web_deps || return 1
+  web_port_check "$port" || return 1
+  { : >> "$LOG"; } 2>/dev/null                  # el registro del panel debe existir antes de usar "run"
+  run "Instalando la pagina" web_setup_central "$port" || return 1
+  if ! spin "Esperando a la pagina" web_wait_http "$port"; then
+    err "El servicio arranco pero no responde en el puerto $port."
+    journalctl -u vpsweb -n 20 --no-pager 2>/dev/null | gray_lines 12
+    return 1
+  fi
+  ok "La pagina responde en el puerto $port"
+  if web_sudo_test; then ok "La pagina puede hablar con el panel (sudo + ayudante)"
+  else warn "El usuario $WEB_USER no puede llamar al ayudante con sudo (revisa /etc/sudoers y /etc/sudoers.d)."; fi
+  if web_chain_test "$port"; then ok "Prueba completa pagina > ayudante > panel: bien"
+  else warn "La prueba completa fallo. Mira: journalctl -u vpsweb -n 30"; fi
+  echo
+  ok "La pagina esta funcionando."
+  web_urls "$port"
+  if [[ -z $(web_conf_get REG_CODE) ]]; then
+    info "Ahora cualquiera con el enlace puede crear cuentas (REG_CODE en la configuracion pide un codigo)."
+  fi
+  info "Para conectar otra VPS: aqui la opcion 3 (codigo) y en la otra VPS la opcion 2."
+  warn "Si tu proveedor tiene firewall propio, abre el puerto $port (TCP)."
+  return 0
+}
+
+# ---- Conectar esta VPS a una pagina -------------------------------------------------------------
+web_setup_node() {   # corre dentro de "run"
+  web_make_user && web_make_dirs node && web_write_node_files && web_write_sudoers && web_write_unit node
+}
+
+web_connect_err() {   # motivo [detalle] [direccion] [puerto]
+  case $1 in
+    formato)  err "El codigo no tiene el formato correcto. Copialo completo (empieza con VW1.)." ;;
+    copia)    err "El codigo se copio mal (faltan o sobran letras). Copialo otra vez, completo." ;;
+    huella)   err "La pagina mostro un certificado distinto al del codigo."
+              info "Genera un codigo nuevo en la VPS de la pagina y vuelve a intentar." ;;
+    red)      err "No pude comunicarme con la pagina (${3:-?}:${4:-?})."
+              if [[ -n ${2:-} ]]; then info "Detalle: $2"; fi
+              info "Revisa que la pagina este encendida y que su puerto este abierto en el firewall del proveedor." ;;
+    codigo_vencido)
+              err "El codigo ya se uso o vencio (sirve una sola vez)."
+              info "Genera uno nuevo en la VPS de la pagina (opcion 3)." ;;
+    limite)   err "Demasiados intentos seguidos. Espera unos minutos y vuelve a intentar." ;;
+    sin_pagina)
+              err "Esa direccion no acepta VPS conectadas (NODES=0) o no es una pagina de este panel." ;;
+    disco)    err "No pude guardar la conexion en esta VPS${2:+: $2}." ;;
+    *)        err "La pagina rechazo la conexion${2:+ ($2)}." ;;
+  esac
+}
+
+web_connect_node() {
+  local role code='' name out='' k v c='' addr='' port='' ecode='' emsg='' nname='' good=0 chk
+  role=$(web_role)
+  if [[ $role == central ]]; then
+    err "En esta VPS esta instalada la pagina: no puede conectarse a otra."
+    info "Para conectarla a otra pagina, primero desinstala esta (opcion 7)."
+    return 1
+  fi
+  if [[ $role == node ]]; then
+    warn "Esta VPS ya esta conectada a una pagina. Si sigues, esa conexion se reemplaza."
+    menu_end1
+    rd0 "CONTINUAR? (s/N):" c || return 3
+    [[ $c == [sS]* ]] || return 3
+    echo
+  fi
+  info "El codigo se genera en la VPS donde esta la pagina:"
+  info "PREPARACION DEL SISTEMA > PAGINA WEB > CODIGO PARA OTRA VPS"
+  menu_end1
+  rd0 "CODIGO DE CONEXION:" code || return 3
+  code=${code//[[:space:]]/}
+  if ! [[ $code =~ ^VW1\.[A-Za-z0-9_-]{20,400}\.[0-9a-f]{4}$ ]]; then
+    err "Eso no parece un codigo de conexion (empieza con VW1. y es largo). Copialo completo."
+    return 1
+  fi
+  web_deps || return 1
+  chk=$(mktemp) || { err "No pude crear un archivo temporal"; return 1; }
+  web_emit_node_py > "$chk"
+  out=$(printf '%s\n' "$code" | "$WEB_PY" -I "$chk" show - 2>/dev/null)    # el codigo va por la entrada estandar: no se ve en "ps"
+  rm -f "$chk"
+  while IFS='=' read -r k v; do
+    case $k in ADDR) addr=$v ;; PORT) port=$v ;; ERR) ecode=$v ;; esac
+  done <<< "$out"
+  if [[ -n $ecode || -z $addr ]]; then web_connect_err "${ecode:-formato}"; return 1; fi
+  name=$(vps_name)
+  [[ -n $name ]] || name=$(hostname 2>/dev/null)
+  { : >> "$LOG"; } 2>/dev/null
+  run "Preparando esta VPS" web_setup_node || return 1
+  info "Conectando con $addr:$port ..."
+  out=$(printf '%s\n' "$code" | "$WEB_PY" -I "$WEB_OPT/node.py" connect - --name "$name" 2>/dev/null)
+  while IFS='=' read -r k v; do
+    case $k in OK) good=1 ;; NAME) nname=$v ;; ERR) ecode=$v ;; MSG) emsg=$v ;; esac
+  done <<< "$out"
+  if (( ! good )); then
+    web_connect_err "${ecode:-rechazado}" "$emsg" "$addr" "$port"
+    [[ $role == node ]] || web_wipe             # una VPS que no estaba conectada queda limpia
+    return 1
+  fi
+  web_stamp node || { err "No pude guardar el estado de la conexion."; return 1; }
+  systemctl daemon-reload
+  systemctl enable vpsweb-node >/dev/null 2>&1
+  if ! systemctl restart vpsweb-node; then
+    journalctl -u vpsweb-node -n 20 --no-pager 2>/dev/null | gray_lines 12
+    err "El servicio de la conexion no arranco."
+    return 1
+  fi
+  sleep 1
+  if ! systemctl is-active --quiet vpsweb-node; then
+    journalctl -u vpsweb-node -n 20 --no-pager 2>/dev/null | gray_lines 12
+    err "El servicio de la conexion se detuvo."
+    return 1
+  fi
+  echo
+  ok "Esta VPS quedo conectada a la pagina ($addr:$port)."
+  info "En la pagina aparece como: ${nname:-$name}"
+  info "Desde ahora la pagina puede crear cuentas en esta VPS."
+  if [[ $role == node ]]; then info "La conexion anterior sigue en la lista de la pagina: quitala alli (opcion 5)."; fi
+  return 0
+}
+
+# ---- Codigo, servidores y estado -------------------------------------------------------------------
+web_need_central() {
+  [[ $(web_role) == central ]] && return 0
+  err "Primero instala la pagina en esta VPS (opcion 1)."
+  return 1
+}
+
+web_new_code() {
+  local addr='' hours='' out k v code='' exp='' port
+  web_need_central || return 1
+  if [[ $(web_conf_get NODES) == 0 ]]; then
+    err "Esta pagina no acepta VPS conectadas (NODES=0 en /etc/vpsweb/vpsweb.conf)."
+    return 1
+  fi
+  web_py || { err "No encuentro python3."; return 1; }
+  addr=$(public_ip) || addr=''
+  info "El codigo sirve una sola vez, para conectar UNA VPS."
+  if [[ -z $addr ]]; then warn "No pude saber la IP de esta VPS: escribela."; fi
+  menu_end1
+  rd_def0 "DIRECCION DE ESTA VPS [$addr]:" addr "$addr" || return 3
+  if ! [[ $addr =~ ^[A-Za-z0-9.:_-]{1,253}$ ]]; then err "Direccion no valida."; return 1; fi
+  rd_def0 "VALIDEZ DEL CODIGO EN HORAS [24]:" hours 24 || return 3
+  if ! [[ $hours =~ ^[0-9]{1,3}$ ]] || (( 10#$hours < 1 || 10#$hours > 720 )); then
+    err "Horas no validas (de 1 a 720)."; return 1
+  fi
+  out=$(web_admin code --addr "$addr" --hours "$(( 10#$hours ))" 2>&1) || { err "No pude crear el codigo: $out"; return 1; }
+  while IFS='=' read -r k v; do
+    case $k in CODE) code=$v ;; EXP) exp=$v ;; esac
+  done <<< "$out"
+  [[ $code == VW1.* ]] || { err "La pagina no devolvio un codigo valido."; return 1; }
+  port=$(web_conf_get PORT); port=${port:-$WEB_PORT_DEF}
+  echo
+  ok "Codigo de conexion (vale una sola vez; vence el $(date -d "@$exp" '+%d/%m/%Y %H:%M' 2>/dev/null)):"
+  echo
+  printf '%s%s%s\n' "$YEL" "$code" "$RST"
+  echo
+  info "En la otra VPS: panel > PREPARACION DEL SISTEMA > PAGINA WEB >"
+  info "CONECTAR ESTA VPS A UNA PAGINA, y pega el codigo."
+  info "Esa VPS debe poder llegar a $addr:$port."
+  if ! systemctl is-active --quiet vpsweb 2>/dev/null; then warn "El servicio de la pagina esta detenido: systemctl start vpsweb"; fi
+  return 0
+}
+
+declare -a WN_IDS=() WN_NAMES=() WN_ON=() WN_SEEN=()
+web_nodes_load() {   # llena WN_* con las VPS conectadas a esta pagina
+  local out id nm on seen _
+  WN_IDS=(); WN_NAMES=(); WN_ON=(); WN_SEEN=()
+  out=$(web_admin nodes 2>/dev/null) || return 1
+  while IFS='|' read -r id nm on seen _; do
+    [[ -n $id ]] || continue
+    WN_IDS+=("$id"); WN_NAMES+=("$nm"); WN_ON+=("$on"); WN_SEEN+=("$seen")
+  done <<< "$out"
+  return 0
+}
+
+web_nodes_table() {   # tabla de servidores (esta VPS y las conectadas); usa WN_*
+  local i st ln
+  ln=$(web_conf_get LOCAL_NAME); ln=${ln:-Servidor 1}
+  cols "1:${GRY}NOMBRE${RST}" "27:${GRY}ESTADO${RST}" "42:${GRY}VISTO${RST}"
+  line_dash
+  if systemctl is-active --quiet vpsweb 2>/dev/null; then st="${GRN}${MK_ON} en linea${RST}"; else st="${RED}${MK_OFF} detenida${RST}"; fi
+  cols "1:${WHT}${ln:0:24}${RST}" "27:$st" "42:${GRY}esta VPS${RST}"
+  for i in "${!WN_IDS[@]}"; do
+    if [[ ${WN_ON[i]} == 1 ]]; then st="${GRN}${MK_ON} en linea${RST}"; else st="${RED}${MK_OFF} sin conexion${RST}"; fi
+    cols "1:${WHT}${WN_NAMES[i]:0:24}${RST}" "27:$st" "42:${GRY}$(web_ago "${WN_SEEN[i]}")${RST}"
+  done
+  return 0
+}
+
+web_list_nodes() {
+  local out k v cnt=0 nxt=0
+  web_need_central || return 1
+  web_nodes_load || { err "No pude leer la lista de servidores."; return 1; }
+  web_nodes_table
+  line_dash
+  if (( ${#WN_IDS[@]} == 0 )); then info "Todavia no hay otras VPS conectadas. Usa la opcion 3 para conectar una."; fi
+  out=$(web_admin codes 2>/dev/null)
+  while IFS='=' read -r k v; do
+    case $k in COUNT) cnt=$v ;; NEXT_EXP) nxt=$v ;; esac
+  done <<< "$out"
+  if [[ $cnt =~ ^[0-9]+$ ]] && (( cnt > 0 )); then
+    info "Codigos sin usar: $cnt (el primero vence el $(date -d "@$nxt" '+%d/%m/%Y %H:%M' 2>/dev/null))."
+  fi
+  return 0
+}
+
+web_remove_node() {
+  local n='' c='' i
+  web_need_central || return 1
+  web_nodes_load || { err "No pude leer la lista de servidores."; return 1; }
+  if (( ${#WN_IDS[@]} == 0 )); then info "No hay VPS conectadas que quitar."; return 0; fi
+  for i in "${!WN_IDS[@]}"; do
+    item $(( i + 1 )) "${WN_NAMES[i]:0:24}  $([[ ${WN_ON[i]} == 1 ]] && echo '(en linea)' || echo '(sin conexion)')"
+  done
+  info "Las cuentas de esa VPS siguen en ella: solo deja de aparecer en la pagina."
+  menu_end1
+  rd0 "NUMERO DE LA VPS A QUITAR:" n || return 3
+  if ! [[ $n =~ ^[0-9]+$ ]] || (( 10#$n < 1 || 10#$n > ${#WN_IDS[@]} )); then err "Numero no valido."; return 1; fi
+  n=$(( 10#$n - 1 ))
+  rd0 "QUITAR \"${WN_NAMES[n]:0:24}\"? (s/N):" c || return 3
+  [[ $c == [sS]* ]] || return 3
+  if web_admin remove "${WN_IDS[n]}" >/dev/null 2>&1; then
+    ok "\"${WN_NAMES[n]:0:24}\" ya no esta en la pagina."
+    info "Para volver a conectarla, genera un codigo nuevo (opcion 3) y usalo en esa VPS."
+    return 0
+  fi
+  err "No pude quitarla (quiza ya no estaba en la lista)."
+  return 1
+}
+
+declare WN_CONF=0 WN_ADDR='' WN_PORT='' WN_NAME='' WN_STATE='' WN_ERR=''
+web_node_info() {   # lee la conexion de esta VPS y deja WN_* (0 si esta conectada a una pagina)
+  local out k v
+  WN_CONF=0; WN_ADDR=''; WN_PORT=''; WN_NAME=''; WN_STATE=''; WN_ERR=''
+  out=$(web_node status 2>/dev/null) || return 1
+  while IFS='=' read -r k v; do
+    case $k in
+      CONFIGURED) WN_CONF=$v ;; ADDR) WN_ADDR=$v ;; PORT) WN_PORT=$v ;;
+      NAME) WN_NAME=$v ;; STATE) WN_STATE=$v ;; ERR) WN_ERR=$v ;;
+    esac
+  done <<< "$out"
+  [[ $WN_CONF == 1 ]]
+}
+
+web_node_state() {   # texto y color del estado de la conexion (deja WN_TXT y WN_COL)
+  WN_TXT='SIN DATOS'; WN_COL=$YEL
+  if ! systemctl is-active --quiet vpsweb-node 2>/dev/null; then
+    WN_TXT='DETENIDA (systemctl start vpsweb-node)'; WN_COL=$RED; return 0
+  fi
+  case $WN_STATE in
+    ok)      WN_TXT='CONECTADA'; WN_COL=$GRN ;;
+    error)   WN_TXT='SIN CONEXION CON LA PAGINA'; WN_COL=$YEL ;;
+    revoked) WN_TXT='LA PAGINA LA QUITO: CONECTA DE NUEVO'; WN_COL=$RED ;;
+    pin)     WN_TXT='CERTIFICADO DISTINTO: CONECTA DE NUEVO'; WN_COL=$RED ;;
+  esac
+  return 0
+}
+
+web_summary() {   # ROLE  ->  estado de la pagina arriba del menu
+  local FW=11 role=$1 port n on=0 i
+  WN_TXT=''; WN_COL=''
+  case $role in
+    central)
+      port=$(web_conf_get PORT); port=${port:-$WEB_PORT_DEF}
+      if systemctl is-active --quiet vpsweb 2>/dev/null; then field "ESTADO" "PAGINA ACTIVA (puerto $port)" "$GRN"
+      else field "ESTADO" "PAGINA DETENIDA (puerto $port)" "$RED"; fi
+      if web_nodes_load; then
+        n=${#WN_IDS[@]}
+        for i in "${!WN_IDS[@]}"; do [[ ${WN_ON[i]} == 1 ]] && on=$(( on + 1 )); done
+        field "OTRAS VPS" "$n conectadas ($on en linea)"
+      fi ;;
+    node)
+      if web_node_info; then
+        web_node_state
+        field "ESTADO" "$WN_TXT" "$WN_COL"
+        field "PAGINA" "$WN_ADDR:$WN_PORT"
+        field "NOMBRE" "$WN_NAME"
+      else
+        field "ESTADO" "SIN CONEXION GUARDADA: CONECTA DE NUEVO" "$RED"
+      fi ;;
+    *)
+      field "ESTADO" "NO INSTALADA EN ESTA VPS" "$GRY" ;;
+  esac
+  return 0
+}
+
+web_status() {   # DIRECCIONES Y ESTADO
+  local role FW=14 port
+  role=$(web_role)
+  case $role in
+    central)
+      port=$(web_conf_get PORT); port=${port:-$WEB_PORT_DEF}
+      if systemctl is-active --quiet vpsweb 2>/dev/null; then field "SERVICIO" "ACTIVO" "$GRN"
+      else field "SERVICIO" "DETENIDO (systemctl start vpsweb)" "$RED"; fi
+      if web_http_ok "$port"; then field "RESPONDE" "SI (puerto $port)" "$GRN"
+      else field "RESPONDE" "NO (127.0.0.1:$port)" "$RED"; fi
+      if web_sudo_test 2>/dev/null; then field "PERMISO SUDO" "SI" "$GRN"; else field "PERMISO SUDO" "NO" "$RED"; fi
+      if [[ -z $(web_conf_get REG_CODE) ]]; then field "REGISTRO" "ABIERTO (cualquiera con el enlace)"
+      else field "REGISTRO" "CON CODIGO DE ACCESO"; fi
+      field "CUENTAS NUEVAS" "$(web_conf_get DEFAULT_DAYS) dias, $(web_conf_get DEFAULT_LIMIT) conexion(es)"
+      web_urls "$port"
+      info "Configuracion: $WEB_ETC/vpsweb.conf (al cambiarla: systemctl restart vpsweb)" ;;
+    node)
+      if web_node_info; then
+        web_node_state
+        field "CONEXION" "$WN_TXT" "$WN_COL"
+        field "PAGINA" "$WN_ADDR:$WN_PORT"
+        field "NOMBRE" "$WN_NAME"
+        if [[ -n $WN_ERR && $WN_STATE != ok ]]; then info "Detalle: $WN_ERR"; fi
+      else
+        err "Esta VPS no tiene una conexion guardada. Usa la opcion 2 con un codigo nuevo."
+      fi ;;
+    *)
+      info "La pagina no esta instalada ni conectada en esta VPS." ;;
+  esac
+  return 0
+}
+
+# ---- Quitar la pagina ---------------------------------------------------------------------------
+web_wipe() {   # quita todo lo de la pagina (servicios, firewall, archivos y usuario); no toca las cuentas
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now vpsweb vpsweb-node >/dev/null 2>&1
+  fi
+  [[ -x $WEB_FWTOOL ]] && "$WEB_FWTOOL" --remove >/dev/null 2>&1
+  rm -f "$WEB_UNIT" "$WEB_NODE_UNIT" "$WEB_SUDOERS" "$WEB_HELPER" "$WEB_FWTOOL"
+  if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload >/dev/null 2>&1; fi
+  rm -rf "$WEB_OPT" "$WEB_ETC" "$WEB_VAR"
+  if id "$WEB_USER" >/dev/null 2>&1; then userdel "$WEB_USER" >/dev/null 2>&1; fi
+  if getent group "$WEB_USER" >/dev/null 2>&1; then groupdel "$WEB_USER" >/dev/null 2>&1; fi
+  return 0
+}
+
+web_uninstall() {
+  local role c=''
+  role=$(web_role)
+  if [[ -z $role ]]; then info "La pagina no esta instalada ni conectada en esta VPS."; return 0; fi
+  if [[ $role == central ]]; then
+    warn "Se quitara la pagina, su servicio y su configuracion."
+    warn "Las cuentas ya creadas se conservan. Las VPS conectadas se quedan sin pagina."
+  else
+    warn "Esta VPS dejara de estar conectada a la pagina."
+    warn "Las cuentas ya creadas se conservan."
+  fi
+  menu_end1
+  rd0 "SEGURO? (s/N):" c || return 3
+  [[ $c == [sS]* ]] || return 3
+  { : >> "$LOG"; } 2>/dev/null
+  run "Quitando la pagina" web_wipe
+  if [[ $role == central ]]; then
+    ok "Pagina quitada. Las cuentas siguen en el panel."
+    info "En cada VPS conectada puedes desconectarla con esta misma opcion."
+  else
+    ok "Esta VPS ya no esta conectada. Las cuentas siguen en el panel."
+    info "En la VPS de la pagina puedes quitarla de la lista (opcion 5)."
+  fi
+  return 0
+}
+
+web_purge() {   # al desinstalar el panel: quita tambien la pagina (las cuentas ya se borraron con el panel)
+  [[ -n $(web_role) || -e $WEB_UNIT || -e $WEB_NODE_UNIT || -d $WEB_OPT || -d $WEB_ETC ]] || return 0
+  web_wipe
+  ok "Pagina web quitada."
+  return 0
+}
+
+# ---- Actualizacion automatica -----------------------------------------------------------------
+web_refresh() {   # al abrir el panel: si trae una version nueva de la pagina, la pone (el servicio se reinicia)
+  local role v=''
+  role=$(web_role)
+  [[ -n $role ]] || return 0
+  { IFS= read -r v < "$WEB_ETC/.v"; } 2>/dev/null
+  [[ $v == "$WEB_V" ]] && return 0
+  web_py || return 0
+  logln "pagina web: actualizando archivos (${v:-sin version} -> $WEB_V)"
+  if [[ $role == central ]]; then
+    if ! { web_setup_central "$(web_conf_get PORT)"; } >>"$LOG" 2>&1; then
+      warn "No pude actualizar la pagina web (detalles en $LOG)."
+    fi
+  else
+    if ! { web_setup_node && web_stamp node && systemctl daemon-reload && systemctl restart vpsweb-node; } >>"$LOG" 2>&1; then
+      warn "No pude actualizar la conexion con la pagina web (detalles en $LOG)."
+    fi
+  fi
+  return 0
+}
+
+# ---- Menu -------------------------------------------------------------------------------------
+menu_web() {   # PREPARACION DEL SISTEMA > PAGINA WEB
+  local o role
+  while :; do
+    role=$(web_role)
+    sub_header "PAGINA WEB DE CUENTAS"
+    web_summary "$role"
+    line_eq
+    item 1 "INSTALAR LA PAGINA EN ESTA VPS"
+    item 2 "CONECTAR ESTA VPS A UNA PAGINA"
+    item 3 "CODIGO PARA CONECTAR OTRA VPS"
+    item 4 "VER SERVIDORES CONECTADOS"
+    item 5 "QUITAR UN SERVIDOR"
+    item 6 "DIRECCIONES Y ESTADO"
+    item 7 "DESINSTALAR / DESCONECTAR"
+    menu_end
+    ask o || return
+    case $o in
+      0) return ;;
+      1) sub_header "INSTALAR LA PAGINA";        web_install_central ;;
+      2) sub_header "CONECTAR A UNA PAGINA";     web_connect_node ;;
+      3) sub_header "CODIGO DE CONEXION";        web_new_code ;;
+      4) sub_header "SERVIDORES CONECTADOS";     web_list_nodes ;;
+      5) sub_header "QUITAR UN SERVIDOR";        web_remove_node ;;
+      6) sub_header "DIRECCIONES Y ESTADO";      web_status ;;
+      7) sub_header "QUITAR LA PAGINA";          web_uninstall ;;
+      *) continue ;;
+    esac
+    [[ $? == 3 ]] && continue                    # 0 = volver dentro de la accion: sin pedir ENTER
+    pause
+  done
 }
 
 if [[ -z ${VPSPANEL_SOURCE_ONLY:-} ]]; then main "$@"; fi
