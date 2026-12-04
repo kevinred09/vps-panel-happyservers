@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v3.9.0 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v3.9.1 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
 #  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
@@ -123,6 +123,11 @@
 #  /etc/vpspanel/openvpn/cliente-udp-veil.ovpn (con la clave). No instala nada que falte ni reinicia nada: UDP
 #  Custom, OpenVPN UDP y el resto siguen igual; una regla de nat deja la ventana libre de UDP Custom (el rele la
 #  repone solo). INSTALAR TODOS (5) no lo activa: es opcional. Quitarlo: [30] > QUITAR DISFRAZ VEIL.
+#  3.9.1: VEIL ya no se come a UDP Custom. Los clientes de UDP Custom saltan por los puertos 1-9999 y algunos de sus
+#  datagramas caian en la ventana del rele (6000-6063), que no los entendia y los descartaba. Ahora, si UDP Custom
+#  esta instalado, el rele (FALLBACK en veil.conf) se los pasa tal cual y devuelve sus respuestas por el mismo
+#  puerto de la ventana, como hacia el DNAT. En un VPS que ya tiene VEIL se aplica repitiendo [30] > ACTIVAR DISFRAZ
+#  VEIL (conserva la clave y reinicia solo el rele). Nada mas cambia.
 #
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
@@ -137,8 +142,8 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=3.9.0
-PREP_V=3       # version de la preparacion del sistema (se repite si cambia)
+VERSION=3.9.1
+PREP_V=3      # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
 BASE=${VPSPANEL_BASE:-/etc/vpspanel}
@@ -3774,6 +3779,8 @@ ovpnudp_show() {
 # datagramas y se los entrega al OpenVPN UDP de siempre (127.0.0.1:1194). Es opcional: OpenVPN UDP, UDP Custom y el
 # resto no se tocan (ni se reinician) y quitarlo no cambia nada mas. UDP Custom reparte casi todo el UDP con DNAT:
 # la ventana se deja libre con una regla de nat que el propio servicio coloca la primera y repone cada 20 segundos.
+# Como los clientes de UDP Custom saltan por 1-9999, algunos de sus datagramas caen en la ventana: el rele no los
+# entiende (no son veil) y, si UDP Custom esta instalado, se los pasa (FALLBACK=127.0.0.1:puerto de UDP Custom).
 veil_installed() { [[ -s $VEIL_DIR/veil.conf && -f $VEIL_UNITFILE ]]; }   # sin la unidad (copia restaurada en otro VPS) se puede activar de nuevo con la misma clave
 veil_get() { sed -n "s/^$1=//p" "$VEIL_DIR/veil.conf" 2>/dev/null | head -n1; }
 veil_win() { local w; w=$(veil_get PORTS); echo "${w:-$VEIL_WIN}"; }
@@ -3802,6 +3809,10 @@ Algunos operadores moviles reconocen OpenVPN por su primer paquete y cortan el f
 puertos UDP, abre los datagramas cifrados que manda Tunelo (sin cabecera reconocible, de tamano variable y hacia puertos
 distintos) y se los entrega a OpenVPN (127.0.0.1:1194). Lo que OpenVPN contesta vuelve cifrado por el mismo puerto por el
 que llego el ultimo paquete de ese cliente. OpenVPN conserva su propio TLS: esto solo oculta la forma del trafico.
+
+Lo que llega a la ventana y NO es veil (por ejemplo los clientes de UDP Custom, que saltan por los puertos 1-9999) no se
+pierde: si el conf trae FALLBACK=127.0.0.1:PUERTO, el rele se lo pasa tal cual a UDP Custom y devuelve sus respuestas al
+cliente por el mismo puerto de la ventana, igual que haria el DNAT de UDP Custom si la ventana no estuviera apartada.
 
 Formato de cada datagrama (todo salvo el nonce va cifrado):
     nonce(8) | cuerpo cifrado | etiqueta(4)
@@ -3833,6 +3844,9 @@ NONCE, HEAD, TAG = 8, 6, 4
 OVERHEAD = NONCE + HEAD + TAG
 IDLE_SECONDS = 180
 MAX_SESSIONS = 512
+FB_IDLE = 300          # segundos sin trafico para cerrar el socket de un cliente que no es veil (FALLBACK)
+FB_MAX = 200           # clientes que no son veil atendidos a la vez; la basura de Internet no puede agotar los descriptores
+FB_TAKEOVER = 30       # con la tabla llena, se cede el sitio al cliente mas callado si lleva tanto sin hablar
 LOG_EVERY = 300
 FW_EVERY = 20          # cada cuantos segundos se reafirman las reglas de iptables (si FW_KEEP=1)
 
@@ -3963,12 +3977,50 @@ class Sess(object):
         self.cid, self.up, self.addr, self.lsock, self.seen = cid, up, addr, lsock, seen
 
 
+class Fb(object):
+    """Un cliente que no habla veil (p. ej. UDP Custom): su socket hacia FALLBACK y el puerto de la ventana por el que contestarle."""
+    __slots__ = ("addr", "up", "lsock", "seen")
+
+    def __init__(self, addr, up, lsock, seen):
+        self.addr, self.up, self.lsock, self.seen = addr, up, lsock, seen
+
+
+def parse_hostport(text, default_host="127.0.0.1"):
+    host, _, port = text.rpartition(":")
+    return (host or default_host, int(port))
+
+
+def open_udp(target):
+    """Un socket UDP sin bloqueo conectado a target, o None si no se pudo (p. ej. sin descriptores libres)."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError:
+        return None
+    try:
+        s.setblocking(False)
+        s.connect(target)
+    except OSError:
+        s.close()
+        return None
+    return s
+
+
 def serve(conf_path):
     conf = read_conf(conf_path)
     key = bytes.fromhex(conf["KEY"])
     lo, hi = parse_ports(conf.get("PORTS", "6000-6063"))
-    host, _, port = conf.get("UPSTREAM", "127.0.0.1:1194").rpartition(":")
-    upstream = (host or "127.0.0.1", int(port))
+    upstream = parse_hostport(conf.get("UPSTREAM", "127.0.0.1:1194"))
+    fallback = None
+    fb_text = conf.get("FALLBACK", "").strip()
+    if fb_text:
+        try:
+            fallback = parse_hostport(fb_text)
+        except ValueError:
+            log("FALLBACK no valido (%s); se ignora" % fb_text)
+        if fallback is not None and (not 1 <= fallback[1] <= 65535 or (lo <= fallback[1] <= hi and fallback[0] in (
+                "127.0.0.1", "0.0.0.0", "localhost"))):
+            log("FALLBACK apunta a la propia ventana o a un puerto no valido (%s); se ignora" % fb_text)
+            fallback = None
     bind = conf.get("BIND", "0.0.0.0")
     fw_helper = conf.get("FW_HELPER", "") if conf.get("FW_KEEP", "0") == "1" else ""
     veil = Veil(key)
@@ -3993,11 +4045,14 @@ def serve(conf_path):
         log("ningun puerto de la ventana %d-%d esta libre" % (lo, hi))
         return 2
     log("escuchando %d puertos UDP (%d-%d) -> %s:%d" % (len(bound), lo, hi, upstream[0], upstream[1]))
+    if fallback is not None:
+        log("lo que no es veil se pasa a %s:%d (UDP Custom)" % fallback)
 
     sessions = {}
-    stats = {"in": 0, "out": 0, "bad": 0, "new": 0}
+    fb = {}
+    stats = {"in": 0, "out": 0, "bad": 0, "new": 0, "fb_in": 0, "fb_out": 0, "fb_new": 0}
     state = {"stop": False, "last_gc": time.monotonic(), "last_log": time.monotonic(), "full_logged": 0.0,
-             "last_fw": time.monotonic(), "fw_proc": None}
+             "open_logged": 0.0, "last_fw": time.monotonic(), "fw_proc": None}
 
     def stop(*_):
         raise SystemExit(0)
@@ -4005,10 +4060,57 @@ def serve(conf_path):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
+    def fb_drop(f):
+        fb.pop(f.addr, None)
+        try:
+            sel.unregister(f.up)
+        except (KeyError, ValueError):
+            pass
+        f.up.close()
+
+    def to_fallback(lsock, data, addr):
+        now = time.monotonic()
+        f = fb.get(addr)
+        if f is None:
+            if len(fb) >= FB_MAX:
+                oldest = min(fb.values(), key=lambda x: x.seen)
+                if now - oldest.seen < FB_TAKEOVER:
+                    return
+                fb_drop(oldest)
+            up = open_udp(fallback)
+            if up is None:
+                return
+            f = Fb(addr, up, lsock, now)
+            fb[addr] = f
+            sel.register(up, selectors.EVENT_READ, f)
+            stats["fb_new"] += 1
+        f.lsock, f.seen = lsock, now
+        stats["fb_in"] += 1
+        try:
+            f.up.send(data)
+        except OSError:
+            pass
+
+    def from_fallback(f):
+        for _ in range(64):
+            try:
+                data = f.up.recv(65535)
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError:
+                return
+            try:
+                f.lsock.sendto(data, f.addr)
+                stats["fb_out"] += 1
+            except OSError:
+                pass
+
     def from_client(lsock, data, addr):
         r = veil.open(data)
         if r is None:
             stats["bad"] += 1
+            if fallback is not None:
+                to_fallback(lsock, data, addr)
             return
         cid, payload = r
         now = time.monotonic()
@@ -4019,13 +4121,11 @@ def serve(conf_path):
                     state["full_logged"] = now
                     log("demasiadas sesiones (%d); se ignoran las nuevas" % len(sessions))
                 return
-            up = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            up.setblocking(False)
-            try:
-                up.connect(upstream)
-            except OSError as e:
-                up.close()
-                log("no se pudo preparar el reenvio a %s:%d (%s)" % (upstream[0], upstream[1], e))
+            up = open_udp(upstream)
+            if up is None:
+                if now - state["open_logged"] > 60:
+                    state["open_logged"] = now
+                    log("no se pudo preparar el reenvio a %s:%d" % (upstream[0], upstream[1]))
                 return
             s = Sess(cid, up, addr, lsock, now)
             sessions[cid] = s
@@ -4067,6 +4167,8 @@ def serve(conf_path):
                         except OSError:
                             break
                         from_client(lsock, data, addr)
+                elif isinstance(key_.data, Fb):
+                    from_fallback(key_.data)
                 else:
                     from_upstream(key_.data)
             now = time.monotonic()
@@ -4079,6 +4181,8 @@ def serve(conf_path):
                     except (KeyError, ValueError):
                         pass
                     s.up.close()
+                for f in [f for f in fb.values() if now - f.seen > FB_IDLE]:
+                    fb_drop(f)
             if fw_helper:
                 # UDP Custom reparte el UDP con DNAT: si se reinicia, sus reglas pueden quedar por delante de la nuestra
                 p = state["fw_proc"]
@@ -4094,8 +4198,11 @@ def serve(conf_path):
             if now - state["last_log"] > LOG_EVERY:
                 state["last_log"] = now
                 if stats["in"] or stats["out"] or stats["bad"]:
-                    log("sesiones=%d nuevas=%d entrada=%d salida=%d descartados=%d" % (
+                    log("sesiones=%d nuevas=%d entrada=%d salida=%d no_veil=%d" % (
                         len(sessions), stats["new"], stats["in"], stats["out"], stats["bad"]))
+                    if fallback is not None:
+                        log("UDP Custom por la ventana: clientes=%d nuevos=%d entrada=%d salida=%d" % (
+                            len(fb), stats["fb_new"], stats["fb_in"], stats["fb_out"]))
     except SystemExit:
         pass
     finally:
@@ -4104,6 +4211,8 @@ def serve(conf_path):
             p.kill()
         for s in list(sessions.values()):
             s.up.close()
+        for f in list(fb.values()):
+            f.up.close()
         for s in bound:
             s.close()
     log("detenido")
@@ -4279,6 +4388,22 @@ veil_upstream_sync() {   # si cambio el puerto de OpenVPN UDP, el rele apunta al
   return 0
 }
 
+veil_fb_value() {   # a donde pasa el rele lo que llega a la ventana y no es veil: UDP Custom, si esta instalado
+  proto_installed udp && [[ $PORT_UDP =~ ^[0-9]{1,5}$ ]] && echo "127.0.0.1:$PORT_UDP"
+  return 0
+}
+
+veil_fallback_sync() {   # UDP Custom instalado, con otro puerto o quitado: el rele sigue pasandole lo que no es veil
+  local fb
+  veil_installed || return 0
+  fb=$(veil_fb_value)
+  [[ $(veil_get FALLBACK) == "$fb" ]] && return 0
+  sed -i '/^FALLBACK=/d' "$VEIL_DIR/veil.conf"
+  if [[ -n $fb ]]; then echo "FALLBACK=$fb" >> "$VEIL_DIR/veil.conf"; fi
+  svc_restart "$VEIL_UNIT"
+  return 0
+}
+
 veil_check() {   # espera a que el rele quede activo y lo prueba de verdad: saludo de OpenVPN disfrazado -> respuesta
   local i out='' key w
   [[ -n ${NOSTART:-} ]] && return 0
@@ -4299,7 +4424,7 @@ veil_check() {   # espera a que el rele quede activo y lo prueba de verdad: salu
 }
 
 inst_veil() {   # activa el disfraz VEIL (opcional); repetirlo conserva la clave y los perfiles ya entregados
-  local w key up busy
+  local w key up busy fb
   log_use veil "Activar disfraz VEIL"
   proto_installed ovpnudp || { err "El disfraz VEIL se apoya en OpenVPN UDP: instalalo primero."; return 1; }
   command -v python3 >/dev/null 2>&1 || { err "Falta python3 en este VPS."; return 1; }
@@ -4320,6 +4445,7 @@ inst_veil() {   # activa el disfraz VEIL (opcional); repetirlo conserva la clave
   [[ $key =~ ^[0-9a-f]{32}$ ]] || key=$(python3 /usr/local/bin/vps-veil.py --genkey 2>/dev/null)
   [[ $key =~ ^[0-9a-f]{32}$ ]] || { err "No se pudo crear la clave del disfraz."; return 1; }
   up=127.0.0.1:$(ovpnudp_port)
+  fb=$(veil_fb_value)
   (
     umask 077
     cat > "$VEIL_DIR/veil.conf" <<EOF
@@ -4331,6 +4457,7 @@ BIND=0.0.0.0
 FW_KEEP=1
 FW_HELPER=/usr/local/bin/vps-veil-fw
 EOF
+    if [[ -n $fb ]]; then echo "FALLBACK=$fb" >> "$VEIL_DIR/veil.conf"; fi
   )
   veil_fw_open "$w"
   veil_client
@@ -4369,7 +4496,7 @@ veil_uninstall() {   # desde el administrador de OpenVPN UDP
 }
 
 veil_diag() {   # el disfraz VEIL dentro del diagnostico de OpenVPN UDP
-  local st w key out
+  local st w key out fb
   veil_installed || return 0
   w=$(veil_win); key=$(veil_get KEY)
   st=$(systemctl show -p ActiveState,SubState --value "$VEIL_UNIT" 2>/dev/null | paste -sd/ -)
@@ -4383,6 +4510,12 @@ veil_diag() {   # el disfraz VEIL dentro del diagnostico de OpenVPN UDP
     field "NAT:" "la ventana esta libre de UDP Custom (regla la primera)" "$GRN"
   else
     field "NAT:" "falta la regla de la ventana (el servicio la repone en 20 s)" "$YEL"
+  fi
+  fb=$(veil_get FALLBACK)
+  if [[ -n $fb ]]; then
+    field "UDP CUSTOM:" "se le pasa lo que llega a la ventana y no es veil ($fb)" "$GRN"
+  elif proto_installed udp; then
+    field "UDP CUSTOM:" "sus clientes pierden lo que cae en la ventana (repite ACTIVAR DISFRAZ VEIL)" "$YEL"
   fi
   printf ' %sULTIMOS MENSAJES (journalctl -u %s):%s\n' "$BLU" "$VEIL_UNIT" "$RST"
   journalctl -u "$VEIL_UNIT" -n 6 --no-pager -o cat 2>/dev/null | gray_lines 6
@@ -5050,6 +5183,7 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
     dropbear)          apply_proto wsepro ;;          # WS-ePro vuelve a apuntar a SSH
     openvpn|ovpnudp|wireguard) apply_proto udp ;;
   esac
+  [[ $k == udp ]] && veil_fallback_sync              # el rele VEIL ya no tiene a quien pasarle lo que no es veil
   fw_sync
   ok "$nm desinstalado"
 }
@@ -6848,7 +6982,7 @@ udp_reserve() {   # aparta el puerto de UDP Custom ahora y en cada arranque (con
 }
 
 conf_udp() {   # configuracion y servicio de UDP Custom con el puerto actual
-  local dir=/etc/udp-custom
+  local dir=/etc/udp-custom rc
   cat > "$dir/config.json" <<EOF
 {
   "listen": ":$PORT_UDP",
@@ -6865,7 +6999,9 @@ EOF
 ExecStartPre=-/usr/local/bin/vps-fw udpclean $PORT_UDP
 ExecStopPost=-/usr/local/bin/vps-fw udpclean $PORT_UDP"
   fw_sync
-  verify udp "UDP Custom"
+  verify udp "UDP Custom"; rc=$?
+  veil_fallback_sync                               # el disfraz VEIL (si esta activado) le pasa lo que no es veil
+  return $rc
 }
 
 show_ports_plan() {
