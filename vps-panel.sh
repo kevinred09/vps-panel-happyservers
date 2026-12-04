@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v3.8.0 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v3.8.1 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
 #  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
@@ -108,6 +108,11 @@
 #  INSTALAR TODOS LOS PROTOCOLOS (opcion 5 y --install-all) ahora instala SOLO lo que falta: lo que ya esta
 #  instalado ni se reinstala ni se modifica (sin duplicados), y el protocolo nuevo se instala solo.
 #
+#  3.8.1: APT SIN MEMORIA. En un VPS con poca RAM y varios servicios activos, el sistema mataba a apt-get
+#  ("Killed", codigo 137) y no se podia instalar nada. Ahora, SOLO si apt termina asi, el panel dice cuanta RAM
+#  hay, activa un swap temporal de 1 GB (/vpspanel-apt.swap; no toca /etc/fstab ni el swap que ya exista) y
+#  reintenta; al terminar lo quita. Si apt no falla, nada cambia. Swap permanente: PREPARACION DEL SISTEMA > 18.
+#
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
 #    VPSPANEL_COLOR=256 vpspanel       terminal sin colores de 24 bits (aproximado)
@@ -121,8 +126,8 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=3.8.0
-PREP_V=3          # version de la preparacion del sistema (se repite si cambia)
+VERSION=3.8.1
+PREP_V=3         # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
 BASE=${VPSPANEL_BASE:-/etc/vpspanel}
@@ -661,13 +666,95 @@ apt_wait() {   # espera a que apt quede libre (hasta APT_WAIT segundos, 20 minut
   ok "apt quedo libre"
 }
 
+# apt sin memoria. En un VPS con poca RAM y varios servicios activos (para el nucleo, los del panel pesan mas
+# que apt) el sistema mata a apt-get cuando arma su cache ("Killed", codigo 137) y no se puede instalar nada.
+# SOLO en ese caso se da un swap temporal de 1 GB y se reintenta; al terminar se quita. No toca /etc/fstab,
+# ni el swap que ya exista, ni ningun servicio. Si apt no falla, nada de esto se ejecuta.
+APT_SWAPF=/vpspanel-apt.swap
+APT_SWAP_MB=1024
+APT_SWAP_ON=''      # 1 mientras el swap temporal esta activo
+APT_SWAP_SAID=''    # el aviso del swap se da una sola vez por sesion
+APT_OOM=''          # 1 si en esta sesion apt fue terminado por falta de memoria
+APT_DEPTH=0         # llamadas anidadas a apt_update / apt_i: el swap se quita al salir de la primera
+
+mem_line() {   # RAM total, RAM disponible y swap, en MB
+  awk '/^MemTotal:/ {t = int($2 / 1024)} /^MemAvailable:/ {a = int($2 / 1024)} /^SwapTotal:/ {s = int($2 / 1024)} END {print t + 0, a + 0, s + 0}' /proc/meminfo 2>/dev/null
+}
+
+apt_swap_make() {   # crea y activa el archivo de swap (se ejecuta con run: su salida va al registro)
+  local f=$APT_SWAPF                            # apt_swap_on ya limpio cualquier resto anterior
+  fallocate -l "${APT_SWAP_MB}M" "$f" || dd if=/dev/zero of="$f" bs=1M count="$APT_SWAP_MB" status=none || return 1
+  chmod 600 "$f"
+  mkswap "$f" && swapon "$f" && return 0
+  swapoff "$f" 2>/dev/null                      # fallocate puede dejar huecos que swapon no acepta: se rehace con dd
+  dd if=/dev/zero of="$f" bs=1M count="$APT_SWAP_MB" status=none && chmod 600 "$f" && mkswap "$f" && swapon "$f"
+}
+
+apt_swap_on() {   # swap temporal para apt. 0 = activo (o ya lo estaba)
+  local kb
+  [[ -n $APT_SWAP_ON ]] && return 0
+  swapoff "$APT_SWAPF" >/dev/null 2>&1; rm -f "$APT_SWAPF"       # resto de una pasada interrumpida
+  kb=$(df -Pk / 2>/dev/null | awk 'NR == 2 {print $4}')
+  if ! [[ ${kb:-} =~ ^[0-9]+$ ]] || (( kb < APT_SWAP_MB * 1536 )); then   # el swap mas la mitad de margen
+    logln "swap temporal omitido: espacio libre en / = ${kb:-?} KB"; return 1
+  fi
+  if RUN_QUIET=1 run "Preparando swap temporal de $APT_SWAP_MB MB" apt_swap_make; then
+    APT_SWAP_ON=1; return 0
+  fi
+  swapoff "$APT_SWAPF" >/dev/null 2>&1; rm -f "$APT_SWAPF"
+  return 1
+}
+
+apt_swap_off() {   # quita el swap temporal; si no se puede ahora (memoria justa) queda hasta reiniciar
+  [[ -n $APT_SWAP_ON ]] || return 0
+  APT_SWAP_ON=''
+  if swapoff "$APT_SWAPF" >> "$LOG" 2>&1; then rm -f "$APT_SWAPF"
+  else warn "No se pudo quitar el swap temporal ahora (memoria justa): sigue activo hasta reiniciar ($APT_SWAPF)."; fi
+  return 0
+}
+
+apt_oom_note() {   # apt fue terminado (codigo 137): casi siempre es el nucleo por falta de memoria
+  local tot av sw
+  [[ -n $APT_OOM ]] && return 0
+  APT_OOM=1
+  read -r tot av sw < <(mem_line)
+  warn "apt fue terminado por el sistema (codigo 137), casi siempre por falta de memoria (RAM ${tot:-?} MB, libre ahora ${av:-?} MB, swap ${sw:-0} MB)."
+  logln "kernel: $(dmesg 2>/dev/null | grep -iE 'out of memory|oom-kill|killed process' | tail -n 2 | tr '\n' ';')"
+  return 0
+}
+
+apt_swap_help() {   # da el swap temporal antes de reintentar
+  if apt_swap_on; then
+    [[ -n $APT_SWAP_SAID ]] || info "Se activa un swap temporal de $APT_SWAP_MB MB solo durante la instalacion (se quita al terminar)."
+    APT_SWAP_SAID=1
+  else
+    warn "No se pudo crear el swap temporal (poco disco, o el proveedor no permite swap)."
+  fi
+  return 0
+}
+
+apt_oom_hint() { err "apt sigue siendo terminado por el sistema (137). Si es por memoria: activa MEMORIA SWAP (PREPARACION DEL SISTEMA > 18) o sube la RAM del VPS, y repite."; }
+
+apt_enter() { APT_DEPTH=$(( APT_DEPTH + 1 )); [[ -n $APT_OOM ]] && apt_swap_on; return 0; }
+apt_leave() { APT_DEPTH=$(( APT_DEPTH - 1 )); (( APT_DEPTH > 0 )) || apt_swap_off; return 0; }
+
 apt_update() {   # actualiza la lista de paquetes (3 intentos); una vez por sesion del panel
-  local i from bad
+  local rc
+  apt_enter
+  apt_update_run; rc=$?
+  apt_leave
+  return $rc
+}
+
+apt_update_run() {
+  local i from bad rc
   for i in 1 2 3; do
     apt_wait || return 1
     from=$(( $(wc -l < "$LOG" 2>/dev/null || echo 0) + 1 ))
-    if RUN_QUIET=$(( i < 3 )) run "Actualizando lista de paquetes" \
-         apt-get update -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300; then
+    RUN_QUIET=$(( i < 3 )) run "Actualizando lista de paquetes" \
+      apt-get update -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300
+    rc=$?
+    if (( rc == 0 )); then
       APT_FRESH=1
       # apt termina bien aunque fallen algunos repositorios: se avisa cuales (si falta un
       # paquete despues, la causa suele estar aqui)
@@ -678,23 +765,38 @@ apt_update() {   # actualiza la lista de paquetes (3 intentos); una vez por sesi
       fi
       return 0
     fi
+    if (( rc == 137 )); then apt_oom_note; (( i < 3 )) && apt_swap_help; fi
     (( i < 3 )) && { warn "No se pudo actualizar la lista de paquetes. Reintento $(( i + 1 ))/3..."; sleep 5; }
   done
   err "No se pudo actualizar la lista de paquetes: revisa la conexion y /etc/apt/sources.list."
+  [[ -n $APT_OOM ]] && apt_oom_hint
   return 1
 }
 
 apt_i() {   # paquetes...  ->  instala esperando a apt, con reintento y el error real en pantalla
+  local rc
+  apt_enter
+  apt_i_run "$@"; rc=$?
+  apt_leave
+  return $rc
+}
+
+apt_i_run() {
+  local rc
   local -a o=(-y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef
               -o Dpkg::Options::=--force-confold --no-install-recommends)
   [[ -n ${FORCE:-} ]] && o+=(--reinstall)
   apt_wait || return 1
   [[ -n ${APT_FRESH:-} ]] || apt_update || return 1
-  RUN_QUIET=1 run "Instalando $*" apt-get install "${o[@]}" "$@" && return 0
+  RUN_QUIET=1 run "Instalando $*" apt-get install "${o[@]}" "$@"; rc=$?
+  (( rc == 0 )) && return 0
+  if (( rc == 137 )); then apt_oom_note; apt_swap_help; fi
   warn "La instalacion de $* fallo; se repara dpkg y se reintenta..."
   RUN_QUIET=1 run "Reparando dpkg" dpkg --configure -a
   apt_update || return 1
-  run "Reintentando: $*" apt-get install "${o[@]}" "$@"
+  run "Reintentando: $*" apt-get install "${o[@]}" "$@"; rc=$?
+  (( rc == 137 )) && apt_oom_hint
+  return $rc
 }
 
 # ----------------------- Funciones base -------------------------------
