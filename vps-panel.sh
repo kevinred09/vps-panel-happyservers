@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v3.8.2 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v3.9.0 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
 #  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
@@ -115,6 +115,15 @@
 #  3.8.2: el swap temporal solo se quita si la RAM libre alcanza para devolverle lo que tiene guardado; si no, se
 #  queda activo hasta reiniciar (quitarlo con la RAM agotada hacia que el sistema matara el propio swapoff).
 #
+#  3.9.0: DISFRAZ VEIL para OpenVPN UDP (opcional: PREPARACION DEL SISTEMA > [30] > ACTIVAR DISFRAZ VEIL). Hay
+#  operadores moviles que reconocen OpenVPN por su primer paquete y cortan el flujo (con Wi-Fi conecta, con datos
+#  moviles no), mientras que UDP Custom pasa porque va cifrado y salta de puerto. VEIL hace lo mismo con OpenVPN:
+#  un rele (vps-veil.py, servicio vpspanel-veil) escucha en una ventana de puertos UDP (por defecto 6000-6063),
+#  abre los datagramas cifrados de Tunelo 1.5 o mas nuevo y se los pasa al OpenVPN UDP de siempre. Genera
+#  /etc/vpspanel/openvpn/cliente-udp-veil.ovpn (con la clave). No instala nada que falte ni reinicia nada: UDP
+#  Custom, OpenVPN UDP y el resto siguen igual; una regla de nat deja la ventana libre de UDP Custom (el rele la
+#  repone solo). INSTALAR TODOS (5) no lo activa: es opcional. Quitarlo: [30] > QUITAR DISFRAZ VEIL.
+#
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
 #    VPSPANEL_COLOR=256 vpspanel       terminal sin colores de 24 bits (aproximado)
@@ -128,8 +137,8 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=3.8.2
-PREP_V=3        # version de la preparacion del sistema (se repite si cambia)
+VERSION=3.9.0
+PREP_V=3       # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
 BASE=${VPSPANEL_BASE:-/etc/vpspanel}
@@ -253,6 +262,10 @@ OVPN_UDP_NET=10.8.1.0/24            # red de OpenVPN UDP (distinta de la de TCP:
 WG_CONF=/etc/wireguard/wg0.conf
 WG_NET=10.66.66                     # red de WireGuard: servidor .1, clientes .2 a .254
 PSI_DIR=$BASE/psiphon
+VEIL_DIR=$BASE/veil                 # disfraz VEIL de OpenVPN UDP (ver el bloque "Disfraz VEIL"): clave y ventana de puertos
+VEIL_UNIT=vpspanel-veil
+VEIL_UNITFILE=/etc/systemd/system/$VEIL_UNIT.service
+VEIL_WIN=${VEIL_WIN:-6000-6063}     # ventana de puertos UDP del rele; solo al activarlo (despues manda la guardada)
 SSL_SOCK=/run/vps-sslws/ssl.sock    # proxy interno de SSL (SSH directo o payload dentro de TLS)
 
 declare -A SVC=(
@@ -1077,6 +1090,7 @@ svc_deps() {   # unidad -> archivos que carga al arrancar
     openvpn-server@server) printf '%s\n' "$OVPN_DIR"/{server.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     openvpn-server@server-udp) printf '%s\n' "$OVPN_DIR"/{server-udp.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     wg-quick@wg0)          echo "$WG_CONF" ;;
+    vpspanel-veil)         printf '%s\n' "$VEIL_DIR/veil.conf" /usr/local/bin/vps-veil.py /usr/local/bin/vps-veil-fw ;;
   esac
 }
 svc_units() { case $1 in vps-stunnel) echo "vps-stunnel vps-sslws" ;; *) echo "$1" ;; esac; }
@@ -3711,6 +3725,7 @@ EOF
   svc_restart openvpn-server@server-udp
   fw_sync
   verify ovpnudp "OpenVPN UDP" || return 1
+  veil_upstream_sync                                  # el disfraz VEIL (si esta activado) sigue el puerto de OpenVPN UDP
   [[ -n ${NOSTART:-} ]] && return 0
   info "Archivo para el cliente: $BASE/openvpn/cliente-udp.ovpn (usuario y contrasena = cuenta SSH)"
 }
@@ -3749,6 +3764,628 @@ ovpnudp_show() {
   cat "$BASE/openvpn/cliente-udp.ovpn"
   line_dash
   info "Tambien esta en: $BASE/openvpn/cliente-udp.ovpn"
+}
+
+# ----------------- Disfraz VEIL para OpenVPN UDP (datos moviles) ---------------
+# Algunos operadores moviles reconocen OpenVPN por la forma de su primer paquete y cortan ese flujo: con Wi-Fi
+# conecta y con datos moviles no. El disfraz VEIL (Tunelo 1.5 o mas nuevo) cifra cada datagrama con una clave del
+# perfil, le da un tamano variable y lo manda a un puerto distinto de una ventana de puertos (por defecto
+# 6000-6063/udp), que es lo que hace UDP Custom y por eso pasa. El servicio vpspanel-veil (vps-veil.py) abre esos
+# datagramas y se los entrega al OpenVPN UDP de siempre (127.0.0.1:1194). Es opcional: OpenVPN UDP, UDP Custom y el
+# resto no se tocan (ni se reinician) y quitarlo no cambia nada mas. UDP Custom reparte casi todo el UDP con DNAT:
+# la ventana se deja libre con una regla de nat que el propio servicio coloca la primera y repone cada 20 segundos.
+veil_installed() { [[ -s $VEIL_DIR/veil.conf && -f $VEIL_UNITFILE ]]; }   # sin la unidad (copia restaurada en otro VPS) se puede activar de nuevo con la misma clave
+veil_get() { sed -n "s/^$1=//p" "$VEIL_DIR/veil.conf" 2>/dev/null | head -n1; }
+veil_win() { local w; w=$(veil_get PORTS); echo "${w:-$VEIL_WIN}"; }
+
+veil_win_ok() {   # "6000-6063" -> 0 si es una ventana valida (de 1 a 65535, hasta 1024 puertos)
+  local a b
+  [[ $1 =~ ^([0-9]{1,5})-([0-9]{1,5})$ ]] || return 1
+  a=$(( 10#${BASH_REMATCH[1]} )); b=$(( 10#${BASH_REMATCH[2]} ))
+  (( a >= 1 && b <= 65535 && a <= b && b - a <= 1023 ))
+}
+
+veil_busy() {   # ventana -> puertos UDP de la ventana que ya usa otro programa (uno por linea)
+  ss -H -lun 2>/dev/null | awk -v lo="${1%-*}" -v hi="${1#*-}" \
+    '{ n = split($4, a, ":"); p = a[n] + 0; if (p >= lo + 0 && p <= hi + 0) print p }'
+}
+
+veil_tool() {   # el rele (vps-veil.py): se instala solo si cambia
+  local t rc=1
+  t=$(mktemp) || return 1
+  cat > "$t" <<'PYEOF' || { rm -f "$t"; return 1; }
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""vps-veil.py - rele UDP "veil" de Tunelo para OpenVPN (lo instala VPS PANEL, opcion de menu 31).
+
+Algunos operadores moviles reconocen OpenVPN por su primer paquete y cortan el flujo. Este rele escucha en una ventana de
+puertos UDP, abre los datagramas cifrados que manda Tunelo (sin cabecera reconocible, de tamano variable y hacia puertos
+distintos) y se los entrega a OpenVPN (127.0.0.1:1194). Lo que OpenVPN contesta vuelve cifrado por el mismo puerto por el
+que llego el ultimo paquete de ese cliente. OpenVPN conserva su propio TLS: esto solo oculta la forma del trafico.
+
+Formato de cada datagrama (todo salvo el nonce va cifrado):
+    nonce(8) | cuerpo cifrado | etiqueta(4)
+    cuerpo = sesion(4, BE) | longitud(2, BE) | datos | relleno
+    ek = SHA256("tunelo-veil-enc" + K)   mk = SHA256("tunelo-veil-mac" + K)
+    bloque i del flujo de cifrado = SHA256(ek + nonce + be32(i))
+    etiqueta = HMAC-SHA256(mk, nonce + cuerpo cifrado)[:4]
+Es el mismo formato que OvpnVeil.kt (Tunelo). Solo biblioteca estandar (Python 3.6 o mas nuevo).
+
+Uso:
+    vps-veil.py --conf /etc/vpspanel/veil/veil.conf     (servicio)
+    vps-veil.py --genkey                                  (imprime una clave nueva de 16 bytes en hexadecimal)
+    vps-veil.py --selftest                                (prueba del formato con un vector conocido)
+    vps-veil.py --probe HOST --ports 6000-6063 --key HEX  (envia un saludo OpenVPN disfrazado y espera la respuesta)
+"""
+import hashlib
+import hmac
+import os
+import random
+import selectors
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+NONCE, HEAD, TAG = 8, 6, 4
+OVERHEAD = NONCE + HEAD + TAG
+IDLE_SECONDS = 180
+MAX_SESSIONS = 512
+LOG_EVERY = 300
+FW_EVERY = 20          # cada cuantos segundos se reafirman las reglas de iptables (si FW_KEEP=1)
+
+# Vector conocido (el mismo que comprueban las pruebas de Tunelo): clave 000102..0f, sesion 0x01020304,
+# nonce 0001020304050607, datos 'hola veil', relleno 3.
+KAT_KEY = bytes(range(16))
+KAT_SESSION = 0x01020304
+KAT_NONCE = bytes(range(8))
+KAT_DATA = b"hola veil"
+KAT_PAD = 3
+KAT_WIRE = "00010203040506078f2ee31d6d676671271b3dace97a046dba7b5f92ddf7"
+
+
+def derive(key):
+    return (hashlib.sha256(b"tunelo-veil-enc" + key).digest(),
+            hashlib.sha256(b"tunelo-veil-mac" + key).digest())
+
+
+def xor_keystream(ek, nonce, data):
+    n = len(data)
+    if n == 0:
+        return b""
+    base = ek + nonce
+    ks = b"".join(hashlib.sha256(base + struct.pack(">I", i)).digest() for i in range((n + 31) // 32))[:n]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(ks, "big")).to_bytes(n, "big")
+
+
+def seal(ek, mk, session, data, nonce, pad):
+    body = struct.pack(">IH", session & 0xFFFFFFFF, len(data)) + data + (b"\x00" * pad)
+    enc = xor_keystream(ek, nonce, body)
+    tag = hmac.new(mk, nonce + enc, hashlib.sha256).digest()[:TAG]
+    return nonce + enc + tag
+
+
+def opened(ek, mk, wire):
+    """(sesion, datos) o None si la etiqueta no coincide o el datagrama esta mal formado."""
+    if len(wire) < OVERHEAD:
+        return None
+    nonce, enc, tag = wire[:NONCE], wire[NONCE:-TAG], wire[-TAG:]
+    if not hmac.compare_digest(hmac.new(mk, nonce + enc, hashlib.sha256).digest()[:TAG], tag):
+        return None
+    body = xor_keystream(ek, nonce, enc)
+    session, n = struct.unpack(">IH", body[:HEAD])
+    if n > len(body) - HEAD:
+        return None
+    return session, body[HEAD:HEAD + n]
+
+
+def pad_for(data_len, rnd):
+    base = data_len + OVERHEAD
+    if base < 128:
+        return max(0, 48 + rnd.randrange(113) - base)
+    if base < 1200:
+        return rnd.randrange(16)
+    return 0
+
+
+class Veil(object):
+    def __init__(self, key):
+        self.ek, self.mk = derive(key)
+        self.rnd = random.Random()
+
+    def seal(self, session, data):
+        return seal(self.ek, self.mk, session, data, os.urandom(NONCE), pad_for(len(data), self.rnd))
+
+    def open(self, wire):
+        return opened(self.ek, self.mk, wire)
+
+
+def selftest():
+    ek, mk = derive(KAT_KEY)
+    wire = seal(ek, mk, KAT_SESSION, KAT_DATA, KAT_NONCE, KAT_PAD)
+    ok = True
+    if wire.hex() != KAT_WIRE:
+        print("FALLO: el vector conocido no coincide:", wire.hex())
+        ok = False
+    back = opened(ek, mk, wire)
+    if back != (KAT_SESSION, KAT_DATA):
+        print("FALLO: no se pudo abrir lo que se cifro")
+        ok = False
+    bad = bytearray(wire)
+    bad[10] ^= 1
+    if opened(ek, mk, bytes(bad)) is not None:
+        print("FALLO: se acepto un datagrama alterado")
+        ok = False
+    v = Veil(KAT_KEY)
+    rnd = random.Random(1)
+    for n in (0, 1, 14, 26, 60, 109, 110, 500, 1181, 1182, 1400):
+        data = bytes(rnd.randrange(256) for _ in range(n))
+        w = v.seal(7, data)
+        if v.open(w) != (7, data) or len(w) < n + OVERHEAD or len(w) > 1500:
+            print("FALLO: ida y vuelta con", n, "bytes")
+            ok = False
+    print("selftest:", "OK" if ok else "FALLO", "wire=" + wire.hex())
+    return 0 if ok else 1
+
+
+def parse_ports(text):
+    parts = text.split("-")
+    lo = int(parts[0])
+    hi = int(parts[1]) if len(parts) > 1 else lo
+    if not (1 <= lo <= hi <= 65535) or hi - lo > 1023:
+        raise ValueError("ventana de puertos no valida: " + text)
+    return lo, hi
+
+
+def read_conf(path):
+    conf = {}
+    with open(path, "r") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            conf[k.strip().upper()] = v.strip()
+    return conf
+
+
+def log(msg):
+    sys.stderr.write("veil: " + msg + "\n")
+    sys.stderr.flush()
+
+
+class Sess(object):
+    __slots__ = ("cid", "up", "addr", "lsock", "seen")
+
+    def __init__(self, cid, up, addr, lsock, seen):
+        self.cid, self.up, self.addr, self.lsock, self.seen = cid, up, addr, lsock, seen
+
+
+def serve(conf_path):
+    conf = read_conf(conf_path)
+    key = bytes.fromhex(conf["KEY"])
+    lo, hi = parse_ports(conf.get("PORTS", "6000-6063"))
+    host, _, port = conf.get("UPSTREAM", "127.0.0.1:1194").rpartition(":")
+    upstream = (host or "127.0.0.1", int(port))
+    bind = conf.get("BIND", "0.0.0.0")
+    fw_helper = conf.get("FW_HELPER", "") if conf.get("FW_KEEP", "0") == "1" else ""
+    veil = Veil(key)
+    sel = selectors.DefaultSelector()
+    bound = []
+    for p in range(lo, hi + 1):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+            except OSError:
+                pass
+            s.bind((bind, p))
+        except OSError as e:
+            log("no se pudo abrir el puerto %d/udp (%s); se omite" % (p, e))
+            s.close()
+            continue
+        s.setblocking(False)
+        sel.register(s, selectors.EVENT_READ, None)
+        bound.append(s)
+    if not bound:
+        log("ningun puerto de la ventana %d-%d esta libre" % (lo, hi))
+        return 2
+    log("escuchando %d puertos UDP (%d-%d) -> %s:%d" % (len(bound), lo, hi, upstream[0], upstream[1]))
+
+    sessions = {}
+    stats = {"in": 0, "out": 0, "bad": 0, "new": 0}
+    state = {"stop": False, "last_gc": time.monotonic(), "last_log": time.monotonic(), "full_logged": 0.0,
+             "last_fw": time.monotonic(), "fw_proc": None}
+
+    def stop(*_):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    def from_client(lsock, data, addr):
+        r = veil.open(data)
+        if r is None:
+            stats["bad"] += 1
+            return
+        cid, payload = r
+        now = time.monotonic()
+        s = sessions.get(cid)
+        if s is None:
+            if len(sessions) >= MAX_SESSIONS:
+                if now - state["full_logged"] > 60:
+                    state["full_logged"] = now
+                    log("demasiadas sesiones (%d); se ignoran las nuevas" % len(sessions))
+                return
+            up = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            up.setblocking(False)
+            try:
+                up.connect(upstream)
+            except OSError as e:
+                up.close()
+                log("no se pudo preparar el reenvio a %s:%d (%s)" % (upstream[0], upstream[1], e))
+                return
+            s = Sess(cid, up, addr, lsock, now)
+            sessions[cid] = s
+            sel.register(up, selectors.EVENT_READ, s)
+            stats["new"] += 1
+            log("sesion %08x desde %s:%d" % (cid, addr[0], addr[1]))
+        s.addr, s.lsock, s.seen = addr, lsock, now
+        stats["in"] += 1
+        if payload:
+            try:
+                s.up.send(payload)
+            except OSError:
+                pass
+
+    def from_upstream(s):
+        for _ in range(64):
+            try:
+                data = s.up.recv(65535)
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError:
+                return
+            try:
+                s.lsock.sendto(veil.seal(s.cid, data), s.addr)
+                stats["out"] += 1
+            except OSError:
+                pass
+
+    try:
+        while True:
+            for key_, _ in sel.select(5):
+                if key_.data is None:
+                    lsock = key_.fileobj
+                    for _ in range(64):
+                        try:
+                            data, addr = lsock.recvfrom(65535)
+                        except (BlockingIOError, InterruptedError):
+                            break
+                        except OSError:
+                            break
+                        from_client(lsock, data, addr)
+                else:
+                    from_upstream(key_.data)
+            now = time.monotonic()
+            if now - state["last_gc"] > 10:
+                state["last_gc"] = now
+                for cid in [c for c, s in sessions.items() if now - s.seen > IDLE_SECONDS]:
+                    s = sessions.pop(cid)
+                    try:
+                        sel.unregister(s.up)
+                    except (KeyError, ValueError):
+                        pass
+                    s.up.close()
+            if fw_helper:
+                # UDP Custom reparte el UDP con DNAT: si se reinicia, sus reglas pueden quedar por delante de la nuestra
+                p = state["fw_proc"]
+                if p is not None and p.poll() is not None:
+                    state["fw_proc"] = p = None
+                if p is None and now - state["last_fw"] > FW_EVERY:
+                    state["last_fw"] = now
+                    try:
+                        state["fw_proc"] = subprocess.Popen([fw_helper, "up"], stdout=subprocess.DEVNULL,
+                                                            stderr=subprocess.DEVNULL)
+                    except OSError:
+                        fw_helper = ""
+            if now - state["last_log"] > LOG_EVERY:
+                state["last_log"] = now
+                if stats["in"] or stats["out"] or stats["bad"]:
+                    log("sesiones=%d nuevas=%d entrada=%d salida=%d descartados=%d" % (
+                        len(sessions), stats["new"], stats["in"], stats["out"], stats["bad"]))
+    except SystemExit:
+        pass
+    finally:
+        p = state["fw_proc"]
+        if p is not None and p.poll() is None:
+            p.kill()
+        for s in list(sessions.values()):
+            s.up.close()
+        for s in bound:
+            s.close()
+    log("detenido")
+    return 0
+
+
+def probe(host, ports, key_hex, timeout):
+    """Envia un saludo OpenVPN (14 bytes) disfrazado y comprueba que llega la respuesta (26 bytes, 0x40)."""
+    lo, hi = parse_ports(ports)
+    veil = Veil(bytes.fromhex(key_hex))
+    addr = socket.gethostbyname(host)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(0.5)
+    sid = os.urandom(8)
+    reset = b"\x38" + sid + b"\x00" + b"\x00\x00\x00\x00"
+    cid = struct.unpack(">I", os.urandom(4))[0]
+    deadline = time.monotonic() + timeout
+    tries = 0
+    ok = False
+    seen = None
+    while time.monotonic() < deadline and not ok:
+        tries += 1
+        s.sendto(veil.seal(cid, reset), (addr, random.randint(lo, hi)))
+        t_end = min(deadline, time.monotonic() + 1.0)
+        while time.monotonic() < t_end:
+            try:
+                data, frm = s.recvfrom(65535)
+            except socket.timeout:
+                continue
+            if frm[0] != addr:
+                continue
+            r = veil.open(data)
+            if r and r[0] == cid:
+                seen = (frm[1], r[1])
+                ok = len(r[1]) >= 14 and (r[1][0] >> 3) == 8 and r[1][1:9] != sid
+                break
+    s.close()
+    if ok:
+        print("PROBE OK: respuesta de OpenVPN a traves del veil (desde el puerto %d, %d bytes, intento %d)" % (seen[0], len(seen[1]), tries))
+        return 0
+    print("PROBE FALLO: sin respuesta valida en %.0f s (%d intentos)" % (timeout, tries))
+    return 1
+
+
+def main(argv):
+    if "--genkey" in argv:
+        print(os.urandom(16).hex())
+        return 0
+    if "--selftest" in argv:
+        return selftest()
+    if "--conf" in argv:
+        return serve(argv[argv.index("--conf") + 1])
+    if "--probe" in argv:
+        def opt(name, default=None):
+            return argv[argv.index(name) + 1] if name in argv else default
+        return probe(opt("--probe"), opt("--ports", "6000-6063"), opt("--key"), float(opt("--timeout", "4")))
+    sys.stderr.write(__doc__)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+PYEOF
+  tool_put "$t" /usr/local/bin/vps-veil.py && rc=0
+  rm -f "$t"
+  return $rc
+}
+
+veil_fw_tool() {   # vps-veil-fw: abre y cierra la ventana en iptables (lo llama la unidad y el propio rele)
+  local t rc=1
+  t=$(mktemp) || return 1
+  cat > "$t" <<'EOF' || { rm -f "$t"; return 1; }
+#!/bin/bash
+# vps-veil-fw up|down: regla de iptables de la ventana de puertos UDP del rele VEIL
+#   INPUT acepta la ventana; nat/PREROUTING la deja sin tocar (UDP Custom reparte casi todo el UDP con DNAT), y esa
+#   regla va siempre la primera de la cadena: si UDP Custom se reinicia y pone las suyas delante, "up" la sube otra vez.
+W=$(sed -n 's/^PORTS=//p' /etc/vpspanel/veil/veil.conf 2>/dev/null | head -n1)
+[[ ${W:-} =~ ^([0-9]+)-([0-9]+)$ ]] || exit 0
+R="${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
+command -v iptables >/dev/null 2>&1 || exit 0
+ipt() { iptables -w "$@"; }
+rule=(-p udp -m udp --dport "$R" -m comment --comment tunelo-veil -j ACCEPT)
+case ${1:-} in
+  up)
+    ipt -C INPUT "${rule[@]}" 2>/dev/null || ipt -I INPUT 1 "${rule[@]}" 2>/dev/null ||
+      ipt -I INPUT 1 -p udp --dport "$R" -j ACCEPT 2>/dev/null
+    if [[ $(ipt -t nat -S PREROUTING 2>/dev/null | sed -n 2p) != *"--comment tunelo-veil"* ]]; then
+      while ipt -t nat -D PREROUTING "${rule[@]}" 2>/dev/null; do :; done
+      ipt -t nat -I PREROUTING 1 "${rule[@]}" 2>/dev/null
+    fi ;;
+  down)
+    while ipt -D INPUT "${rule[@]}" 2>/dev/null; do :; done
+    while ipt -D INPUT -p udp --dport "$R" -j ACCEPT 2>/dev/null; do :; done
+    while ipt -t nat -D PREROUTING "${rule[@]}" 2>/dev/null; do :; done ;;
+esac
+exit 0
+EOF
+  tool_put "$t" /usr/local/bin/vps-veil-fw && rc=0
+  rm -f "$t"
+  return $rc
+}
+
+veil_fw_open() {   # ventana -> la abre en ufw y firewalld si estan activos (iptables lo hace la unidad al iniciar)
+  local r=${1/-/:}
+  if command -v ufw >/dev/null 2>&1 && [[ $(ufw status 2>/dev/null) == *'Status: active'* ]]; then
+    ufw allow "$r/udp" >/dev/null 2>&1
+  fi
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd -q --add-port="$1/udp" 2>/dev/null
+    firewall-cmd -q --permanent --add-port="$1/udp" 2>/dev/null
+  fi
+  return 0
+}
+
+veil_fw_close() {   # ventana -> la cierra en ufw y firewalld
+  local r=${1/-/:}
+  if command -v ufw >/dev/null 2>&1 && [[ $(ufw status 2>/dev/null) == *'Status: active'* ]]; then
+    ufw delete allow "$r/udp" >/dev/null 2>&1
+  fi
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd -q --remove-port="$1/udp" 2>/dev/null
+    firewall-cmd -q --permanent --remove-port="$1/udp" 2>/dev/null
+  fi
+  return 0
+}
+
+veil_client() {   # archivo .ovpn con el disfraz: lo de OpenVPN UDP mas la clave y la ventana (solo Tunelo 1.5 o mas nuevo)
+  local w
+  w=$(veil_win)
+  mkdir -p "$BASE/openvpn"
+  {
+    echo "# VPS PANEL - OpenVPN UDP con disfraz VEIL (Tunelo 1.5 o mas nuevo). Usuario y contrasena: los de tu cuenta SSH."
+    echo "client"
+    echo "dev tun"
+    echo "proto udp"
+    echo "remote $(get_host) ${w%-*}"
+    echo "resolv-retry infinite"
+    echo "nobind"
+    echo "persist-key"
+    echo "persist-tun"
+    echo "remote-cert-tls server"
+    echo "auth-user-pass"
+    echo "auth SHA256"
+    echo "cipher AES-128-CBC"
+    echo "ignore-unknown-option data-ciphers"
+    echo "data-ciphers AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305:AES-128-CBC"
+    echo "explicit-exit-notify 1"
+    echo "ignore-unknown-option tunelo-veil"
+    echo "tunelo-veil $(veil_get KEY) $w"
+    echo "verb 3"
+    echo "<ca>"
+    cat "$OVPN_DIR/ca.crt"
+    echo "</ca>"
+  } > "$BASE/openvpn/cliente-udp-veil.ovpn"
+}
+
+veil_show() {
+  veil_installed || { err "El disfraz VEIL no esta activado (OPENVPN UDP > ACTIVAR DISFRAZ VEIL)."; return 1; }
+  veil_client
+  info "Importalo en Tunelo 1.5 o mas nuevo (Protocolo > OpenVPN > Pegar). Usuario y contrasena = cuenta SSH:"
+  line_dash
+  cat "$BASE/openvpn/cliente-udp-veil.ovpn"
+  line_dash
+  info "Tambien esta en: $BASE/openvpn/cliente-udp-veil.ovpn"
+}
+
+veil_upstream_sync() {   # si cambio el puerto de OpenVPN UDP, el rele apunta al nuevo
+  local up
+  veil_installed || return 0
+  up=127.0.0.1:$(ovpnudp_port)
+  [[ $(veil_get UPSTREAM) == "$up" ]] && return 0
+  sed -i "s/^UPSTREAM=.*/UPSTREAM=$up/" "$VEIL_DIR/veil.conf" && svc_restart "$VEIL_UNIT"
+  return 0
+}
+
+veil_check() {   # espera a que el rele quede activo y lo prueba de verdad: saludo de OpenVPN disfrazado -> respuesta
+  local i out='' key w
+  [[ -n ${NOSTART:-} ]] && return 0
+  key=$(veil_get KEY); w=$(veil_win)
+  for (( i = 0; i < 24; i++ )); do
+    sleep 0.5
+    systemctl is-active --quiet "$VEIL_UNIT" 2>/dev/null || { out="el servicio $VEIL_UNIT no esta activo"; continue; }
+    if out=$(python3 /usr/local/bin/vps-veil.py --probe 127.0.0.1 --ports "$w" --key "$key" --timeout 4 2>&1); then
+      ok "VEIL activo y respondiendo (${out#PROBE OK: })"
+      logln "verificado: VEIL -> $out"
+      return 0
+    fi
+  done
+  logln "FALLO: VEIL -> $out"
+  err "El disfraz VEIL no responde: ${out#PROBE FALLO: }"
+  info "Revisa que OpenVPN UDP este activo y mira: journalctl -u $VEIL_UNIT -n 20"
+  return 1
+}
+
+inst_veil() {   # activa el disfraz VEIL (opcional); repetirlo conserva la clave y los perfiles ya entregados
+  local w key up busy
+  log_use veil "Activar disfraz VEIL"
+  proto_installed ovpnudp || { err "El disfraz VEIL se apoya en OpenVPN UDP: instalalo primero."; return 1; }
+  command -v python3 >/dev/null 2>&1 || { err "Falta python3 en este VPS."; return 1; }
+  w=$(veil_win)
+  veil_win_ok "$w" || { err "Ventana de puertos no valida: $w (ejemplo: 6000-6063)."; return 1; }
+  if ! systemctl is-active --quiet "$VEIL_UNIT" 2>/dev/null; then
+    busy=$(veil_busy "$w" | paste -sd, -)
+    if [[ -n $busy ]]; then
+      err "Puertos UDP de la ventana $w ya en uso: $busy"
+      info "Libera esos puertos o usa otra ventana: VEIL_WIN=7000-7063 vpspanel"
+      return 1
+    fi
+  fi
+  mkdir -p "$VEIL_DIR" && chmod 700 "$VEIL_DIR"
+  veil_tool || { err "No se pudo instalar el rele (disco lleno?)."; return 1; }
+  veil_fw_tool || { err "No se pudo instalar vps-veil-fw (disco lleno?)."; return 1; }
+  key=$(veil_get KEY)
+  [[ $key =~ ^[0-9a-f]{32}$ ]] || key=$(python3 /usr/local/bin/vps-veil.py --genkey 2>/dev/null)
+  [[ $key =~ ^[0-9a-f]{32}$ ]] || { err "No se pudo crear la clave del disfraz."; return 1; }
+  up=127.0.0.1:$(ovpnudp_port)
+  (
+    umask 077
+    cat > "$VEIL_DIR/veil.conf" <<EOF
+# VPS PANEL: rele VEIL de OpenVPN UDP. La clave es la del perfil del cliente: no la publiques.
+KEY=$key
+PORTS=$w
+UPSTREAM=$up
+BIND=0.0.0.0
+FW_KEEP=1
+FW_HELPER=/usr/local/bin/vps-veil-fw
+EOF
+  )
+  veil_fw_open "$w"
+  veil_client
+  mkunit "$VEIL_UNIT" "VEIL - rele UDP cifrado para OpenVPN" \
+    "$(command -v python3 || echo /usr/bin/python3) /usr/local/bin/vps-veil.py --conf $VEIL_DIR/veil.conf" \
+    "ExecStartPre=-/usr/local/bin/vps-veil-fw up
+ExecStopPost=-/usr/local/bin/vps-veil-fw down" \
+    "After=vps-firewall.service ufw.service firewalld.service netfilter-persistent.service nftables.service"
+  veil_check || return 1
+  [[ -n ${NOSTART:-} ]] && return 0
+  info "Archivo para Tunelo 1.5 o mas nuevo: $BASE/openvpn/cliente-udp-veil.ovpn (usuario y contrasena = cuenta SSH)"
+  info "Si tu proveedor tiene firewall propio (Security List / Security Group), abre tambien $w/udp alli."
+}
+
+veil_remove() {   # quita el disfraz (servicio, programa, reglas y clave); OpenVPN UDP y lo demas no se tocan
+  local w
+  w=$(veil_win)
+  systemctl disable --now "$VEIL_UNIT" >/dev/null 2>&1
+  [[ -x /usr/local/bin/vps-veil-fw ]] && /usr/local/bin/vps-veil-fw down
+  veil_fw_close "$w"
+  rm -f "$VEIL_UNITFILE" /usr/local/bin/vps-veil.py /usr/local/bin/vps-veil-fw \
+    "$BASE/openvpn/cliente-udp-veil.ovpn"
+  rm -rf "$VEIL_DIR"
+  systemctl daemon-reload
+  return 0
+}
+
+veil_uninstall() {   # desde el administrador de OpenVPN UDP
+  local c=''
+  veil_installed || { err "El disfraz VEIL no esta activado."; return 1; }
+  rd "QUITAR EL DISFRAZ VEIL? (s/N): " c
+  [[ $c == [sS]* ]] || return 3
+  log_use veil "Quitar disfraz VEIL"
+  veil_remove
+  ok "Disfraz VEIL quitado (OpenVPN UDP sigue como estaba)"
+}
+
+veil_diag() {   # el disfraz VEIL dentro del diagnostico de OpenVPN UDP
+  local st w key out
+  veil_installed || return 0
+  w=$(veil_win); key=$(veil_get KEY)
+  st=$(systemctl show -p ActiveState,SubState --value "$VEIL_UNIT" 2>/dev/null | paste -sd/ -)
+  field "VEIL:" "$VEIL_UNIT ($st), ventana $w/udp" "$( [[ $st == active/* ]] && echo "$GRN" || echo "$RED")"
+  if out=$(python3 /usr/local/bin/vps-veil.py --probe 127.0.0.1 --ports "$w" --key "$key" --timeout 4 2>&1); then
+    field "PRUEBA VEIL:" "OK: ${out#PROBE OK: }" "$GRN"
+  else
+    field "PRUEBA VEIL:" "FALLA: ${out#PROBE FALLO: }" "$RED"
+  fi
+  if [[ $(iptables -w -t nat -S PREROUTING 2>/dev/null | sed -n 2p) == *"--comment tunelo-veil"* ]]; then
+    field "NAT:" "la ventana esta libre de UDP Custom (regla la primera)" "$GRN"
+  else
+    field "NAT:" "falta la regla de la ventana (el servicio la repone en 20 s)" "$YEL"
+  fi
+  printf ' %sULTIMOS MENSAJES (journalctl -u %s):%s\n' "$BLU" "$VEIL_UNIT" "$RST"
+  journalctl -u "$VEIL_UNIT" -n 6 --no-pager -o cat 2>/dev/null | gray_lines 6
 }
 
 # ------------------------------ WireGuard -----------------------------
@@ -4389,6 +5026,7 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
   log_use "$k" "Desinstalar $nm"
   u=$(svc_unit "$k")
   systemctl disable --now "$u" >> "$LOG" 2>&1
+  [[ $k == ovpnudp ]] && veil_installed && veil_remove      # el disfraz VEIL no sirve sin OpenVPN UDP
   case $k in
     ssl)       systemctl stop vps-sslws >/dev/null 2>&1
                rm -f /etc/systemd/system/vps-sslws.service "$BASE/stunnel.conf" ;;
@@ -4441,6 +5079,7 @@ proto_diag() {   # clave -> estado, puerto, firewall, prueba real y registros
       echo " firewall del proveedor (Security List / Security Group / Firewall de la nube)."
     fi
   fi
+  [[ $k == ovpnudp ]] && veil_diag
   svc_report "$k"
   if grep -qF " $u " "$LOG_DIR/watchdog.log" 2>/dev/null; then
     printf ' %sREPARACION AUTOMATICA (%s):%s\n' "$BLU" "$LOG_DIR/watchdog.log" "$RST"
@@ -5193,6 +5832,7 @@ uninstall_all() {
     rm -f "/etc/systemd/system/$s.service"
   done
   systemctl disable --now squid v2ray >/dev/null 2>&1
+  veil_installed && veil_remove                    # disfraz VEIL (si estaba activado)
   if [[ -f $OVPN_DIR/server-udp.conf ]]; then      # OpenVPN UDP del panel (la CA y la regla de PAM se quitan con las del TCP o aqui si no hay TCP)
     systemctl disable --now openvpn-server@server-udp >/dev/null 2>&1
     rm -f "$OVPN_DIR/server-udp.conf"
@@ -6698,6 +7338,7 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
     [[ $k == psiphon ]]  && sub+=" (OSSH)  $(( PORT_PSIPHON + 1 )) (MEEK)"
     [[ $k == openvpn ]]  && sub+="/$(ovpn_proto)"
     [[ $k == ovpnudp ]]  && sub+="/udp"
+    [[ $k == ovpnudp ]] && veil_installed && sub+="   VEIL: $(veil_win)/udp"
     cls
     title "$nm MANAGER"
     center "$sub" "$LYE"
@@ -6717,6 +7358,14 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
         wireguard) pm_add "AGREGAR CLIENTE" wgadd; pm_add "ELIMINAR CLIENTE" wgdel; pm_add "VER CLIENTES / QR" wglist ;;
         psiphon)   pm_add "VER SERVER ENTRY" psientry ;;
       esac
+      if [[ $k == ovpnudp ]]; then                   # disfraz para redes moviles que cortan OpenVPN (opcional)
+        if veil_installed; then
+          pm_add "VER ARCHIVO .OVPN CON VEIL" veilfile
+          pm_add "QUITAR DISFRAZ VEIL" veildel
+        else
+          pm_add "ACTIVAR DISFRAZ VEIL (DATOS MOVILES)" veilon "$GRN"
+        fi
+      fi
       line_dash
       pm_add "REPARAR / REINSTALAR" repair "$GRN"
       pm_add "VER REGISTRO Y DIAGNOSTICO" diag
@@ -6732,6 +7381,9 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
       path)      v2_path_set ;;
       ns)        slowdns_ns ;;
       ovpnfile)  if [[ $k == ovpnudp ]]; then ovpnudp_show; else ovpn_show; fi ;;
+      veilon)    inst_veil ;;
+      veilfile)  veil_show ;;
+      veildel)   veil_uninstall; [[ $? == 3 ]] && continue ;;
       wgadd)     wg_add ;;
       wgdel)     wg_del ;;
       wglist)    wg_list ;;
