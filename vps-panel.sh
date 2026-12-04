@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v3.7.0 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v3.8.0 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
-#  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN, WireGuard y Psiphon
+#  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
 #  Sistemas: Ubuntu 20.04/22.04/24.04 y Debian 11/12 (como root)
 #
 #  Uso:
 #    bash vps-panel.sh                 registro del VPS (1a vez) + menu ("vpspanel")
-#    bash vps-panel.sh --install-all   instalacion completa sin menu
+#    bash vps-panel.sh --install-all   instala los protocolos que falten, sin menu (lo ya instalado no se toca)
 #
 #  Valores por defecto: banner SSH desactivado, auto-inicio del panel activado.
 #  Cuentas SSH nuevas: contrasena xxxx, 30 dias y 1 conexion. En los campos con valor por
@@ -99,6 +99,15 @@
 #  panel, la pagina se actualiza sola la proxima vez que se abre. Todo el codigo esta en el bloque
 #  "PAGINA WEB DE CUENTAS" (al final del archivo); lo demas del panel no cambia.
 #
+#  3.8.0: OPENVPN UDP (protocolo nuevo: PREPARACION DEL SISTEMA > [30]). Una conexion UDP real con las mismas
+#  cuentas SSH del panel (usuario y contrasena; el vencimiento y el limite de las cuentas se respetan igual
+#  que en OpenVPN TCP), para las apps que piden OpenVPN en UDP. Es un servicio aparte
+#  (openvpn-server@server-udp, puerto 1194/udp, red 10.8.1.0/24, archivo del cliente
+#  /etc/vpspanel/openvpn/cliente-udp.ovpn): OpenVPN TCP, UDP Custom, WireGuard y el resto no se tocan. UDP
+#  Custom ya deja libre el 1194/udp; si no lo hiciera (o con otro puerto) se le excluye y se reinicia una vez.
+#  INSTALAR TODOS LOS PROTOCOLOS (opcion 5 y --install-all) ahora instala SOLO lo que falta: lo que ya esta
+#  instalado ni se reinstala ni se modifica (sin duplicados), y el protocolo nuevo se instala solo.
+#
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
 #    VPSPANEL_COLOR=256 vpspanel       terminal sin colores de 24 bits (aproximado)
@@ -112,7 +121,7 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=3.7.0
+VERSION=3.8.0
 PREP_V=3          # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
@@ -191,6 +200,7 @@ PORT_SLOWDNS=${PORT_SLOWDNS:-5300}
 PORT_SOCKS=${PORT_SOCKS:-8880}       # SOCKS Python (proxy HTTP/SOCKS5 -> SSH)
 PORT_WSEPRO=${PORT_WSEPRO:-2082}     # WS-ePro (WebSocket -> Dropbear o SSH)
 PORT_OVPN=${PORT_OVPN:-1194}         # OpenVPN (TCP)
+PORT_OVPNUDP=${PORT_OVPNUDP:-1194}   # OpenVPN UDP (el 1194/udp y el 1194/tcp son puertos distintos: pueden coincidir)
 PORT_WG=${PORT_WG:-51820}            # WireGuard (UDP)
 PORT_PSIPHON=${PORT_PSIPHON:-3001}   # Psiphon: OSSH en este puerto y MEEK en el siguiente
 UDPCUSTOM_URL=${UDPCUSTOM_URL:-}
@@ -199,11 +209,11 @@ UDPCUSTOM_URL=${UDPCUSTOM_URL:-}
 declare -A PVAR=([dropbear]=PORT_DROPBEAR [ssl]=PORT_SSL [badvpn]=PORT_BADVPN [ws]=PORT_WS
                  [squid]=PORT_SQUID [v2ray]=PORT_V2RAY [udp]=PORT_UDP [slowdns]=PORT_SLOWDNS
                  [socks]=PORT_SOCKS [wsepro]=PORT_WSEPRO [openvpn]=PORT_OVPN [wireguard]=PORT_WG
-                 [psiphon]=PORT_PSIPHON)
+                 [psiphon]=PORT_PSIPHON [ovpnudp]=PORT_OVPNUDP)
 declare -A PDEF=([dropbear]=110 [ssl]=443 [badvpn]=7300 [ws]=80
                  [squid]=3128 [v2ray]=8080 [udp]=36712 [slowdns]=5300
-                 [socks]=8880 [wsepro]=2082 [openvpn]=1194 [wireguard]=51820 [psiphon]=3001)
-PORT_KEYS=(dropbear ssl ws squid v2ray badvpn udp slowdns socks wsepro openvpn wireguard psiphon)
+                 [socks]=8880 [wsepro]=2082 [openvpn]=1194 [wireguard]=51820 [psiphon]=3001 [ovpnudp]=1194)
+PORT_KEYS=(dropbear ssl ws squid v2ray badvpn udp slowdns socks wsepro openvpn wireguard psiphon ovpnudp)
 
 # UDP Custom: binario x86_64 descargado automaticamente. La URL apunta a un commit
 # exacto del repositorio (no a "main") y el archivo se verifica con SHA256 antes de
@@ -232,6 +242,7 @@ WGGO_TAG=0.0.20250522
 
 OVPN_DIR=/etc/openvpn/server        # OpenVPN propio del panel (usuario/contrasena = cuentas SSH)
 OVPN_NET=10.8.0.0/24
+OVPN_UDP_NET=10.8.1.0/24            # red de OpenVPN UDP (distinta de la de TCP: los dos pueden estar activos a la vez)
 WG_CONF=/etc/wireguard/wg0.conf
 WG_NET=10.66.66                     # red de WireGuard: servidor .1, clientes .2 a .254
 PSI_DIR=$BASE/psiphon
@@ -248,6 +259,7 @@ declare -A SVC=(
   [udp]=udp-custom
   [slowdns]=vps-slowdns
   [openvpn]=openvpn-server@server
+  [ovpnudp]=openvpn-server@server-udp
   [wireguard]=wg-quick@wg0
   [socks]=vps-socks
   [wsepro]=vps-wsepro
@@ -263,6 +275,7 @@ declare -A INST=(
   [udp]=inst_udp
   [slowdns]=inst_slowdns
   [openvpn]=inst_openvpn
+  [ovpnudp]=inst_ovpnudp
   [wireguard]=inst_wireguard
   [socks]=inst_socks
   [psiphon]=inst_psiphon
@@ -272,6 +285,12 @@ PROTO_KEYS=(dropbear ssl badvpn ws squid v2ray udp slowdns openvpn wireguard soc
 PROTO_NAMES=("DROPBEAR" "SSL" "BADVPN" "WEBSOCKET" "SQUID"
              "V2RAY" "UDP CUSTOM" "SLOWDNS" "OPENVPN" "WIREGUARD"
              "SOCKS PYTHON" "PSIPHON" "WS-EPRO")
+# La cuadricula del menu PREPARACION DEL SISTEMA numera los primeros MENU_N protocolos (1..13): los numeros 14 a 29
+# ya son de las configuraciones rapidas. Los protocolos que se agregan despues tienen su propio numero fuera de la
+# cuadricula (OPENVPN UDP = 30) y asi ningun numero del menu cambia de lugar.
+MENU_N=${#PROTO_KEYS[@]}
+PROTO_KEYS+=(ovpnudp)
+PROTO_NAMES+=("OPENVPN UDP")
 
 # ------------------------------ Interfaz ------------------------------
 # Todo el aspecto visual esta en este bloque. Replica el panel de referencia:
@@ -740,6 +759,8 @@ ovpn_port()  { local f p=''; f=$(ovpn_conf_file); [[ -n $f ]] && p=$(awk '$1=="p
 ovpn_proto() { local f p=''; f=$(ovpn_conf_file); [[ -n $f ]] && p=$(awk '$1=="proto"{print $2; exit}' "$f")
                case ${p:-tcp} in udp*) echo udp ;; *) echo tcp ;; esac; }
 wg_port()    { local p; p=$(awk -F' *= *' '$1=="ListenPort"{print $2; exit}' "$WG_CONF" 2>/dev/null); echo "${p:-$PORT_WG}"; }
+ovpnudp_conf_file() { [[ -f $OVPN_DIR/server-udp.conf ]] && echo "$OVPN_DIR/server-udp.conf"; }   # OpenVPN UDP (aparte del TCP)
+ovpnudp_port() { local f p=''; f=$(ovpnudp_conf_file); [[ -n $f ]] && p=$(awk '$1=="port"{print $2; exit}' "$f"); echo "${p:-$PORT_OVPNUDP}"; }
 
 # ------------------------------ Firewall ------------------------------
 # El panel abre en el firewall del sistema los puertos de todo lo instalado: ufw y firewalld
@@ -759,6 +780,7 @@ fw_ports_of() {   # clave -> lineas puerto/proto que deben quedar abiertas
     udp)      echo "$PORT_UDP/udp" ;;
     slowdns)  printf '53/udp\n%s/udp\n' "$PORT_SLOWDNS" ;;
     openvpn)  echo "$(ovpn_port)/$(ovpn_proto)" ;;
+    ovpnudp)  echo "$(ovpnudp_port)/udp" ;;
     wireguard) echo "$(wg_port)/udp" ;;
     psiphon)  printf '%s/tcp\n%s/tcp\n' "$PORT_PSIPHON" "$(( PORT_PSIPHON + 1 ))" ;;
   esac
@@ -785,6 +807,7 @@ health_sync() {
         udp)             t=udp ;;
         slowdns)         t=dns; x=$(cat "$BASE/slowdns/ns" 2>/dev/null) ;;
         openvpn)         t=ovpn; x=$(ovpn_proto) ;;
+        ovpnudp)         t=ovpn; x=udp ;;
         wireguard)       t=wg; x=wg0 ;;
         psiphon)         t=tcp ;;
         *)               t=failed ;;
@@ -807,6 +830,7 @@ fw_sync() {   # recalcula los puertos abiertos segun lo instalado y los aplica
   } | awk 'NF && !s[$0]++' > "$BASE/fw.ports"
   {
     proto_installed openvpn && echo "$OVPN_NET"
+    proto_installed ovpnudp && echo "$OVPN_UDP_NET"
     proto_installed wireguard && echo "$WG_NET.0/24"
   } > "$BASE/fw.nat"
   /usr/local/bin/vps-fw apply >> "$LOG" 2>&1
@@ -824,7 +848,7 @@ probe() { python3 /usr/local/bin/vps-probe "$@" 2>&1; }
 check_proto() {   # clave -> prueba real del protocolo; imprime el detalle o el motivo del fallo
   local k=$1 p pr=tcp out rc
   p=$(svc_port "$k")
-  case $k in udp|slowdns|wireguard) pr=udp ;; openvpn) pr=$(ovpn_proto) ;; esac
+  case $k in udp|slowdns|wireguard|ovpnudp) pr=udp ;; openvpn) pr=$(ovpn_proto) ;; esac
   if ! listening "$p" "$pr"; then echo "nada escucha en el puerto $p/$pr"; return 1; fi
   case $k in
     dropbear)  out=$(probe banner "$p") ;;
@@ -835,7 +859,7 @@ check_proto() {   # clave -> prueba real del protocolo; imprime el detalle o el 
     v2ray)     out=$(probe v2ws "$p" "$V2PATH") ;;
     badvpn)    out=$(probe udpgw "$p") ;;
     slowdns)   out=$(probe dns "$p" "$(cat "$BASE/slowdns/ns" 2>/dev/null)") ;;
-    openvpn)   out=$(probe ovpn "$p" "$pr") ;;
+    openvpn|ovpnudp) out=$(probe ovpn "$p" "$pr") ;;
     wireguard) out=$(wg show wg0 listen-port 2>&1) && out="interfaz wg0 activa" ;;
     psiphon)   out=$(probe tcp "$p") && out=$(probe http $(( p + 1 ))) && out="OSSH $p y MEEK $(( p + 1 )) responden" ;;
     *)         out="escuchando" ;;
@@ -929,6 +953,7 @@ svc_deps() {   # unidad -> archivos que carga al arrancar
     squid)                 printf '%s\n' /etc/squid/squid.conf /etc/squid/conf.d/*.conf ;;
     v2ray)                 printf '%s\n' "$V2CFG" /usr/local/bin/v2ray ;;
     openvpn-server@server) printf '%s\n' "$OVPN_DIR"/{server.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
+    openvpn-server@server-udp) printf '%s\n' "$OVPN_DIR"/{server-udp.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     wg-quick@wg0)          echo "$WG_CONF" ;;
   esac
 }
@@ -3485,6 +3510,125 @@ ovpn_show() {
   info "Tambien esta en: $BASE/openvpn/cliente.ovpn"
 }
 
+# ----------------------------- OpenVPN UDP ----------------------------
+# Segunda instancia de OpenVPN del panel, en UDP: usa la misma CA, el mismo certificado del servidor y las
+# mismas cuentas SSH (PAM) que el TCP, pero tiene su propio servicio (openvpn-server@server-udp), su
+# configuracion (server-udp.conf), su red (10.8.1.0/24) y su archivo de cliente (cliente-udp.ovpn).
+# Instalarla, cambiarle el puerto o quitarla no toca el OpenVPN TCP ni ningun otro servicio.
+ovpnudp_excl_ok() {   # 0 si UDP Custom (si esta instalado) ya deja libre el puerto de OpenVPN UDP; si no, hay que reaplicarlo
+  local l
+  proto_installed udp || return 0
+  l=$(sed -n 's/.*-exclude \([0-9,-]*\).*/\1/p' /etc/systemd/system/udp-custom.service 2>/dev/null | head -n1)
+  puerto_en_lista "$(ovpnudp_port)" "$l"
+}
+
+inst_ovpnudp() {
+  log_use ovpnudp "Instalar OpenVPN UDP"
+  ensure_base || return 1
+  [[ -c /dev/net/tun ]] || { err "Este VPS no tiene /dev/net/tun (TUN desactivado; en OpenVZ/LXC se activa en el panel del proveedor)."; return 1; }
+  need_port ovpnudp "$PORT_OVPNUDP" udp || return 1
+  if ! command -v openvpn >/dev/null 2>&1; then     # si ya esta (OpenVPN TCP) no se reinstala ni se actualiza
+    info "Instalando OpenVPN..."
+    apt_i openvpn || return 1
+  fi
+  [[ -d $OVPN_DIR ]] || { mkdir -p "$OVPN_DIR" && chmod 700 "$OVPN_DIR"; }
+  if [[ ! -s $OVPN_DIR/ca.crt || ! -s $OVPN_DIR/server.crt || ! -s $OVPN_DIR/server.key ]]; then
+    run "Generando certificados de OpenVPN" ovpn_mkpki || return 1
+  fi
+  ovpnudp_conf || return 1
+  ovpnudp_excl_ok || apply_proto udp                 # UDP Custom captura casi todo el UDP: su puerto tiene que quedar excluido
+  return 0
+}
+
+ovpnudp_conf() {
+  local plugin ver ciph proto pam
+  plugin=$(find /usr/lib -name openvpn-plugin-auth-pam.so 2>/dev/null | head -1)
+  [[ -n $plugin ]] || { err "No se encontro openvpn-plugin-auth-pam.so (paquete openvpn incompleto)"; return 1; }
+  # la misma regla de PAM que usa OpenVPN TCP: solo se escribe si falta o es distinta (el TCP no se entera)
+  pam=$'auth     required pam_unix.so\naccount  required pam_unix.so'
+  [[ $(cat /etc/pam.d/openvpn-vpspanel 2>/dev/null) == "$pam" ]] || printf '%s\n' "$pam" > /etc/pam.d/openvpn-vpspanel
+  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}')
+  if dpkg --compare-versions "${ver:-2.4}" ge 2.5; then
+    ciph="data-ciphers $(ovpn_ciphers)"$'\ndata-ciphers-fallback AES-128-CBC'
+  else
+    ciph=$'cipher AES-128-CBC\nncp-ciphers AES-128-GCM:AES-256-GCM'
+  fi
+  proto=udp; [[ -e /proc/net/if_inet6 ]] || proto=udp4
+  cat > "$OVPN_DIR/server-udp.conf" <<EOF
+# VPS PANEL: OpenVPN UDP; usuario y contrasena = cuentas SSH del panel
+port $PORT_OVPNUDP
+proto $proto
+dev tun
+ca ca.crt
+cert server.crt
+key server.key
+dh none
+ecdh-curve prime256v1
+topology subnet
+server ${OVPN_UDP_NET%/*} 255.255.255.0
+push "redirect-gateway def1 bypass-dhcp"
+push "dhcp-option DNS 1.1.1.1"
+push "dhcp-option DNS 8.8.8.8"
+keepalive 10 60
+$ciph
+auth SHA256
+tls-version-min 1.2
+persist-key
+persist-tun
+verify-client-cert none
+username-as-common-name
+duplicate-cn
+plugin $plugin openvpn-vpspanel
+max-clients 250
+verb 3
+EOF
+  ovpnudp_client
+  grep -qx 'net.ipv4.ip_forward=1' /etc/sysctl.d/99-vpspanel-forward.conf 2>/dev/null ||
+    echo 'net.ipv4.ip_forward=1' > /etc/sysctl.d/99-vpspanel-forward.conf
+  sysctl -qw net.ipv4.ip_forward=1
+  svc_restart openvpn-server@server-udp
+  fw_sync
+  verify ovpnudp "OpenVPN UDP" || return 1
+  [[ -n ${NOSTART:-} ]] && return 0
+  info "Archivo para el cliente: $BASE/openvpn/cliente-udp.ovpn (usuario y contrasena = cuenta SSH)"
+}
+
+ovpnudp_client() {   # archivo .ovpn de UDP: cada usuario entra con su cuenta SSH
+  mkdir -p "$BASE/openvpn"
+  {
+    echo "# VPS PANEL - OpenVPN UDP. Usuario y contrasena: los de tu cuenta SSH."
+    echo "client"
+    echo "dev tun"
+    echo "proto udp"
+    echo "remote $(get_host) $PORT_OVPNUDP"
+    echo "resolv-retry infinite"
+    echo "nobind"
+    echo "persist-key"
+    echo "persist-tun"
+    echo "remote-cert-tls server"
+    echo "auth-user-pass"
+    echo "auth SHA256"
+    echo "cipher AES-128-CBC"
+    echo "ignore-unknown-option data-ciphers"
+    echo "data-ciphers AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305:AES-128-CBC"
+    echo "explicit-exit-notify 1"
+    echo "verb 3"
+    echo "<ca>"
+    cat "$OVPN_DIR/ca.crt"
+    echo "</ca>"
+  } > "$BASE/openvpn/cliente-udp.ovpn"
+}
+
+ovpnudp_show() {
+  [[ -f $OVPN_DIR/server-udp.conf ]] || { err "OpenVPN UDP no esta instalado."; return 1; }
+  ovpnudp_client
+  info "Copia este contenido en un archivo .ovpn (usuario y contrasena = cuenta SSH):"
+  line_dash
+  cat "$BASE/openvpn/cliente-udp.ovpn"
+  line_dash
+  info "Tambien esta en: $BASE/openvpn/cliente-udp.ovpn"
+}
+
 # ------------------------------ WireGuard -----------------------------
 inst_wireguard() {
   log_use wireguard "Instalar WireGuard"
@@ -4133,7 +4277,10 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
                rm -rf /usr/local/share/v2ray /etc/systemd/system/v2ray.service.d ;;
     udp)       /usr/local/bin/vps-fw udpclean "$PORT_UDP"; rm -rf /etc/udp-custom "$UDP_RESERVA" ;;
     slowdns)   rm -f /usr/local/bin/dnstt-server ;;                                        # las llaves quedan en $BASE/slowdns
-    openvpn)   rm -f "$OVPN_DIR/server.conf" /etc/pam.d/openvpn-vpspanel ;;               # la CA queda: el .ovpn sigue valido
+    openvpn)   rm -f "$OVPN_DIR/server.conf"                                               # la CA queda: el .ovpn sigue valido
+               [[ -f $OVPN_DIR/server-udp.conf ]] || rm -f /etc/pam.d/openvpn-vpspanel ;;  # la regla de PAM la sigue usando OpenVPN UDP
+    ovpnudp)   rm -f "$OVPN_DIR/server-udp.conf"                                           # la CA queda: el .ovpn sigue valido
+               [[ -f $OVPN_DIR/server.conf ]] || rm -f /etc/pam.d/openvpn-vpspanel ;;      # la regla de PAM la sigue usando OpenVPN TCP
     wireguard) mkdir -p "$BASE/wireguard"; mv -f "$WG_CONF" "$BASE/wireguard/wg0.conf.bak" 2>/dev/null ;;
     psiphon)   rm -f /usr/local/bin/psiphond ;;                                            # las llaves quedan en $PSI_DIR
   esac
@@ -4141,7 +4288,7 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
   systemctl daemon-reload
   case $k in
     dropbear)          apply_proto wsepro ;;          # WS-ePro vuelve a apuntar a SSH
-    openvpn|wireguard) apply_proto udp ;;
+    openvpn|ovpnudp|wireguard) apply_proto udp ;;
   esac
   fw_sync
   ok "$nm desinstalado"
@@ -4153,7 +4300,7 @@ proto_diag() {   # clave -> estado, puerto, firewall, prueba real y registros
   log_use diagnostico "Diagnostico $nm"
   u=$(svc_unit "$k")
   p=$(svc_port "$k"); pr=tcp
-  case $k in udp|slowdns|wireguard) pr=udp ;; openvpn) pr=$(ovpn_proto) ;; esac
+  case $k in udp|slowdns|wireguard|ovpnudp) pr=udp ;; openvpn) pr=$(ovpn_proto) ;; esac
   st=$(systemctl show -p ActiveState,SubState --value "$u" 2>/dev/null | paste -sd/ -)
   field "SERVICIO:" "$u ($st)" "$( [[ $st == active/* ]] && echo "$GRN" || echo "$RED")"
   if listening "$p" "$pr"; then field "PUERTO:" "$p/$pr escuchando ($(port_owner "$p" "$pr"))" "$GRN"
@@ -4924,6 +5071,11 @@ uninstall_all() {
     rm -f "/etc/systemd/system/$s.service"
   done
   systemctl disable --now squid v2ray >/dev/null 2>&1
+  if [[ -f $OVPN_DIR/server-udp.conf ]]; then      # OpenVPN UDP del panel (la CA y la regla de PAM se quitan con las del TCP o aqui si no hay TCP)
+    systemctl disable --now openvpn-server@server-udp >/dev/null 2>&1
+    rm -f "$OVPN_DIR/server-udp.conf"
+    [[ -f $OVPN_DIR/server.conf ]] || rm -f "$OVPN_DIR"/{ca.crt,ca.key,ca.srl,server.crt,server.key} /etc/pam.d/openvpn-vpspanel
+  fi
   if [[ -f $OVPN_DIR/server.conf ]]; then          # OpenVPN del panel
     systemctl disable --now openvpn-server@server >/dev/null 2>&1
     rm -f "$OVPN_DIR"/{server.conf,ca.crt,ca.key,ca.srl,server.crt,server.key} /etc/pam.d/openvpn-vpspanel
@@ -5247,7 +5399,7 @@ bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD
     if [[ $fp0 != "$fp1" ]]; then
       info "Aplicando la configuracion a los servicios..."
       [[ $ban0 != "$ban1" ]] && cfg_ssh
-      for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn wireguard slowdns udp psiphon; do apply_proto "$k"; done
+      for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon; do apply_proto "$k"; done
     elif [[ -f $V2CFG ]] && v2_test; then
       systemctl try-restart v2ray >/dev/null 2>&1
     fi
@@ -5397,7 +5549,7 @@ reinstall_protos() {   # claves...  ->  instala esos protocolos con los puertos 
   local -a bad=()
   ensure_base || return 1
   [[ -s $BASE/slowdns/ns ]] && SLOWDNS_NS=$(head -n1 "$BASE/slowdns/ns")   # sin volver a preguntar el NS
-  for k in dropbear ssl badvpn ws socks wsepro squid v2ray udp slowdns openvpn wireguard psiphon; do
+  for k in dropbear ssl badvpn ws socks wsepro squid v2ray udp slowdns openvpn ovpnudp wireguard psiphon; do
     [[ " $* " == *" $k "* ]] || continue
     n=$(( n + 1 ))
     printf '\n %s[%d/%d]%s %s%s%s\n' "$YEL" "$n" "$#" "$RST" "$WHT" "$(proto_label "$k")" "$RST"
@@ -5899,6 +6051,7 @@ inst_udp() {
 udp_excl() {   # puertos UDP que udp-custom NO debe capturar (DNS, SlowDNS, OpenVPN, WireGuard)
   local -a e=(53 "$PORT_SLOWDNS" 1194 51820)
   proto_installed openvpn && [[ $(ovpn_proto) == udp ]] && e+=("$(ovpn_port)")
+  proto_installed ovpnudp && e+=("$(ovpnudp_port)")
   proto_installed wireguard && e+=("$(wg_port)")
   printf '%s\n' "${e[@]}" | sort -un | paste -sd, -
 }
@@ -5959,21 +6112,44 @@ show_ports_plan() {
   cols "1:$(pcell WEBSOCKET "$PORT_WS")"       "21:$(pcell SQUID "$PORT_SQUID")"
   cols "1:$(pcell V2RAY "$PORT_V2RAY")"        "21:$(pcell BADVPN "$PORT_BADVPN")"
   cols "1:$(pcell UDPCUSTOM "$PORT_UDP")"      "21:$(pcell "SOCKS PY" "$PORT_SOCKS")"
-  cols "1:$(pcell WS-EPRO "$PORT_WSEPRO")"
+  cols "1:$(pcell WS-EPRO "$PORT_WSEPRO")"     "21:$(pcell "OVPN UDP" "$PORT_OVPNUDP")"
 }
 
+install_all_plan() {   # "ya instalados" "se instalaran" sin_tun  ->  lo que se instala y lo que no se toca
+  [[ -n $1 ]] && info "Ya instalados (no se tocan): $1"
+  [[ -n $2 ]] && info "Se instalara: $2"
+  [[ ${3:-0} == 1 ]] && info "OpenVPN UDP se omite: este VPS no tiene /dev/net/tun (TUN desactivado)."
+  return 0
+}
+
+# INSTALAR TODOS LOS PROTOCOLOS: instala SOLO los que faltan. Lo que ya esta instalado (aunque este detenido) no se
+# reinstala, no se reinicia y no se modifica: no hay instalaciones duplicadas y los protocolos nuevos se agregan solos.
 install_all() {
   ensure_base || { err "Sin la preparacion del sistema no se puede instalar. Revisa el error de arriba."; return 1; }
-  netopt_update quiet                             # los servicios se crean ya con los limites optimizados
-  local step n=0 total a
-  local -a steps=("inst_dropbear:Dropbear" "inst_ssl:SSL (stunnel)" "inst_badvpn:BadVPN UDPGW"
-                  "inst_ws:WebSocket" "inst_socks:SOCKS Python" "inst_wsepro:WS-ePro" "inst_squid:Squid"
-                  "inst_v2ray:V2Ray" "inst_udp:UDP Custom") okl=() bad=()
-  [[ -n ${SLOWDNS_NS:-} ]] && steps+=("inst_slowdns:SlowDNS")
+  local step k n=0 total a notun=0 have_txt='' todo_txt=''
+  local -a all=("dropbear:inst_dropbear:Dropbear" "ssl:inst_ssl:SSL (stunnel)" "badvpn:inst_badvpn:BadVPN UDPGW"
+                "ws:inst_ws:WebSocket" "socks:inst_socks:SOCKS Python" "wsepro:inst_wsepro:WS-ePro" "squid:inst_squid:Squid"
+                "v2ray:inst_v2ray:V2Ray" "udp:inst_udp:UDP Custom" "ovpnudp:inst_ovpnudp:OpenVPN UDP") steps=() have=() okl=() bad=()
+  [[ -n ${SLOWDNS_NS:-} ]] && all+=("slowdns:inst_slowdns:SlowDNS")
+  for step in "${all[@]}"; do
+    k=${step%%:*}; step=${step#*:}                # clave:funcion:Nombre -> funcion:Nombre
+    if proto_installed "$k"; then have+=("${step#*:}")
+    elif [[ $k == ovpnudp && ! -c /dev/net/tun ]]; then notun=1   # sin TUN no puede funcionar: no se intenta
+    else steps+=("$step"); fi
+  done
   total=${#steps[@]}
+  (( ${#have[@]} )) && have_txt=$(IFS=,; echo "${have[*]}" | sed 's/,/, /g')
+  for step in "${steps[@]}"; do todo_txt+="${todo_txt:+, }${step#*:}"; done
+  if (( total == 0 )); then
+    install_all_plan "$have_txt" '' "$notun"
+    ok "No falta ningun protocolo: no se instalo ni se cambio nada."
+    return 0
+  fi
+  netopt_update quiet                             # los servicios nuevos se crean ya con los limites optimizados
   # Con --install-all (o sin teclado) todo es automatico con los puertos actuales
   if [[ -z ${INSTALL_AUTO:-} && -t 0 ]]; then
     while :; do
+      install_all_plan "$have_txt" "$todo_txt" "$notun"
       show_ports_plan
       line_eq
       item 1 "INSTALAR AHORA"
@@ -5989,6 +6165,8 @@ install_all() {
         *) sub_header "INSTALACION COMPLETA" ;;
       esac
     done
+  else
+    install_all_plan "$have_txt" "$todo_txt" "$notun"
   fi
   for step in "${steps[@]}"; do
     n=$(( n + 1 ))
@@ -6000,7 +6178,7 @@ install_all() {
   if netopt_on; then ok "Optimizacion de red activa (UDP, TCP y BadVPN): PREPARACION DEL SISTEMA > 17"; fi
   echo
   if (( ${#bad[@]} == 0 )); then
-    ok "Instalacion completa: $total de $total protocolos funcionando. Abre el panel con: $(panel_cmd)"
+    ok "Instalacion completa: $total de $total protocolos instalados y funcionando. Abre el panel con: $(panel_cmd)"
   else
     warn "Funcionando ${#okl[@]} de $total. Con fallos: $(IFS=,; echo "${bad[*]}" | sed 's/,/, /g')"
     info "El error de cada uno esta arriba y en $LOG_DIR/. Puedes repararlos desde"
@@ -6158,6 +6336,7 @@ pget() { local v=${PVAR[$1]}; printf '%s' "${!v}"; }
 proto_installed() {
   case $1 in
     openvpn)   [[ -n $(ovpn_conf_file) ]] ;;
+    ovpnudp)   [[ -f $OVPN_DIR/server-udp.conf ]] ;;
     wireguard) [[ -f $WG_CONF ]] ;;
     *)         systemctl cat "${SVC[$1]}" >/dev/null 2>&1 ;;
   esac
@@ -6178,7 +6357,7 @@ load_ports() {   # lee /etc/vpspanel/ports.conf validando cada linea
       k=${l%%=*}; v=${l#*=}
       case $k in
         PORT_DROPBEAR|PORT_SSL|PORT_BADVPN|PORT_WS|PORT_SQUID|PORT_V2RAY|PORT_UDP|PORT_SLOWDNS|\
-        PORT_SOCKS|PORT_WSEPRO|PORT_OVPN|PORT_WG|PORT_PSIPHON)
+        PORT_SOCKS|PORT_WSEPRO|PORT_OVPN|PORT_OVPNUDP|PORT_WG|PORT_PSIPHON)
           if [[ $v =~ ^[0-9]{1,5}$ ]] && (( 10#$v >= 1 && 10#$v <= 65535 )); then
             printf -v "$k" '%s' "$(( 10#$v ))"
           fi ;;
@@ -6188,11 +6367,12 @@ load_ports() {   # lee /etc/vpspanel/ports.conf validando cada linea
   fi
   # OpenVPN y WireGuard: manda el puerto que tiene su configuracion real
   [[ -n $(ovpn_conf_file) ]] && PORT_OVPN=$(ovpn_port)
+  [[ -f $OVPN_DIR/server-udp.conf ]] && PORT_OVPNUDP=$(ovpnudp_port)
   [[ -f $WG_CONF ]] && PORT_WG=$(wg_port)
   return 0
 }
 
-is_udp_key() { [[ $1 == udp || $1 == slowdns || $1 == wireguard ]]; }
+is_udp_key() { [[ $1 == udp || $1 == slowdns || $1 == wireguard || $1 == ovpnudp ]]; }
 
 key_ports() {   # clave -> puertos que ocupa (Psiphon usa dos)
   local p; p=$(pget "$1")
@@ -6284,6 +6464,7 @@ apply_one() {
     udp)       conf_udp ;;
     slowdns)   [[ -s $BASE/slowdns/ns ]] && unit_slowdns ;;
     openvpn)   [[ -f $OVPN_DIR/server.conf ]] && ovpn_conf ;;
+    ovpnudp)   [[ -f $OVPN_DIR/server-udp.conf ]] && ovpnudp_conf ;;
     wireguard) wg_apply ;;
     psiphon)   psi_apply ;;
   esac
@@ -6296,7 +6477,7 @@ apply_chain() {   # clave -> la aplica y tambien a los que dependen de su puerto
     dropbear)        for d in ws socks wsepro ssl squid; do apply_proto "$d"; done ;;
     ws|socks|wsepro) apply_proto squid ;;
     openvpn)         for d in ws socks wsepro ssl squid udp; do apply_proto "$d"; done ;;
-    slowdns|wireguard) apply_proto udp ;;
+    slowdns|wireguard|ovpnudp) apply_proto udp ;;
     badvpn)          apply_proto psiphon ;;
   esac
   fw_sync
@@ -6351,7 +6532,7 @@ ports_reset() {
   V2PATH=/v2ray
   save_ports
   ok "Puertos restaurados"
-  for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn wireguard slowdns udp psiphon; do apply_proto "$k"; done
+  for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon; do apply_proto "$k"; done
   fw_sync
 }
 
@@ -6394,6 +6575,7 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
     [[ $k == slowdns ]]  && sub+="   NS: $(cat "$BASE/slowdns/ns" 2>/dev/null || echo -)"
     [[ $k == psiphon ]]  && sub+=" (OSSH)  $(( PORT_PSIPHON + 1 )) (MEEK)"
     [[ $k == openvpn ]]  && sub+="/$(ovpn_proto)"
+    [[ $k == ovpnudp ]]  && sub+="/udp"
     cls
     title "$nm MANAGER"
     center "$sub" "$LYE"
@@ -6409,7 +6591,7 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
     [[ $k == slowdns ]] && pm_add "CAMBIAR NAMESERVER" ns
     if (( inst )); then
       case $k in
-        openvpn)   pm_add "VER ARCHIVO .OVPN" ovpnfile ;;
+        openvpn|ovpnudp) pm_add "VER ARCHIVO .OVPN" ovpnfile ;;
         wireguard) pm_add "AGREGAR CLIENTE" wgadd; pm_add "ELIMINAR CLIENTE" wgdel; pm_add "VER CLIENTES / QR" wglist ;;
         psiphon)   pm_add "VER SERVER ENTRY" psientry ;;
       esac
@@ -6427,7 +6609,7 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
       port)      proto_port "$k" ;;
       path)      v2_path_set ;;
       ns)        slowdns_ns ;;
-      ovpnfile)  ovpn_show ;;
+      ovpnfile)  if [[ $k == ovpnudp ]]; then ovpnudp_show; else ovpn_show; fi ;;
       wgadd)     wg_add ;;
       wgdel)     wg_del ;;
       wglist)    wg_list ;;
@@ -6490,13 +6672,14 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
     title "INFORMACION DEL SISTEMA Y PUERTOS ACTIVOS" "$YEL"
     ports_block
     section "MENU DE PROTOCOLOS"
-    n=${#PROTO_KEYS[@]}; h=$(( (n + 1) / 2 ))        # izquierda 1..h, derecha h+1..n
+    n=$MENU_N; h=$(( (n + 1) / 2 ))                  # izquierda 1..h, derecha h+1..n
     for (( i = 0; i < h; i++ )); do
       if (( i + h < n )); then
         cols "0:$(scell $(( i + 1 )) "${PROTO_NAMES[i]}" "${PROTO_KEYS[i]}")" \
              "26:$(scell $(( i + h + 1 )) "${PROTO_NAMES[i + h]}" "${PROTO_KEYS[i + h]}")"
-      else
-        cols "0:$(scell $(( i + 1 )) "${PROTO_NAMES[i]}" "${PROTO_KEYS[i]}")"
+      else                                           # ultima fila: el hueco de la derecha es de OPENVPN UDP
+        cols "0:$(scell $(( i + 1 )) "${PROTO_NAMES[i]}" "${PROTO_KEYS[i]}")" \
+             "26:$(scell 30 "OPENVPN UDP" ovpnudp)"
       fi
     done
     section "CONFIGURACIONES RAPIDAS"
@@ -6539,7 +6722,8 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
       27) toggle_autodel ;;
       28) toggle_watchdog ;;
       29) menu_web; continue ;;
-      *)  if [[ $o =~ ^[0-9]+$ ]] && (( o >= 1 && o <= ${#PROTO_KEYS[@]} )); then
+      30) proto_menu ovpnudp "OPENVPN UDP"; continue ;;
+      *)  if [[ $o =~ ^[0-9]+$ ]] && (( o >= 1 && o <= MENU_N )); then
             proto_menu "${PROTO_KEYS[o-1]}" "${PROTO_NAMES[o-1]}"
           fi
           continue ;;
@@ -6569,15 +6753,16 @@ sys_stats() {   # llena las variables de CPU y RAM que muestra header()
 }
 
 # Servicios del bloque de puertos (en este orden) y como se llaman ahi
-SHOW_KEYS=(badvpn dropbear ssh ssl v2ray ws socks wsepro udp squid slowdns openvpn wireguard psiphon)
+SHOW_KEYS=(badvpn dropbear ssh ssl v2ray ws socks wsepro udp squid slowdns openvpn ovpnudp wireguard psiphon)
 declare -A SHOW_LABEL=([badvpn]=BADVPN [dropbear]=DROPBEAR [ssh]=SSH [ssl]=SSL [v2ray]=V2RAY [ws]=WEBSOCKET
                        [socks]="SOCKS PY" [wsepro]=WS-EPRO [udp]=UDPCUSTOM [squid]=SQUID [slowdns]=SLOWDNS
-                       [openvpn]=OPENVPN [wireguard]=WIREGUARD [psiphon]=PSIPHON)
+                       [openvpn]=OPENVPN [ovpnudp]="OPENVPN UDP" [wireguard]=WIREGUARD [psiphon]=PSIPHON)
 
-svc_port() {   # clave -> puerto que se muestra (openvpn y wireguard lo leen de su configuracion)
+svc_port() {   # clave -> puerto que se muestra (openvpn, ovpnudp y wireguard lo leen de su configuracion)
   case $1 in
     ssh)       echo "$SSH_PORT" ;;
     openvpn)   ovpn_port ;;
+    ovpnudp)   ovpnudp_port ;;
     wireguard) wg_port ;;
     *)         pget "$1" ;;
   esac
@@ -6708,7 +6893,7 @@ usage() {
   cat <<EOF
 Uso: $0 [opcion]
   (sin opcion)          abre el panel
-  --install-all         instala todos los protocolos sin preguntar
+  --install-all         instala los protocolos que falten sin preguntar (lo ya instalado no se toca)
   --backup [motivo]     crea una copia de seguridad (el cron diario usa: --backup auto)
   --restore ARCHIVO     restaura una copia de seguridad (.tar.gz, tambien de otro VPS)
   --update [ENLACE]     actualiza el panel desde el enlace RAW del instalador nuevo
