@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v3.8.1 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v3.8.2 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
 #  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
@@ -112,6 +112,8 @@
 #  ("Killed", codigo 137) y no se podia instalar nada. Ahora, SOLO si apt termina asi, el panel dice cuanta RAM
 #  hay, activa un swap temporal de 1 GB (/vpspanel-apt.swap; no toca /etc/fstab ni el swap que ya exista) y
 #  reintenta; al terminar lo quita. Si apt no falla, nada cambia. Swap permanente: PREPARACION DEL SISTEMA > 18.
+#  3.8.2: el swap temporal solo se quita si la RAM libre alcanza para devolverle lo que tiene guardado; si no, se
+#  queda activo hasta reiniciar (quitarlo con la RAM agotada hacia que el sistema matara el propio swapoff).
 #
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
@@ -126,8 +128,8 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=3.8.1
-PREP_V=3         # version de la preparacion del sistema (se repite si cambia)
+VERSION=3.8.2
+PREP_V=3        # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
 BASE=${VPSPANEL_BASE:-/etc/vpspanel}
@@ -674,6 +676,7 @@ APT_SWAPF=/vpspanel-apt.swap
 APT_SWAP_MB=1024
 APT_SWAP_ON=''      # 1 mientras el swap temporal esta activo
 APT_SWAP_SAID=''    # el aviso del swap se da una sola vez por sesion
+APT_SWAP_KEPT=''    # idem para "el swap temporal se queda activo"
 APT_OOM=''          # 1 si en esta sesion apt fue terminado por falta de memoria
 APT_DEPTH=0         # llamadas anidadas a apt_update / apt_i: el swap se quita al salir de la primera
 
@@ -690,10 +693,16 @@ apt_swap_make() {   # crea y activa el archivo de swap (se ejecuta con run: su s
   dd if=/dev/zero of="$f" bs=1M count="$APT_SWAP_MB" status=none && chmod 600 "$f" && mkswap "$f" && swapon "$f"
 }
 
+swap_used_kb() {   # archivo -> kB que ese swap tiene guardados (vacio si no esta activo)
+  awk -v f="$1" '$1 == f {print int($4); exit}' /proc/swaps 2>/dev/null
+}
+mem_avail_kb() { awk '/^MemAvailable:/ {print int($2); exit}' /proc/meminfo 2>/dev/null; }
+
 apt_swap_on() {   # swap temporal para apt. 0 = activo (o ya lo estaba)
   local kb
   [[ -n $APT_SWAP_ON ]] && return 0
-  swapoff "$APT_SWAPF" >/dev/null 2>&1; rm -f "$APT_SWAPF"       # resto de una pasada interrumpida
+  [[ -n $(swap_used_kb "$APT_SWAPF") ]] && { APT_SWAP_ON=1; return 0; }   # sigue activo de antes: se reutiliza
+  rm -f "$APT_SWAPF"                                              # resto inactivo de una pasada interrumpida
   kb=$(df -Pk / 2>/dev/null | awk 'NR == 2 {print $4}')
   if ! [[ ${kb:-} =~ ^[0-9]+$ ]] || (( kb < APT_SWAP_MB * 1536 )); then   # el swap mas la mitad de margen
     logln "swap temporal omitido: espacio libre en / = ${kb:-?} KB"; return 1
@@ -705,9 +714,20 @@ apt_swap_on() {   # swap temporal para apt. 0 = activo (o ya lo estaba)
   return 1
 }
 
-apt_swap_off() {   # quita el swap temporal; si no se puede ahora (memoria justa) queda hasta reiniciar
+apt_swap_off() {   # quita el swap temporal SOLO si la RAM alcanza para devolverle lo que tiene guardado
+  local used av
   [[ -n $APT_SWAP_ON ]] || return 0
   APT_SWAP_ON=''
+  used=$(swap_used_kb "$APT_SWAPF"); av=$(mem_avail_kb)
+  # swapoff trae de vuelta a la RAM todo lo guardado: sin RAM libre suficiente el sistema mata el proceso (o algo peor)
+  if [[ ${used:-} =~ ^[0-9]+$ && ${av:-} =~ ^[0-9]+$ ]] && (( used > 0 && av < used + 32768 )); then
+    if [[ -z $APT_SWAP_KEPT ]]; then       # el aviso se da una sola vez por sesion
+      warn "El swap temporal se queda activo: quitarlo ahora gastaria la RAM que queda ($(( av / 1024 )) MB libres, $(( used / 1024 )) MB guardados en el swap)."
+      info "Es lo mejor para este VPS. Se desactiva al reiniciar; para un swap permanente: PREPARACION DEL SISTEMA > 18."
+      APT_SWAP_KEPT=1
+    fi
+    return 0
+  fi
   if swapoff "$APT_SWAPF" >> "$LOG" 2>&1; then rm -f "$APT_SWAPF"
   else warn "No se pudo quitar el swap temporal ahora (memoria justa): sigue activo hasta reiniciar ($APT_SWAPF)."; fi
   return 0
