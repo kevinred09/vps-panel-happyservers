@@ -201,6 +201,8 @@ DEL_WAIT_SEL=3             # segundos de espera con la advertencia al eliminar v
 DEL_NOWARN=3               # opcion 2: hasta este numero de cuentas se borran directo, sin advertencia
 V2CFG=/usr/local/etc/v2ray/config.json
 V2PATH=/v2ray
+V2TLS_DIR=${V2CFG%/*}/tls      # copia del certificado del dominio que V2Ray (usuario nobody) puede leer
+V2TLS_ON=$BASE/v2tls.on        # existe si V2Ray atiende TLS con el certificado del dominio
 
 PORT_DROPBEAR=${PORT_DROPBEAR:-110}
 PORT_SSL=${PORT_SSL:-443}
@@ -934,7 +936,7 @@ health_sync() {
         ssl)             t=tlshello ;;
         ws|socks|wsepro) t=hello ;;
         squid)           t=http ;;
-        v2ray)           t=v2ws; x=$V2PATH ;;
+        v2ray)           if v2_tls_active; then t=v2wss; else t=v2ws; fi; x=$V2PATH ;;
         badvpn)          t=udpgw ;;
         udp)             t=udp ;;
         slowdns)         t=dns; x=$(cat "$BASE/slowdns/ns" 2>/dev/null) ;;
@@ -988,7 +990,7 @@ check_proto() {   # clave -> prueba real del protocolo; imprime el detalle o el 
     socks)     out=$(probe ws "$p") && out=$(probe socks5 "$p" "127.0.0.1:$SSH_PORT") ;;
     ssl)       out=$(probe tls "$p") ;;
     squid)     out=$(probe connect "$p" "127.0.0.1:$SSH_PORT") ;;
-    v2ray)     out=$(probe v2ws "$p" "$V2PATH") ;;
+    v2ray)     if v2_tls_active; then out=$(probe v2wss "$p" "$V2PATH"); else out=$(probe v2ws "$p" "$V2PATH"); fi ;;
     badvpn)    out=$(probe udpgw "$p") ;;
     slowdns)   out=$(probe dns "$p" "$(cat "$BASE/slowdns/ns" 2>/dev/null)") ;;
     openvpn|ovpnudp) out=$(probe ovpn "$p" "$pr") ;;
@@ -1083,7 +1085,7 @@ svc_deps() {   # unidad -> archivos que carga al arrancar
     udp-custom)            printf '%s\n' /etc/udp-custom/config.json /etc/udp-custom/udp-custom ;;
     vps-psiphon)           printf '%s\n' "$PSI_DIR/psiphond.config" /usr/local/bin/psiphond ;;
     squid)                 printf '%s\n' /etc/squid/squid.conf /etc/squid/conf.d/*.conf ;;
-    v2ray)                 printf '%s\n' "$V2CFG" /usr/local/bin/v2ray ;;
+    v2ray)                 printf '%s\n' "$V2CFG" /usr/local/bin/v2ray "$V2TLS_DIR/fullchain.pem" "$V2TLS_DIR/privkey.pem" ;;
     openvpn-server@server) printf '%s\n' "$OVPN_DIR"/{server.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     openvpn-server@server-udp) printf '%s\n' "$OVPN_DIR"/{server-udp.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     wg-quick@wg0)          echo "$WG_CONF" ;;
@@ -1990,6 +1992,7 @@ PYEOF
   vps-probe connect PUERTO DESTINO    CONNECT DESTINO -> 200 -> banner SSH
   vps-probe socks5  PUERTO DESTINO    SOCKS5 -> banner SSH
   vps-probe v2ws    PUERTO PATH       handshake WebSocket de V2Ray -> 101
+  vps-probe v2wss   PUERTO PATH       igual, por TLS (V2Ray con certificado de dominio)
   vps-probe udpgw   PUERTO            BadVPN: datagrama de ida y vuelta por udpgw
   vps-probe dns     PUERTO DOMINIO    SlowDNS: consulta DNS -> respuesta
   vps-probe ovpn    PUERTO tcp|udp    OpenVPN: reinicio de control -> respuesta del servidor
@@ -2173,6 +2176,18 @@ def p_v2ws(port, path):
     return "WebSocket %s -> %s" % (path, st)
 
 
+def p_v2wss(port, path):
+    s = tls_wrap(connect(port))
+    key = base64.b64encode(os.urandom(16))
+    s.sendall(b"GET " + path.encode() + b" HTTP/1.1\r\nHost: vpspanel.probe\r\nUpgrade: websocket\r\n"
+              b"Connection: Upgrade\r\nSec-WebSocket-Key: " + key + b"\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    st = recv_head(s)
+    tls_close(s)
+    if not status_ok(st, ("101",)):
+        raise Fail("el path %s no acepta WebSocket por TLS: %s" % (path, st))
+    return "TLS + WebSocket %s -> %s" % (path, st)
+
+
 def recv_exact(s, n):
     buf = b""
     while len(buf) < n:
@@ -2307,7 +2322,7 @@ def p_wg(port, iface="wg0"):
 
 
 MODES = {"banner": p_banner, "ws": p_ws, "tls": p_tls, "connect": p_connect, "socks5": p_socks5,
-         "v2ws": p_v2ws, "udpgw": p_udpgw, "dns": p_dns, "ovpn": p_ovpn, "http": p_http, "tcp": p_tcp,
+         "v2ws": p_v2ws, "v2wss": p_v2wss, "udpgw": p_udpgw, "dns": p_dns, "ovpn": p_ovpn, "http": p_http, "tcp": p_tcp,
          "hello": p_hello, "tlshello": p_tlshello, "udp": p_udp, "wg": p_wg}
 
 
@@ -2363,7 +2378,7 @@ def unit_states(units):
 def run_probe(entry):
     unit, mode, port, extra = entry
     try:
-        args = [extra] if extra and mode in ("v2ws", "dns", "ovpn", "wg") else []
+        args = [extra] if extra and mode in ("v2ws", "v2wss", "dns", "ovpn", "wg") else []
         MODES[mode](port, *args)
         return None
     except Fail as e:
@@ -3333,8 +3348,15 @@ v2_download() (   # ultimo release oficial, verificado con SHA256
   /usr/local/bin/v2ray version | head -1
 )
 
+v2_tls_on() { [[ -f $V2TLS_ON ]]; }
+v2_tls_active() { v2_tls_on && [[ -s $V2TLS_DIR/fullchain.pem && -s $V2TLS_DIR/privkey.pem ]]; }
+
 v2_write_config() {   # config con las cuentas de v2ray.db (asi una reinstalacion no las pierde)
-  local clients
+  local clients tls=''
+  if v2_tls_active; then   # TLS en el propio V2Ray, con el certificado del dominio
+    printf -v tls '\n        "security": "tls",\n        "tlsSettings": { "alpn": ["http/1.1"], "certificates": [ { "certificateFile": "%s", "keyFile": "%s" } ] },' \
+      "$V2TLS_DIR/fullchain.pem" "$V2TLS_DIR/privkey.pem"
+  fi
   clients=$(awk -F'|' 'NF >= 2 && $1 != "" && $2 != "" {
               printf "%s{\"id\":\"%s\",\"alterId\":0,\"email\":\"%s\"}", (n++ ? "," : ""), $2, $1 }' "$V2DB")
   mkdir -p "$(dirname "$V2CFG")"
@@ -3349,7 +3371,7 @@ v2_write_config() {   # config con las cuentas de v2ray.db (asi una reinstalacio
       "protocol": "vmess",
       "settings": { "clients": [$clients] },
       "streamSettings": {
-        "network": "ws",
+        "network": "ws",$tls
         "wsSettings": { "path": "$V2PATH" }
       }
     }
@@ -5073,13 +5095,117 @@ v2_edit() {
 }
 
 v2_link() { # nombre uuid
-  local j
+  local j tls='' sni=''
+  v2_tls_active && { tls=tls; sni=$(get_host); }   # con TLS: host y SNI = el dominio del certificado
   j=$(jq -nc --arg ps "$1" --arg add "$(get_host)" --arg id "$2" --arg port "$PORT_V2RAY" --arg path "$V2PATH" \
-    '{v:"2",ps:$ps,add:$add,port:$port,id:$id,aid:"0",net:"ws",type:"none",host:"",path:$path,tls:""}')
+    --arg tls "$tls" --arg sni "$sni" \
+    '{v:"2",ps:$ps,add:$add,port:$port,id:$id,aid:"0",net:"ws",type:"none",host:$sni,path:$path,tls:$tls}
+     + (if $tls == "tls" then {sni:$sni} else {} end)')
   echo "vmess://$(printf '%s' "$j" | base64 -w0)"
 }
 
 v2_need() { [[ -f $V2CFG ]] || { err "V2Ray no esta instalado (Protocolos > V2RAY)."; return 1; }; }
+
+# ---- TLS en V2Ray (certificado Let's Encrypt del dominio guardado en GEN DOMI/CERT-SSL) ----
+v2_tls_certs() {   # copia el certificado del dominio a $V2TLS_DIR: V2Ray corre como "nobody" y no lee /etc/letsencrypt
+  local d g l
+  d=$(cat "$DOMAIN_F" 2>/dev/null)
+  l=/etc/letsencrypt/live/$d
+  [[ -n $d && -s $l/fullchain.pem && -s $l/privkey.pem ]] || return 1
+  g=$(id -gn nobody 2>/dev/null); g=${g:-nogroup}
+  install -d -m 755 "$V2TLS_DIR" &&
+  install -m 644 -o root -g "$g" "$l/fullchain.pem" "$V2TLS_DIR/fullchain.pem" &&
+  install -m 640 -o root -g "$g" "$l/privkey.pem" "$V2TLS_DIR/privkey.pem"
+}
+
+v2_tls_hook() {   # en cada renovacion de Let's Encrypt V2Ray toma el certificado nuevo
+  mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+  cat > /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh <<EOF
+#!/bin/sh
+[ -f "$V2TLS_ON" ] || exit 0
+d=\$(cat "$DOMAIN_F" 2>/dev/null)
+[ -n "\$d" ] || exit 0
+[ -z "\$RENEWED_LINEAGE" ] || [ "\$RENEWED_LINEAGE" = "/etc/letsencrypt/live/\$d" ] || exit 0
+[ -s "/etc/letsencrypt/live/\$d/fullchain.pem" ] && [ -s "/etc/letsencrypt/live/\$d/privkey.pem" ] || exit 0
+g=\$(id -gn nobody 2>/dev/null); g=\${g:-nogroup}
+install -m 644 -o root -g "\$g" "/etc/letsencrypt/live/\$d/fullchain.pem" "$V2TLS_DIR/fullchain.pem" || exit 0
+install -m 640 -o root -g "\$g" "/etc/letsencrypt/live/\$d/privkey.pem" "$V2TLS_DIR/privkey.pem" || exit 0
+systemctl restart v2ray 2>/dev/null
+exit 0
+EOF
+  chmod 755 /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
+}
+
+v2_tls_apply() {   # reescribe la config segun el estado de TLS y reinicia V2Ray solo si cambio algo
+  v2_write_config
+  v2_test || return 1
+  svc_restart v2ray
+  fw_sync
+  verify v2ray V2Ray
+}
+
+v2_tls_enable() {
+  v2_tls_certs || { err "No hay certificado de dominio. Usa antes PREPARACION DEL SISTEMA > GEN DOMI/CERT-SSL (opcion 21)."; return 1; }
+  install_tools || return 1            # vps-probe con la prueba TLS de V2Ray
+  v2_tls_hook
+  : > "$V2TLS_ON"
+  if ! v2_tls_apply; then
+    warn "V2Ray no arranco con TLS: se vuelve a la configuracion sin TLS."
+    rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
+    v2_tls_apply >/dev/null 2>&1
+    return 1
+  fi
+}
+
+v2_tls_disable() {
+  rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
+  rm -rf "$V2TLS_DIR"
+  v2_tls_apply
+}
+
+v2_tls_sync() {   # cambio de dominio o de certificado (GEN DOMI/CERT-SSL): V2Ray toma el nuevo o vuelve a quedar sin TLS
+  v2_tls_on && [[ -f $V2CFG ]] || return 0
+  if ! v2_tls_certs; then
+    warn "V2Ray: ya no hay certificado de dominio, vuelve a funcionar sin TLS (los enlaces cambian)."
+    rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
+    rm -rf "$V2TLS_DIR"
+  fi
+  v2_tls_apply
+}
+
+v2_tls_menu() {
+  v2_need || return 1
+  local c d
+  d=$(cat "$DOMAIN_F" 2>/dev/null)
+  if v2_tls_on; then
+    field "TLS:" "ACTIVADO" "$GRN"
+    field "DOMINIO:" "${d:-ninguno}"
+    field "PUERTO:" "$PORT_V2RAY"
+    line_eq
+    info "Si lo desactivas, V2Ray queda sin TLS y los enlaces cambian."
+    menu_end
+    rd0 "ENTER PARA DESACTIVAR: " c || return 3
+    v2_tls_disable || return 1
+    ok "TLS desactivado en V2Ray. Usa los enlaces nuevos:"
+  else
+    field "TLS:" "DESACTIVADO" "$RED"
+    field "DOMINIO:" "${d:-ninguno}"
+    field "PUERTO:" "$PORT_V2RAY"
+    line_eq
+    if [[ -z $d ]]; then
+      warn "Primero guarda tu dominio con su certificado: PREPARACION DEL SISTEMA > GEN DOMI/CERT-SSL (opcion 21)."
+      return 1
+    fi
+    info "Se usa el certificado de $d (Let's Encrypt, valido: en la app deja Insecure apagado)."
+    info "En la app: TLS activado, y host y SNI = $d"
+    menu_end
+    rd0 "ENTER PARA ACTIVAR: " c || return 3
+    v2_tls_enable || return 1
+    ok "TLS activado en V2Ray. Importa los enlaces nuevos:"
+  fi
+  echo
+  v2_list
+}
 
 
 v2_delete() {
@@ -5159,6 +5285,7 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
     squid)     run "Quitando squid" apt-get purge -y squid
                rm -f /etc/systemd/system/squid.service.d/vpspanel.conf ;;
     v2ray)     rm -f /usr/local/bin/v2ray "$V2CFG" /etc/systemd/system/v2ray.service       # las cuentas quedan en v2ray.db
+               rm -rf "$V2TLS_DIR"; rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
                rm -rf /usr/local/share/v2ray /etc/systemd/system/v2ray.service.d ;;
     udp)       /usr/local/bin/vps-fw udpclean "$PORT_UDP"; rm -rf /etc/udp-custom "$UDP_RESERVA" ;;
     slowdns)   rm -f /usr/local/bin/dnstt-server ;;                                        # las llaves quedan en $BASE/slowdns
@@ -5804,6 +5931,7 @@ cfg_domain() {
     rm -f "$DOMAIN_F"
     mk_selfsigned "$IP"
     ok "Certificado autofirmado generado"
+    v2_tls_sync
     return 0
   fi
   [[ $d =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { err "Dominio invalido"; return 1; }
@@ -5852,6 +5980,8 @@ EOF
   echo "$d" > "$DOMAIN_F"
   /etc/letsencrypt/renewal-hooks/deploy/vpspanel.sh
   ok "Certificado Let's Encrypt instalado para $d"
+  v2_tls_sync
+  return 0
 }
 
 cfg_root() {
@@ -5980,7 +6110,8 @@ uninstall_all() {
   rm -f /etc/systemd/system/squid.service.d/vpspanel.conf
   rm -f /etc/cron.d/vpspanel /etc/sysctl.d/99-vpspanel.conf /etc/sysctl.d/99-vpspanel-forward.conf
   rm -f /etc/ssh/sshd_config.d/00-vpspanel.conf /etc/ssh/sshd_config.d/01-vpspanel-root.conf
-  rm -f /etc/letsencrypt/renewal-hooks/{pre,post,deploy}/vpspanel.sh
+  rm -f /etc/letsencrypt/renewal-hooks/{pre,post,deploy}/vpspanel.sh /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
+  rm -rf "$V2TLS_DIR"
   systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
   autostart_on && sed -i '/vpspanel-autostart/d' /root/.bashrc
   rm -rf "$BASE" "$LOG_DIR" "$UPD_DIR" "$RUN_DIR"
@@ -7174,6 +7305,7 @@ v2_create() {
   field "EXPIRA EN:" "${exp:8:2}/${exp:5:2}/${exp:0:4}"
   field "PUERTO:" "$PORT_V2RAY"
   field "RED:" "ws"
+  v2_tls_active && field "TLS:" "SI (SNI: $(get_host))"
   field "PATH:" "$V2PATH"
   line_eq
   printf ' %sUUID%s\n %s\n\n' "$BLU" "$RST" "$id"
@@ -7205,6 +7337,7 @@ menu_v2() {
     item 3 "RENOVAR CUENTA" "$GRN"
     line_dash
     item 4 "DETALLES Y ENLACES DE LAS CUENTAS" "$GRN"
+    item_on 5 "TLS (HTTPS) EN V2RAY" v2_tls_active
     menu_end VOLVER "$BTN_REDW"
     ask o u || return
     case $o in
@@ -7212,6 +7345,7 @@ menu_v2() {
       2) sub_header "REMOVER CUENTA V2RAY";      v2_delete; [[ $? == 3 ]] && continue ;;
       3) sub_header "RENOVAR CUENTA V2RAY";      v2_renew;  [[ $? == 3 ]] && continue ;;
       4) sub_header "DETALLES DE CUENTAS V2RAY"; v2_list ;;
+      5) sub_header "TLS EN V2RAY";              v2_tls_menu; [[ $? == 3 ]] && continue ;;
       0) return ;;
       *) continue ;;
     esac
