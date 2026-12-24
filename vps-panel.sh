@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v3.9.1 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v4.0.0 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
 #  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
-#  Sistemas: Ubuntu 20.04/22.04/24.04 y Debian 11/12 (como root)
+#  Sistemas: Ubuntu 20.04/22.04/24.04 y Debian 11/12/13 (como root)
 #
 #  Uso:
 #    bash vps-panel.sh                 registro del VPS (1a vez) + menu ("vpspanel")
@@ -61,8 +61,8 @@
 #    vps-rollback                    volver a la version anterior del panel
 #
 #  Optimizacion de red (PREPARACION DEL SISTEMA > 17): se aplica sola. Buffers UDP de 16 MB para
-#  UDP Custom, cola de red, conntrack, RPS (todos los nucleos procesan la red), BadVPN con 64
-#  conexiones UDP por usuario (antes 20) con casi la misma memoria, ventana de Dropbear segun la
+#  UDP Custom, cola de red, conntrack, RPS (todos los nucleos procesan la red), BadVPN con 256
+#  conexiones UDP por usuario (antes 64 y 20) con menos memoria, ventana de Dropbear segun la
 #  RAM y TCP con BBR.
 #  Muestra donde esta el cuello de botella de cada VPS y se puede deshacer.
 #
@@ -121,6 +121,40 @@
 #  puerto de la ventana, como hacia el DNAT. En un VPS que ya tiene VEIL se aplica repitiendo [30] > ACTIVAR DISFRAZ
 #  VEIL (conserva la clave y reinicia solo el rele). Nada mas cambia.
 #
+#  3.10.0: RENDIMIENTO. La interfaz no cambia.
+#  - Motor nativo (vps-motor, en C; se compila solo al instalar) para WebSocket, SOCKS, WS-ePro y SSL. Tras el saludo
+#    entrega la conexion a SSH y se quita de en medio: los datos ya no pasan dos veces por el VPS. SSL atiende TLS el
+#    mismo, sin stunnel detras de otro proxy. Si no se puede compilar o no funciona en un VPS, siguen los motores de
+#    siempre (vps-proxy.py y stunnel). Para forzarlos: touch /etc/vpspanel/motor.off y REPARAR el protocolo.
+#  - Reiniciar WebSocket, SOCKS, WS-ePro o SSL (puerto, banner, certificado) ya no corta a los conectados.
+#  - Cuentas de tunel por OpenSSH: sin sesion de escritorio (systemd --user) ni mensajes de bienvenida por cada
+#    conexion (la mitad de RAM por usuario) y sin compresion (el trafico ya va cifrado).
+#  - V2Ray: crear una cuenta muestra antes las que ya hay; crear, eliminar o vencer una ya no reinicia V2Ray.
+#  - WireGuard: crear un cliente muestra antes los que ya hay. Eliminar una cuenta SSH corta tambien sus sesiones de
+#    Dropbear.
+#
+#  4.0.0: RENDIMIENTO EN TODOS LOS PROTOCOLOS. La interfaz no cambia. Las cifras son medidas (3.10.0 -> 4.0.0).
+#  - Un solo motor nativo (vps-motor) atiende ahora tambien Dropbear, BadVPN-UDPGW y VEIL. Cada servicio conserva su
+#    programa de siempre como respaldo: si el motor falla en uno, solo ese vuelve al anterior (motor.off.CLAVE).
+#  - SSH y Dropbear: las sesiones salen de un proceso ya cargado que se duplica (como hacen los servidores web), en vez de
+#    arrancar un sshd entero por cliente: la mitad de RAM y un tercio menos de CPU por conexion. Si cambia la configuracion,
+#    las llaves o el programa, el molde se rehace solo.
+#  - Dropbear ya no rechaza inicios de sesion cuando muchos moviles comparten IP (su limite era 5 a la vez por IP).
+#  - BadVPN-UDPGW: 256 conversaciones por usuario (antes 64), 4 veces mas paquetes por segundo y casi sin RAM por usuario; el
+#    trafico pequeno (juegos, llamadas) ya no espera detras de las descargas. Con RAM de menos de 900 MB son 128.
+#  - VEIL: el rele pasa de Python a C (la sexta parte de CPU por paquete), mismo formato, misma clave y mismos perfiles.
+#  - OpenVPN: una clave equivocada ya no congela a los demas usuarios (hasta 2 segundos cada vez); un tercio menos de CPU en
+#    UDP; el tope de 250 clientes pasa a 500, 1500 o 4000 segun la RAM. Los .ovpn entregados siguen valiendo.
+#  - V2Ray: memoria por conexion segun la RAM del VPS y menos CPU. La lista de cuentas muestra tambien las creadas fuera del
+#    panel, y una cuenta vencida deja de funcionar aunque la eliminacion automatica este apagada. El certificado de dominio
+#    nuevo se pide con clave ECDSA (28 veces menos CPU al firmar cada conexion).
+#  - UDP Custom, SlowDNS y Psiphon: memoria segun la RAM del VPS. Squid: sin lo que un tunel no usa, y se instala sin esperas.
+#  - Si el VPS cambia de RAM (otro plan) o sube de version del sistema, los ajustes y el motor se rehacen solos al abrir el
+#    panel (o en la copia diaria).
+#  - Firewall: las reglas se cambian de una sola vez (ningun puerto queda cerrado mientras tanto).
+#  - Descargas y compilaciones: un paso que falla detiene la instalacion (antes una suma SHA256 distinta en Go no la paraba).
+#  - Panel: las pantallas salen varias veces mas rapido.
+#
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
 #    VPSPANEL_COLOR=256 vpspanel       terminal sin colores de 24 bits (aproximado)
@@ -134,7 +168,7 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=3.9.1
+VERSION=4.0.0
 PREP_V=3      # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
@@ -174,7 +208,7 @@ BK_KEEP_EV=15              # copias manuales y de antes de actualizar, restaurar
 BK_FORMAT=1                # formato de las copias (MANIFEST: format=1)
 SCRIPT_BK=$BK_DIR/scripts  # versiones anteriores del panel (vps-rollback)
 PANEL_BIN=${VPSPANEL_BIN:-/usr/local/bin/vpspanel}
-HELPERS_V=7                # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
+HELPERS_V=9                # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
 # Enlace RAW del instalador en tu repositorio: en ACTUALIZAR PANEL basta con ENTER. Si alguna vez
 # actualizas desde otro enlace, el panel recuerda ese (/etc/vpspanel/update.url) y lo usa primero.
 UPDATE_URL='https://raw.githubusercontent.com/kevinred09/vps-panel-happyservers/main/vps-panel.sh'
@@ -186,12 +220,12 @@ UPD_AVAIL=$UPD_DIR/avail   # "sha256 version" de lo publicado (no existe si lo p
 UPD_STAMP=$UPD_DIR/stamp   # hora (en segundos) de la ultima revision
 
 # Optimizacion de red (ver el bloque "Optimizacion de red")
-NETOPT_V=2                 # version de la optimizacion: si cambia, se vuelve a aplicar sola
+NETOPT_V=3                 # version de la optimizacion: si cambia, se vuelve a aplicar sola
 NETOPT_CONF=/etc/sysctl.d/60-vpspanel-red.conf   # el /etc/sysctl.conf del administrador sigue mandando
 NETOPT_MODS=/etc/modules-load.d/vpspanel.conf     # modulos que se cargan antes de aplicar los ajustes
 NETOPT_HASH=/etc/modprobe.d/vpspanel.conf         # tamano de la tabla de conntrack al cargar el modulo
 NETOPT_ORIG=$BASE/netopt.orig                     # valores que tenia el sistema (para deshacer)
-UDP_RESERVA=/etc/sysctl.d/60-vpspanel-udp.conf    # puerto de UDP Custom apartado (ver udp_reserve)
+UDP_RESERVA=/etc/sysctl.d/60-vpspanel-udp.conf    # puertos del panel apartados (ver udp_reserve)
 BADVPN_CONNS=64            # conexiones UDP por usuario en BadVPN con la optimizacion (40 con menos de 1 GB; sin ella, 20)
 BADVPN_MTU=16384           # datagrama maximo de BadVPN (por defecto 65520). Debe superar la MTU de la TUN de las apps
                            # (1500 o 9000): un datagrama mayor no se descarta, udpgw corta la sesion UDP del usuario
@@ -256,8 +290,9 @@ WGGO_REPO=https://git.zx2c4.com/wireguard-go   # WireGuard en espacio de usuario
 WGGO_TAG=0.0.20250522
 
 OVPN_DIR=/etc/openvpn/server        # OpenVPN propio del panel (usuario/contrasena = cuentas SSH)
-OVPN_NET=10.8.0.0/24
-OVPN_UDP_NET=10.8.1.0/24            # red de OpenVPN UDP (distinta de la de TCP: los dos pueden estar activos a la vez)
+OVPN_NET=10.8.0.0/20                # 4091 direcciones (antes /24: el tope real eran 250 clientes)
+OVPN_UDP_NET=10.8.16.0/20           # red de OpenVPN UDP (distinta de la de TCP: los dos pueden estar activos a la vez)
+OVPN_MASK=255.255.240.0
 WG_CONF=/etc/wireguard/wg0.conf
 WG_NET=10.66.66                     # red de WireGuard: servidor .1, clientes .2 a .254
 PSI_DIR=$BASE/psiphon
@@ -265,6 +300,11 @@ VEIL_DIR=$BASE/veil                 # disfraz VEIL de OpenVPN UDP (ver el bloque
 VEIL_UNIT=vpspanel-veil
 VEIL_UNITFILE=/etc/systemd/system/$VEIL_UNIT.service
 VEIL_WIN=${VEIL_WIN:-6000-6063}     # ventana de puertos UDP del rele; solo al activarlo (despues manda la guardada)
+MOTOR=/usr/local/lib/vpspanel/vps-motor      # motor nativo: proxys, Dropbear, UDPGW y VEIL (ver install_motor)
+MOTOR_LIB=/usr/local/lib/vpspanel/vivero.so  # duplica un sshd/dropbear ya cargado en vez de arrancar uno por cliente
+MOTOR_SRC=/usr/local/share/vpspanel/vps-motor.c
+MOTOR_OLD=/usr/local/bin/vps-motor           # el de la 3.10.0 (otra ruta: asi vps-rollback no deja servicios sin motor)
+V2API=/run/v2ray/api.sock           # V2Ray admite cambios de cuentas en marcha por este socket (solo root y V2Ray)
 SSL_SOCK=/run/vps-sslws/ssl.sock    # proxy interno de SSL (SSH directo o payload dentro de TLS)
 
 declare -A SVC=(
@@ -331,36 +371,37 @@ VL=0           # largo visible del ultimo texto medido con vlen()
 CMODE=24       # modo de color: 24 (RGB), 256 o 16
 MON=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
 
-c256() {   # r g b -> indice de la paleta xterm de 256 colores mas cercano
+c256() {   # r g b -> C256 = indice de la paleta xterm de 256 colores mas cercano
   local r=$1 g=$2 b=$3 mx mn a rq gq bq
   mx=$r; (( g > mx )) && mx=$g; (( b > mx )) && mx=$b
   mn=$r; (( g < mn )) && mn=$g; (( b < mn )) && mn=$b
   if (( mx - mn < 10 )); then                       # gris: rampa de grises
     a=$(( (r + g + b) / 3 ))
-    if (( a < 8 )); then echo 16
-    elif (( a > 246 )); then echo 231
-    else echo $(( 232 + (a - 8) / 10 )); fi
+    if (( a < 8 )); then C256=16
+    elif (( a > 246 )); then C256=231
+    else C256=$(( 232 + (a - 8) / 10 )); fi
     return
   fi
   rq=$(( r < 48 ? 0 : r < 115 ? 1 : (r - 35) / 40 ))
   gq=$(( g < 48 ? 0 : g < 115 ? 1 : (g - 35) / 40 ))
   bq=$(( b < 48 ? 0 : b < 115 ? 1 : (b - 35) / 40 ))
-  echo $(( 16 + 36 * rq + 6 * gq + bq ))
+  C256=$(( 16 + 36 * rq + 6 * gq + bq ))
 }
 
-c_fg() {   # r g b ansi16  -> color de texto (negrita) segun el modo
+c_fg() {   # variable r g b ansi16  -> deja en la variable el color de texto (negrita) segun el modo
   case $CMODE in
-    24)  printf '\e[1;38;2;%d;%d;%dm' "$1" "$2" "$3" ;;
-    256) printf '\e[1;38;5;%dm' "$(c256 "$1" "$2" "$3")" ;;
-    *)   printf '\e[%sm' "$4" ;;
+    24)  printf -v "$1" '\e[1;38;2;%d;%d;%dm' "$2" "$3" "$4" ;;
+    256) c256 "$2" "$3" "$4"; printf -v "$1" '\e[1;38;5;%dm' "$C256" ;;
+    *)   printf -v "$1" '\e[%sm' "$5" ;;
   esac
 }
 
-c_bt() {   # r g b  r g b  ansi16  -> texto + fondo (botones y resaltados)
+c_bt() {   # variable  r g b  r g b  ansi16  -> texto + fondo (botones y resaltados)
+  local t
   case $CMODE in
-    24)  printf '\e[1;38;2;%d;%d;%d;48;2;%d;%d;%dm' "$1" "$2" "$3" "$4" "$5" "$6" ;;
-    256) printf '\e[1;38;5;%d;48;5;%dm' "$(c256 "$1" "$2" "$3")" "$(c256 "$4" "$5" "$6")" ;;
-    *)   printf '\e[%sm' "$7" ;;
+    24)  printf -v "$1" '\e[1;38;2;%d;%d;%d;48;2;%d;%d;%dm' "$2" "$3" "$4" "$5" "$6" "$7" ;;
+    256) c256 "$2" "$3" "$4"; t=$C256; c256 "$5" "$6" "$7"; printf -v "$1" '\e[1;38;5;%d;48;5;%dm' "$t" "$C256" ;;
+    *)   printf -v "$1" '\e[%sm' "$8" ;;
   esac
 }
 
@@ -378,32 +419,42 @@ init_ui() {   # colores: solo si la salida es una terminal (VPSPANEL_COLOR=... l
     esac
     RST=$'\e[0m'
     #            R   G   B  ansi16
-    RED=$(c_fg 242  78  80 '1;31')     # lineas, flechas, etiquetas de puertos, [OFF], peligro
-    GRN=$(c_fg   0 132  99 '1;32')     # numeros [1], [ON], valores
-    BLU=$(c_fg  32 145 246 '1;94')     # etiquetas (S.O:, RAM:, CPU:...)
-    DBL=$(c_fg   8  99 159 '0;34')     # azul oscuro
-    WHT=$(c_fg 255 255 255 '1;37')     # texto de los menus
-    YEL=$(c_fg 236 168  85 '1;33')     # secciones, avisos y pregunta del menu principal
-    LYE=$(c_fg 253 196 125 '1;93')     # amarillo claro (cabeceras de tabla, opciones destacadas)
-    PNK=$(c_fg 210  84 154 '1;35')     # IP
-    GRY=$(c_fg 141 145 165 '0;37')     # gris
+    c_fg RED 242  78  80 '1;31'     # lineas, flechas, etiquetas de puertos, [OFF], peligro
+    c_fg GRN 0 132  99 '1;32'     # numeros [1], [ON], valores
+    c_fg BLU 32 145 246 '1;94'     # etiquetas (S.O:, RAM:, CPU:...)
+    c_fg DBL 8  99 159 '0;34'     # azul oscuro
+    c_fg WHT 255 255 255 '1;37'     # texto de los menus
+    c_fg YEL 236 168  85 '1;33'     # secciones, avisos y pregunta del menu principal
+    c_fg LYE 253 196 125 '1;93'     # amarillo claro (cabeceras de tabla, opciones destacadas)
+    c_fg PNK 210  84 154 '1;35'     # IP
+    c_fg GRY 141 145 165 '0;37'     # gris
     MAG=$PNK
     #                texto (R G B)   fondo (R G B)   ansi16
-    BTN_GRAY=$(c_bt 226 227 232  141 145 165 '30;47')     # boton gris   (SALIR DEL VPS)
-    BTN_RED=$(c_bt  226 227 232  242  78  80 '1;37;41')   # boton rojo   (VOLVER, SALIR DEL SCRIPT)
-    BTN_REDW=$(c_bt 255 255 255  242  78  80 '1;37;41')   # boton rojo con texto blanco (menus SSH)
-    BTN_BLUE=$(c_bt 226 227 232    8  99 159 '1;37;44')   # boton azul   (REBOOT VPS)
-    HL_GRY=$(c_bt   255 255 255  141 145 165 '1;30;47')   # resaltado gris (PREPARACION DEL SISTEMA)
+    c_bt BTN_GRAY 226 227 232  141 145 165 '30;47'     # boton gris   (SALIR DEL VPS)
+    c_bt BTN_RED 226 227 232  242  78  80 '1;37;41'   # boton rojo   (VOLVER, SALIR DEL SCRIPT)
+    c_bt BTN_REDW 255 255 255  242  78  80 '1;37;41'   # boton rojo con texto blanco (menus SSH)
+    c_bt BTN_BLUE 226 227 232    8  99 159 '1;37;44'   # boton azul   (REBOOT VPS)
+    c_bt HL_GRY 255 255 255  141 145 165 '1;30;47'   # resaltado gris (PREPARACION DEL SISTEMA)
   else
     RST=''; RED=''; GRN=''; BLU=''; DBL=''; WHT=''; YEL=''; LYE=''; PNK=''; GRY=''; MAG=''
     BTN_GRAY=''; BTN_RED=''; BTN_REDW=''; BTN_BLUE=''; HL_GRY=''
   fi
   MK_ON=$'\xe2\x97\x89'; MK_OFF=$'\xe2\x97\x8b'   # marcas de estado: activo / inactivo
-  EQ=$(rep = "$ANCHO"); DASH=$(rep - "$ANCHO")
+  rep EQ = "$ANCHO"; rep DASH - "$ANCHO"
 }
 
-rep()  { local s; printf -v s '%*s' "$2" ''; printf '%s' "${s// /$1}"; }   # repite un caracter n veces
-vlen() { local s=${1//$'\e['*([0-9;])m/}; VL=${#s}; }                      # largo visible (sin colores)
+rep()  { local s; printf -v s '%*s' "$3" ''; printf -v "$1" '%s' "${s// /$2}"; }   # variable caracter n -> lo repite n veces
+vlen() {   # texto  ->  VL = largo visible (sin colores)
+  local IFS=$'\e' p t
+  local -a a
+  [[ $1 == *$'\e'* ]] || { VL=${#1}; return 0; }
+  set -f; a=($1); set +f                          # un trozo por color: 40 veces mas rapido que quitarlos con un patron
+  VL=${#a[0]}
+  for p in "${a[@]:1}"; do
+    t=${p%%m*}
+    if [[ $t == '['*([0-9\;]) ]]; then VL=$(( VL + ${#p} - ${#t} - 1 )); else VL=$(( VL + ${#p} + 1 )); fi
+  done
+}
 cls()  { [[ -t 1 ]] && printf '\e[H\e[2J\e[3J'; return 0; }                # limpia la pantalla
 
 # ---- Lineas y titulos ------------------------------------------------
@@ -424,7 +475,7 @@ section() {   # texto  ->  ============ TEXTO ============
   local n=$(( ANCHO - ${#1} - 2 )) l r
   (( n < 2 )) && n=2
   l=$(( n / 2 )); r=$(( n - l ))
-  printf '%s%s%s %s %s%s%s\n' "$RED" "$(rep = "$l")" "$YEL" "$1" "$RED" "$(rep = "$r")" "$RST"
+  printf '%s%s%s %s %s%s%s\n' "$RED" "${EQ:0:l}" "$YEL" "$1" "$RED" "${EQ:0:r}" "$RST"
 }
 
 # ---- Menus -----------------------------------------------------------
@@ -436,14 +487,16 @@ item() {   # numero texto [color]  ->  "  [1] > TEXTO"   (submenus: numero aline
   printf ' %s%4s%s %s>%s %s%s%s\n' "$GRN" "[$1]" "$RST" "$RED" "$RST" "${3:-$WHT}" "$2" "$RST"
 }
 
-onoff() {   # comando [args]  ->  [ON] verde si el comando tiene exito, [OFF] rojo si no
-  if "$@"; then printf '%s[ON]%s' "$GRN" "$RST"; else printf '%s[OFF]%s' "$RED" "$RST"; fi
+onoff() {   # comando [args]  ->  ST = [ON] verde si el comando tiene exito, [OFF] rojo si no
+  if "$@"; then ST="${GRN}[ON]${RST}"; else ST="${RED}[OFF]${RST}"; fi
 }
 
 ON_W=0   # ancho del texto de item_on (para alinear los estados de un mismo menu)
 item_on() {   # numero texto comando [args]  ->  opcion con su estado al final
   local n=$1 t=$2; shift 2
-  item "$n" "$(printf '%-*s' "$ON_W" "$t") $(onoff "$@")"
+  printf -v t '%-*s' "$ON_W" "$t"
+  onoff "$@"
+  item "$n" "$t $ST"
 }
 
 menu_end() {   # [texto] [estilo]  ->  pie de los submenus: "[0] > VOLVER" (boton rojo)
@@ -458,7 +511,10 @@ menu_end1() {   # como menu_end, para cuando la barra del titulo ya esta justo a
 }
 
 # ---- Datos en columnas -----------------------------------------------
-pcell() { printf '%s%s:%s %s%s%s' "$RED" "$1" "$RST" "$GRN" "$2" "$RST"; }                  # ETIQUETA: puerto
+prow() {   # ETIQUETA puerto [ETIQUETA puerto]  ->  fila con uno o dos puertos ("ETIQUETA: puerto", columnas 1 y 21)
+  if (( $# > 2 )); then cols "1:$RED$1:$RST $GRN$2$RST" "21:$RED$3:$RST $GRN$4$RST"
+  else cols "1:$RED$1:$RST $GRN$2$RST"; fi
+}
 field() { printf ' %s%-*s%s %s%s%s\n' "$BLU" "$FW" "$1" "$RST" "${3:-$WHT}" "$2" "$RST"; }  # ETIQUETA valor [color]
 
 cols() {   # "col:celda" ...  ->  celdas colocadas en columnas fijas (col = posicion del primer caracter)
@@ -832,21 +888,30 @@ apt_i_run() {
 }
 
 # ----------------------- Funciones base -------------------------------
-svc_unit() {   # clave -> unidad de systemd real
-  case $1 in
-    openvpn) if [[ -f $OVPN_DIR/server.conf || ! -f /etc/openvpn/server.conf ]]; then
-               echo openvpn-server@server; else echo openvpn@server; fi ;;     # @server: instalacion antigua
-    *) echo "${SVC[$1]}" ;;
-  esac
+svc_unit_v() {   # clave -> U = unidad de systemd real
+  U=${SVC[$1]}
+  [[ $1 == openvpn ]] || return 0
+  if [[ -f $OVPN_DIR/server.conf || ! -f /etc/openvpn/server.conf ]]; then
+    U=openvpn-server@server; else U=openvpn@server; fi                         # @server: instalacion antigua
+}
+svc_unit() { local U; svc_unit_v "$1"; echo "$U"; }
+
+unit_file() {   # unidad -> 0 si existe su archivo (las carpetas de systemd.unit, sin lanzar systemctl)
+  local d
+  for d in /etc/systemd/system /lib/systemd/system /usr/lib/systemd/system /run/systemd/system /usr/local/lib/systemd/system \
+           /run/systemd/generator /run/systemd/generator.late; do
+    [[ -e $d/$1.service ]] && return 0
+  done
+  return 1
 }
 
 declare -A SVC_ON=()     # estados leidos de una vez mientras se pinta una pantalla (vacio fuera de eso)
 svc_snapshot() {   # una sola llamada a systemctl para todos los servicios de la pantalla
-  local k i
+  local k i U
   local -a u=() st=()
   SVC_ON=()
   for k in "${SHOW_KEYS[@]}"; do
-    if [[ $k == openvpn ]]; then u+=("$(svc_unit openvpn)"); else u+=("${SVC[$k]}"); fi
+    svc_unit_v "$k"; u+=("$U")
   done
   mapfile -t st < <(systemctl is-active "${u[@]}" 2>/dev/null)
   (( ${#st[@]} == ${#u[@]} )) || return 0           # respuesta inesperada: se consulta uno por uno
@@ -887,14 +952,26 @@ need_port() { # clave puerto [tcp|udp]
   fi
 }
 
-ovpn_conf_file() { if [[ -f $OVPN_DIR/server.conf ]]; then echo "$OVPN_DIR/server.conf"
-                   elif [[ -f /etc/openvpn/server.conf ]]; then echo /etc/openvpn/server.conf; fi; }
-ovpn_port()  { local f p=''; f=$(ovpn_conf_file); [[ -n $f ]] && p=$(awk '$1=="port"{print $2; exit}' "$f"); echo "${p:-$PORT_OVPN}"; }
-ovpn_proto() { local f p=''; f=$(ovpn_conf_file); [[ -n $f ]] && p=$(awk '$1=="proto"{print $2; exit}' "$f")
-               case ${p:-tcp} in udp*) echo udp ;; *) echo tcp ;; esac; }
-wg_port()    { local p; p=$(awk -F' *= *' '$1=="ListenPort"{print $2; exit}' "$WG_CONF" 2>/dev/null); echo "${p:-$PORT_WG}"; }
+conf_val() {   # archivo palabra  ->  V = lo que sigue a esa palabra en la primera linea que empieza con ella
+  local a b
+  V=''
+  while read -r a b _ || [[ -n $a ]]; do [[ $a == "$2" ]] && { V=$b; return 0; }; done < "$1"
+  return 1
+}
+ovpn_file_v() { if [[ -f $OVPN_DIR/server.conf ]]; then V=$OVPN_DIR/server.conf
+                elif [[ -f /etc/openvpn/server.conf ]]; then V=/etc/openvpn/server.conf; else V=''; fi; }
+ovpn_conf_file() { local V; ovpn_file_v; [[ -z $V ]] || echo "$V"; }
+ovpn_port_v() { ovpn_file_v; [[ -n $V ]] && conf_val "$V" port; V=${V:-$PORT_OVPN}; }
+ovpn_port()  { local V; ovpn_port_v; echo "$V"; }
+ovpn_proto() { local V; ovpn_file_v; [[ -n $V ]] && conf_val "$V" proto
+               case ${V:-tcp} in udp*) echo udp ;; *) echo tcp ;; esac; }
+wg_port_v()  { local l re='^ListenPort *= *([^=]*)'
+               V=''; [[ -f $WG_CONF ]] && while IFS= read -r l || [[ -n $l ]]; do [[ $l =~ $re ]] && { V=${BASH_REMATCH[1]%% *}; break; }; done < "$WG_CONF"
+               V=${V:-$PORT_WG}; }
+wg_port()    { local V; wg_port_v; echo "$V"; }
 ovpnudp_conf_file() { [[ -f $OVPN_DIR/server-udp.conf ]] && echo "$OVPN_DIR/server-udp.conf"; }   # OpenVPN UDP (aparte del TCP)
-ovpnudp_port() { local f p=''; f=$(ovpnudp_conf_file); [[ -n $f ]] && p=$(awk '$1=="port"{print $2; exit}' "$f"); echo "${p:-$PORT_OVPNUDP}"; }
+ovpnudp_port_v() { V=''; [[ -f $OVPN_DIR/server-udp.conf ]] && conf_val "$OVPN_DIR/server-udp.conf" port; V=${V:-$PORT_OVPNUDP}; }
+ovpnudp_port() { local V; ovpnudp_port_v; echo "$V"; }
 
 # ------------------------------ Firewall ------------------------------
 # El panel abre en el firewall del sistema los puertos de todo lo instalado: ufw y firewalld
@@ -903,6 +980,7 @@ ovpnudp_port() { local f p=''; f=$(ovpnudp_conf_file); [[ -n $f ]] && p=$(awk '$
 # esto los servicios quedan "activos" pero nadie puede conectarse. El servicio vps-firewall
 # vuelve a aplicar las reglas en cada arranque.
 fw_ports_of() {   # clave -> lineas puerto/proto que deben quedar abiertas
+  local V
   case $1 in
     dropbear) echo "$PORT_DROPBEAR/tcp" ;;
     ssl)      echo "$PORT_SSL/tcp" ;;
@@ -913,9 +991,9 @@ fw_ports_of() {   # clave -> lineas puerto/proto que deben quedar abiertas
     v2ray)    echo "$PORT_V2RAY/tcp" ;;
     udp)      echo "$PORT_UDP/udp" ;;
     slowdns)  printf '53/udp\n%s/udp\n' "$PORT_SLOWDNS" ;;
-    openvpn)  echo "$(ovpn_port)/$(ovpn_proto)" ;;
-    ovpnudp)  echo "$(ovpnudp_port)/udp" ;;
-    wireguard) echo "$(wg_port)/udp" ;;
+    openvpn)  ovpn_port_v; echo "$V/$(ovpn_proto)" ;;
+    ovpnudp)  ovpnudp_port_v; echo "$V/udp" ;;
+    wireguard) wg_port_v; echo "$V/udp" ;;
     psiphon)  printf '%s/tcp\n%s/tcp\n' "$PORT_PSIPHON" "$(( PORT_PSIPHON + 1 ))" ;;
   esac
 }
@@ -923,11 +1001,11 @@ fw_ports_of() {   # clave -> lineas puerto/proto que deben quedar abiertas
 # Lista de servicios que revisa el vigilante (vps-probe watch): "unidad|prueba|puerto|dato". Solo
 # actua sobre los habilitados: lo que se detiene desde el panel queda detenido.
 health_sync() {
-  local k t x tmp f=$BASE/health.list
+  local k t x tmp f=$BASE/health.list U V
   [[ -d $BASE ]] || return 0
   tmp=$(mktemp "$BASE/.tmp-XXXXXX") || return 0   # nombre propio: otra sesion puede estar escribiendo
   {
-    if systemctl cat ssh >/dev/null 2>&1; then echo 'ssh|failed|0|'; else echo 'sshd|failed|0|'; fi
+    if unit_file ssh; then echo 'ssh|failed|0|'; else echo 'sshd|failed|0|'; fi
     for k in "${PROTO_KEYS[@]}"; do
       proto_installed "$k" || continue
       x=''
@@ -939,14 +1017,15 @@ health_sync() {
         v2ray)           if v2_tls_active; then t=v2wss; else t=v2ws; fi; x=$V2PATH ;;
         badvpn)          t=udpgw ;;
         udp)             t=udp ;;
-        slowdns)         t=dns; x=$(cat "$BASE/slowdns/ns" 2>/dev/null) ;;
+        slowdns)         t=dns; { read -r x < "$BASE/slowdns/ns"; } 2>/dev/null ;;
         openvpn)         t=ovpn; x=$(ovpn_proto) ;;
         ovpnudp)         t=ovpn; x=udp ;;
         wireguard)       t=wg; x=wg0 ;;
         psiphon)         t=tcp ;;
         *)               t=failed ;;
       esac
-      echo "$(svc_unit "$k")|$t|$(svc_port "$k")|$x"
+      svc_unit_v "$k"; svc_port_v "$k"
+      echo "$U|$t|$V|$x"
     done
     echo 'vps-firewall|failed|0|'
   } > "$tmp" 2>/dev/null && chmod 644 "$tmp" && mv -f "$tmp" "$f"
@@ -967,8 +1046,9 @@ fw_sync() {   # recalcula los puertos abiertos segun lo instalado y los aplica
     proto_installed ovpnudp && echo "$OVPN_UDP_NET"
     proto_installed wireguard && echo "$WG_NET.0/24"
   } > "$BASE/fw.nat"
+  udp_reserve
   /usr/local/bin/vps-fw apply >> "$LOG" 2>&1
-  systemctl enable vps-firewall >/dev/null 2>&1
+  [[ -L /etc/systemd/system/multi-user.target.wants/vps-firewall.service ]] || systemctl enable vps-firewall >/dev/null 2>&1
   return 0
 }
 
@@ -1009,7 +1089,7 @@ check_proto() {   # clave -> prueba real del protocolo; imprime el detalle o el 
 svc_report() {   # clave -> estado real del servicio, quien ocupa su puerto y su journal
   local k=$1 u pp o n
   local -a units=("$(svc_unit "$k")")
-  [[ $k == ssl ]] && units+=(vps-sslws)
+  [[ $k == ssl && -f /etc/systemd/system/vps-sslws.service ]] && units+=(vps-sslws)
   line_dash
   for u in "${units[@]}"; do
     n=14; [[ $u == vps-sslws ]] && n=4
@@ -1077,10 +1157,10 @@ verify() { # clave nombre  ->  espera a que quede activo, escuchando y respondie
 # (puertos, restaurar, optimizar) no corta a los usuarios sin motivo.
 svc_deps() {   # unidad -> archivos que carga al arrancar
   case $1 in
-    vps-dropbear)          printf '%s\n' "$(banner_path)" /etc/dropbear/dropbear_*_host_key ;;
-    vps-ws|vps-socks|vps-wsepro) echo /usr/local/bin/vps-proxy.py ;;
-    vps-stunnel)           printf '%s\n' "$BASE/stunnel.conf" "$CERT" /etc/systemd/system/vps-sslws.service /usr/local/bin/vps-proxy.py ;;
-    vps-badvpn)            echo /usr/local/bin/badvpn-udpgw ;;
+    vps-dropbear)          printf '%s\n' "$(banner_path)" /etc/dropbear/dropbear_*_host_key "$MOTOR" "$MOTOR_LIB" ;;
+    vps-ws|vps-socks|vps-wsepro) printf '%s\n' /usr/local/bin/vps-proxy.py "$MOTOR" "$MOTOR_LIB" ;;
+    vps-stunnel)           printf '%s\n' "$BASE/stunnel.conf" "$CERT" /etc/systemd/system/vps-sslws.service /usr/local/bin/vps-proxy.py "$MOTOR" "$MOTOR_LIB" ;;
+    vps-badvpn)            printf '%s\n' /usr/local/bin/badvpn-udpgw "$MOTOR" ;;
     vps-slowdns)           printf '%s\n' /usr/local/bin/dnstt-server "$BASE/slowdns/server.key" ;;
     udp-custom)            printf '%s\n' /etc/udp-custom/config.json /etc/udp-custom/udp-custom ;;
     vps-psiphon)           printf '%s\n' "$PSI_DIR/psiphond.config" /usr/local/bin/psiphond ;;
@@ -1089,10 +1169,10 @@ svc_deps() {   # unidad -> archivos que carga al arrancar
     openvpn-server@server) printf '%s\n' "$OVPN_DIR"/{server.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     openvpn-server@server-udp) printf '%s\n' "$OVPN_DIR"/{server-udp.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     wg-quick@wg0)          echo "$WG_CONF" ;;
-    vpspanel-veil)         printf '%s\n' "$VEIL_DIR/veil.conf" /usr/local/bin/vps-veil.py /usr/local/bin/vps-veil-fw ;;
+    vpspanel-veil)         printf '%s\n' "$VEIL_DIR/veil.conf" /usr/local/bin/vps-veil.py /usr/local/bin/vps-veil-fw "$MOTOR" ;;
   esac
 }
-svc_units() { case $1 in vps-stunnel) echo "vps-stunnel vps-sslws" ;; *) echo "$1" ;; esac; }
+svc_units() { if [[ $1 == vps-stunnel && -f /etc/systemd/system/vps-sslws.service ]]; then echo "vps-stunnel vps-sslws"; else echo "$1"; fi; }
 svc_running() { local u; for u in $(svc_units "$1"); do systemctl is-active --quiet "$u" 2>/dev/null || return 1; done; }
 svc_stamp() {   # unidad -> huella de lo que carga y de su ejecucion actual (InvocationID)
   local u=$1 f
@@ -1113,7 +1193,7 @@ svc_restart() {   # unidad -> la habilita y la reinicia si hace falta (no hace n
   SVC_SKIP=''
   [[ -n ${NOSTART:-} ]] && return 0
   systemctl reset-failed "$1" >/dev/null 2>&1
-  systemctl enable "$1" >> "$LOG" 2>&1
+  [[ -L /etc/systemd/system/multi-user.target.wants/$1.service ]] || systemctl enable "$1" >> "$LOG" 2>&1
   if [[ -z ${FORCE:-}${FORCE_RESTART:-} && -s $f ]] && svc_running "$1" && [[ $(< "$f") == "$(svc_stamp "$1")" ]]; then
     logln "$1: sin cambios, no se reinicia"
     SVC_SKIP=$1
@@ -1124,9 +1204,19 @@ svc_restart() {   # unidad -> la habilita y la reinicia si hace falta (no hace n
   return 0
 }
 
+go_env() {   # porcentaje de la RAM  ->  memoria de los programas en Go (V2Ray, UDP Custom, SlowDNS, Psiphon)
+  # GOMEMLIMIT: cerca de ese tope liberan memoria antes de que el sistema tenga que matar procesos. GOGC=200 con RAM de
+  # sobra: el recolector pasa la mitad de veces (medido en V2Ray: 7 a 18 % menos CPU por MB).
+  local r; r=$(ram_mb)
+  [[ $r =~ ^[0-9]+$ ]] && (( r >= 256 )) || return 0
+  if (( r >= 1500 )); then echo "Environment=GOGC=200 GOMEMLIMIT=$(( r * $1 / 100 ))MiB"
+  else echo "Environment=GOMEMLIMIT=$(( r * $1 / 100 ))MiB"; fi
+}
+
 mkunit() { # nombre descripcion exec [directivas extra de [Service]] [directivas extra de [Unit]]
-  local name=$1 desc=$2 exec=$3 extra=${4:-} uextra=${5:-}
-  {
+  local name=$1 desc=$2 exec=$3 extra=${4:-} uextra=${5:-} f txt
+  f=/etc/systemd/system/$name.service
+  txt=$(
     echo "[Unit]"
     echo "Description=$desc"
     echo "After=network-online.target"
@@ -1146,8 +1236,8 @@ mkunit() { # nombre descripcion exec [directivas extra de [Service]] [directivas
     echo
     echo "[Install]"
     echo "WantedBy=multi-user.target"
-  } > "/etc/systemd/system/$name.service"
-  systemctl daemon-reload
+  )
+  if [[ ! -f $f || $(< "$f") != "$txt" ]]; then printf '%s\n' "$txt" > "$f"; systemctl daemon-reload; fi
   svc_restart "$name"
 }
 
@@ -1197,7 +1287,10 @@ _db_filter() {   # archivo comando [args]  ->  el archivo pasa a ser la salida d
 }
 db_filter() { db_locked _db_filter "$@"; }
 
-_db_append() { printf '%s\n' "$2" >> "$1"; }
+_db_append() {   # si el archivo no termina en salto de linea (editado a mano o por otro programa) la cuenta nueva se pegaba a la ultima
+  [[ -s $1 && -n $(tail -c 1 "$1") ]] && echo >> "$1"
+  printf '%s\n' "$2" >> "$1"
+}
 db_add() { db_locked _db_append "$1" "$2"; }   # archivo linea
 
 db_set() { # usuario campo valor  (users.db)
@@ -1220,6 +1313,12 @@ panel_acct() {   # usuario -> 0 si existe y es del estilo del panel (UID normal 
   [[ $(getent passwd "$1" | cut -d: -f7) =~ ^(/bin/false|/usr/bin/false|/usr/sbin/nologin|/sbin/nologin|/bin/nologin)$ ]]
 }
 
+set_pass() {   # usuario clave  ->  SHA-512: yescrypt usa 16 MB de RAM por cada inicio de sesion
+  local h; h=$(openssl passwd -6 -stdin <<< "$2" 2>/dev/null)
+  [[ $h == '$6$'* ]] && printf '%s:%s\n' "$1" "$h" | chpasswd -e 2>/dev/null && return 0
+  printf '%s:%s\n' "$1" "$2" | chpasswd
+}
+
 acct_make() {   # usuario clave fecha [hash]  ->  crea la cuenta del sistema (o ajusta la existente)
   local u=$1 p=$2 e=$3 h=${4:-}
   if id "$u" >/dev/null 2>&1; then
@@ -1230,7 +1329,7 @@ acct_make() {   # usuario clave fecha [hash]  ->  crea la cuenta del sistema (o 
   fi
   # con el hash guardado la contrasena queda identica (aunque se haya cambiado fuera del panel)
   if [[ -n $h ]] && printf '%s:%s\n' "$u" "$h" | chpasswd -e 2>/dev/null; then return 0; fi
-  printf '%s:%s\n' "$u" "$p" | chpasswd 2>/dev/null
+  set_pass "$u" "$p" 2>/dev/null
 }
 
 # ------------------------------ Herramientas internas -----------------
@@ -1255,7 +1354,3161 @@ uvloop_install() {   # opcional: con python3-uvloop los proxies usan mucha menos
   uvloop_ok
 }
 
-proxy_installed() { proto_installed ws || proto_installed socks || proto_installed wsepro || proto_installed ssl; }
+# ---- Motor nativo --------------------------------------------------------------------
+# Un solo programa en C para WebSocket, SOCKS, WS-ePro, SSL, Dropbear, BadVPN-UDPGW y VEIL. Cada servicio conserva su
+# programa de siempre como respaldo: si el motor falla en uno, solo ese vuelve al anterior (motor.off.CLAVE).
+motor_ok() {    # la comprobacion interna corre una vez por arranque del VPS y por version del motor
+  [[ ! -f $BASE/motor.off && -x $MOTOR ]] || return 1
+  [[ $RUN_DIR/motor.ok -nt $MOTOR ]] && return 0
+  "$MOTOR" prueba >/dev/null 2>&1 || return 1
+  run_dir && : > "$RUN_DIR/motor.ok"
+  return 0
+}
+motor_use() { [[ ! -f $BASE/motor.off.$1 ]] && motor_ok; }      # clave del servicio
+motor_tls() { motor_use ssl && [[ $("$MOTOR" version 2>/dev/null) == *' tls'* ]]; }
+
+motor_build() (   # carpeta con vps-motor.c  ->  compila, comprueba e instala (sin libssl-dev: motor sin TLS)
+  cd "$1" || exit 1
+  o=(-std=gnu11 -O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -Wl,-z,relro,-z,now)
+  gcc "${o[@]}" -fPIE -pie -DCON_TLS -o vps-motor vps-motor.c -lssl -lcrypto ||
+    { echo "se compila sin TLS"; gcc "${o[@]}" -fPIE -pie -o vps-motor vps-motor.c; } || exit 1
+  ./vps-motor prueba || exit 1
+  gcc "${o[@]}" -shared -fPIC -DVIVERO -o vivero.so vps-motor.c -ldl || { echo "sin vivero: un proceso por cliente"; rm -f vivero.so; }
+  mkdir -p "${MOTOR%/*}" && install -m 755 vps-motor "$MOTOR.new" && mv -f "$MOTOR.new" "$MOTOR" || exit 1
+  if [[ -f vivero.so ]]; then install -m 644 vivero.so "$MOTOR_LIB.new" && mv -f "$MOTOR_LIB.new" "$MOTOR_LIB"; else rm -f "$MOTOR_LIB"; fi
+  install -m 644 vps-motor.c "$MOTOR_SRC"
+)
+
+install_motor() {   # 0: queda un motor nativo que funciona; 1: los servicios siguen con sus programas de siempre
+  local d rc=1
+  [[ -n ${FORCE:-} ]] && rm -f "$BASE"/motor.off.*       # REPARAR: se vuelve a probar. motor.off lo pone el administrador
+  [[ -f $BASE/motor.off ]] && return 1
+  mkdir -p "${MOTOR_SRC%/*}" && d=$(mktemp -d "${MOTOR_SRC%/*}/.b-XXXXXX") || return 1
+  motor_src > "$d/vps-motor.c"
+  if cmp -s "$d/vps-motor.c" "$MOTOR_SRC" && motor_ok; then rc=0
+  else
+    if ! command -v gcc >/dev/null 2>&1 || [[ ! -f /usr/include/openssl/ssl.h || ! -f /usr/include/stdio.h ]]; then
+      if apt_busy; then logln "motor: apt esta ocupado; se compilara en otra ocasion"
+      else RUN_QUIET=1 apt_i gcc libc6-dev libssl-dev || logln "motor: sin compilador"; fi
+    fi
+    if command -v gcc >/dev/null 2>&1 && RUN_QUIET=1 run "Compilando el motor de los proxies" motor_build "$d"; then
+      rc=0; rm -f "$BASE"/motor.off.*              # version nueva del motor: se vuelve a probar donde fallo la anterior
+    fi
+  fi
+  rm -rf "$d"
+  (( rc == 0 )) && { id -u vpsmotor || useradd --system --no-create-home --shell /usr/sbin/nologin vpsmotor; } >/dev/null 2>&1
+  return $rc
+}
+
+dropbear_inetd() {   # programa -> orden de Dropbear para una sola conexion. Sin -E: desde 2022.83 rechaza "-i -E" y no arrancaba
+  printf '%s,-i,-R,-W,%s,-K,30' "$1" "$(dropbear_win)"
+  banner_on && printf ',-b,%s' "$BANNER"
+  return 0
+}
+motor_exec() {   # escucha destino respuesta(101|200) [opciones]  ->  orden del motor nativo
+  local l=$1 t=$2 st=$3 a='' r db sd; shift 3
+  sd=$(command -v sshd || echo /usr/sbin/sshd); db=$(command -v dropbear)
+  [[ -s $MOTOR_LIB ]] && a="--vivero $MOTOR_LIB "
+  a+="--entrega $SSH_PORT:$sd,-i"
+  if [[ -n $db ]] && proto_installed dropbear; then
+    a+=" --entrega $PORT_DROPBEAR:$(dropbear_inetd "$db")"
+    if [[ $t == "$SSH_PORT" ]]; then     # con poca RAM libre las sesiones nuevas van a Dropbear (gasta mucha menos)
+      r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
+      r=$(( r * 15 / 100 )); (( r > 400 )) && r=400
+      a+=" --alterno $PORT_DROPBEAR --ram-min $r"
+    else a+=" --alterno $SSH_PORT"; fi
+  fi
+  printf '%s proxy -n %s -l %s -t %s -a %s -s %s --self %s %s%s' "$MOTOR" "$MOTOR_UNIT" "$l" "$t" "$(proxy_allow)" "$st" \
+    "$(proxy_self)" "$a" "${*:+ $*}"
+}
+# Reiniciar el servicio no corta a quien ya esta conectado; detenerlo desde el panel, si (svc_cut)
+proxy_opts() { motor_use "$1" && echo KillMode=process; return 0; }   # clave
+svc_cut() {   # unidad (ya detenida)  ->  cierra las sesiones que siguen abiertas en su grupo de procesos
+  local f
+  case $1 in vps-ws|vps-socks|vps-wsepro|vps-stunnel|vps-badvpn) ;; *) return 0 ;; esac
+  for f in $(grep -lE "/$1\.service\$" /proc/[0-9]*/cgroup 2>/dev/null); do kill -9 "${f//[!0-9]/}" 2>/dev/null; done
+  return 0
+}
+
+motor_verify() {   # clave nombre funcion  ->  verifica; si el motor nativo falla en este VPS, ese servicio vuelve al programa de siempre
+  verify "$1" "$2" && return 0
+  motor_use "$1" || return 1
+  case $1 in
+    ws|socks|wsepro) warn "El motor nativo no funciona en este VPS: se usa el motor Python." ;;
+    *)               warn "El motor nativo no funciona en este VPS: se usa el programa original." ;;
+  esac
+  touch "$BASE/motor.off.$1"
+  "$3"
+}
+
+motor_src() { cat <<'CEOF'
+/* vps-motor: motor nativo de VPS PANEL (C y epoll; un proceso por nucleo, sin hilos).
+ *
+ *   vps-motor proxy    WebSocket, SOCKS Python, WS-ePro, SSL y Dropbear. Habla exactamente lo mismo que vps-proxy.py,
+ *                      que queda instalado como respaldo. Con --tls atiende TLS el mismo (sin pasar por stunnel).
+ *                      Con --entrega, tras el saludo pasa la conexion a un "sshd -i" y se quita de en medio: SSH
+ *                      habla directamente con el cliente y ni un byte mas pasa por el proxy.
+ *   vps-motor udpgw    BadVPN-UDPGW: el UDP de los clientes SSH, con el mismo protocolo que badvpn-udpgw
+ *   vps-motor veil     rele VEIL de OpenVPN UDP: el mismo formato y el mismo veil.conf que vps-veil.py
+ *   vps-motor prueba   comprobaciones internas (el panel no lo instala si fallan)
+ *
+ * Compilado con -DVIVERO -shared es la biblioteca del vivero (ver "Vivero"), no un programa.
+ *
+ * Por que: el reenvio no guarda nada mientras no hace falta. Un tunel quieto ocupa unos cientos de
+ * bytes; los datos pasan por un unico bufer del proceso y solo se guarda lo que no cupo en el socket de salida.
+ * Quien habla con Internet son procesos sin privilegios; el principal (root) solo lanza las ordenes fijas de --entrega.
+ *
+ * Reinicios sin cortes: al detener el proceso principal los de trabajo dejan de aceptar, cierran los puertos y
+ * siguen atendiendo a quien ya estaba conectado hasta que se vaya (la unidad de systemd usa KillMode=process).
+ */
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <glob.h>
+#include <grp.h>
+#include <limits.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <netinet/udp.h>
+#include <poll.h>
+#include <pwd.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/epoll.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/random.h>
+#include <sys/resource.h>
+#include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef VIVERO
+/* ------------------------------ Vivero ------------------------------
+ * Arrancar un sshd por cliente es lo mas caro de una conexion: cargar 20 bibliotecas, la configuracion y las llaves, y
+ * tener otra copia de todo eso en la RAM. El motor mantiene UN "sshd -i" (y un "dropbear -i") ya arrancado y parado justo
+ * antes de tomar la conexion; por cada cliente se duplica y la copia sigue como si acabara de arrancar, compartiendo con
+ * las demas la memoria que no cambia. Esta biblioteca, que solo cargan esos dos procesos (LD_PRELOAD), es quien los para.
+ *   - sshd: en su primer dup(0), que es donde toma la conexion. OpenSSL y arc4random se resiembran solos al cambiar de
+ *     proceso (es lo que hace el sshd de siempre en cada conexion) y aqui ademas se pide de forma explicita. Desde la 9.8
+ *     "sshd -i" pasa el relevo a otro programa (sshd-session), que es quien llega a ese punto: hereda la biblioteca.
+ *   - Dropbear: en su primer getrandom() (el 2019.78 y anteriores abren /dev/urandom), que es donde se siembra: cada copia
+ *     lo hace por su cuenta y todavia no genero nada.
+ * Si una version no pasa por ahi no avisa de que esta lista y el motor sigue arrancando un proceso por cliente. */
+#include <dlfcn.h>
+static int parado = 1, es_sshd, es_dropbear;   /* parado: 1 mientras no sea una sesion */
+
+static void sin_rastro(void) {          /* lo que lance una sesion no lleva esta biblioteca */
+  unsetenv("LD_PRELOAD");
+  unsetenv("VPS_VIVERO");
+}
+__attribute__((constructor)) static void vivero_preparar(void) {
+  const char *e = getenv("VPS_VIVERO");
+  es_sshd = e && !strcmp(e, "sshd");
+  es_dropbear = e && !strcmp(e, "dropbear");
+  if (!es_sshd) sin_rastro();
+}
+
+static int recibir_fd(int canal) {      /* -1: el motor cerro el canal (retira este vivero) */
+  for (;;) {
+    char c;
+    int fd = -1;
+    union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr alinear; } u;
+    struct iovec io = {&c, 1};
+    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof u.b};
+    ssize_t r = recvmsg(canal, &m, MSG_CMSG_CLOEXEC);
+    if (r < 0 && errno == EINTR) continue;
+    if (r != 1) return -1;
+    struct cmsghdr *k = CMSG_FIRSTHDR(&m);
+    if (k && k->cmsg_level == SOL_SOCKET && k->cmsg_type == SCM_RIGHTS && k->cmsg_len == CMSG_LEN(sizeof(int)))
+      memcpy(&fd, CMSG_DATA(k), sizeof fd);
+    if (fd >= 0) return fd;
+  }
+}
+
+static void criar(void) {               /* solo vuelve de aqui la copia que atiende a un cliente */
+  struct sigaction nada = {.sa_handler = SIG_IGN}, antes;
+  parado = 0;
+  int canal = fcntl(0, F_DUPFD_CLOEXEC, 100);
+  if (canal < 0 || write(canal, "L", 1) != 1) _exit(0);
+  sigaction(SIGCHLD, &nada, &antes);    /* las sesiones que terminan se recogen solas */
+  for (int fd; (fd = recibir_fd(canal)) >= 0; close(fd)) {
+    pid_t p = fork();
+    if (p) continue;                    /* sin memoria (-1) se pierde esta conexion, no el vivero */
+    close(canal);
+    sin_rastro();
+    sigaction(SIGCHLD, &antes, NULL);
+    setsid();
+    int a = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+    if (a >= 0) { if (write(a, "0", 1) < 0) errno = 0; close(a); }     /* sin memoria se corta una sesion, no un servicio */
+    mkdir("/run/sshd", 0755);           /* sshd la exige y desaparece mientras se reinicia su servicio */
+    if (dup2(fd, 0) < 0 || dup2(fd, 1) < 0) _exit(126);
+    if (fd > 1) close(fd);
+    int (*sembrar)(void) = (int (*)(void))(uintptr_t)dlsym(RTLD_DEFAULT, "RAND_poll");
+    if (es_sshd && sembrar) sembrar();
+    return;
+  }
+  _exit(0);
+}
+
+int dup(int fd) {
+  if (parado && es_sshd && !fd) criar();
+  return (int)syscall(SYS_dup, fd);
+}
+ssize_t getrandom(void *b, size_t n, unsigned int f) {
+  if (parado && es_dropbear) criar();
+  return syscall(SYS_getrandom, b, n, f);
+}
+int open(const char *ruta, int f, ...) {
+  mode_t m = 0;
+  if (f & O_CREAT || (f & O_TMPFILE) == O_TMPFILE) {
+    va_list a;
+    va_start(a, f);
+    m = (mode_t)va_arg(a, int);
+    va_end(a);
+  }
+  if (es_dropbear && !strcmp(ruta, "/dev/urandom") && parado) criar();
+  /* Ademas del azar del kernel, Dropbear (hasta la 2022.83; despues lo quitaron) mezcla /proc/timer_list: una linea por
+   * cada proceso que espera algo. Con 1500 sesiones abiertas eran 40 ms de CPU en cada conexion nueva, y subiendo. */
+  if (es_dropbear && !strcmp(ruta, "/proc/timer_list")) { errno = ENOENT; return -1; }
+  return (int)syscall(SYS_openat, AT_FDCWD, ruta, f, m);
+}
+#else
+
+#ifdef CON_TLS
+#define OPENSSL_SUPPRESS_DEPRECATED
+#include <openssl/err.h>
+#include <openssl/sha.h>
+#include <openssl/ssl.h>
+#endif
+
+#define VERSION_MOTOR "2.0"
+#ifndef UDP_GRO
+#define UDP_GRO 104
+#endif
+#ifndef UDP_SEGMENT
+#define UDP_SEGMENT 103
+#endif
+#ifndef IP_BIND_ADDRESS_NO_PORT
+#define IP_BIND_ADDRESS_NO_PORT 24
+#endif
+#ifndef TCP_NOTSENT_LOWAT
+#define TCP_NOTSENT_LOWAT 25
+#endif
+
+#define de(ptr, tipo, campo) ((tipo *)((char *)(ptr) - offsetof(tipo, campo)))
+#define N(v) (sizeof(v) / sizeof((v)[0]))
+
+/* ------------------------------ Base ------------------------------ */
+static const char *yo = "vps-motor";
+static uint64_t ahora;                  /* reloj en ms; se lee una vez por vuelta */
+static char bufer[1 << 18];             /* unico bufer de datos del proceso */
+
+static void anotar(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void anotar(const char *fmt, ...) {
+  char b[1024];
+  int n = snprintf(b, sizeof b, "%s: ", yo);
+  va_list a;
+  va_start(a, fmt);
+  int m = vsnprintf(b + n, sizeof b - (size_t)n - 1, fmt, a);
+  va_end(a);
+  if (m < 0) return;
+  n += m;
+  if (n > (int)sizeof b - 2) n = sizeof b - 2;
+  b[n++] = '\n';
+  if (write(2, b, (size_t)n) < 0) return;
+}
+
+static void mirar_reloj(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  ahora = (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+
+static void opcion(int fd, int nivel, int cual, int valor) { setsockopt(fd, nivel, cual, &valor, sizeof valor); }
+
+/* ---- Plazos: cada clase dura siempre lo mismo, asi basta una cola por clase (poner y quitar no cuestan nada) ---- */
+struct plazo { struct plazo *ant, *sig; uint64_t vence; void (*al)(struct plazo *); };
+struct cola { struct plazo c; uint32_t ms; };
+static struct cola *colas[16];
+static unsigned n_colas;
+
+static void cola_nueva(struct cola *q, uint32_t ms) {
+  q->c.ant = q->c.sig = &q->c;
+  q->ms = ms;
+  if (n_colas < N(colas)) colas[n_colas++] = q;
+}
+static void plazo_quitar(struct plazo *p) {
+  if (!p->sig) return;
+  p->ant->sig = p->sig;
+  p->sig->ant = p->ant;
+  p->sig = p->ant = NULL;
+}
+static void plazo_poner(struct plazo *p, struct cola *q, void (*al)(struct plazo *)) {
+  plazo_quitar(p);
+  p->vence = ahora + q->ms;
+  p->al = al;
+  p->ant = q->c.ant;
+  p->sig = &q->c;
+  q->c.ant->sig = p;
+  q->c.ant = p;
+}
+static int plazos_vencer(void) {        /* atiende lo vencido; devuelve los ms hasta el proximo (-1: ninguno) */
+  uint64_t prox = UINT64_MAX;
+  for (unsigned i = 0; i < n_colas; i++) {
+    struct cola *q = colas[i];
+    while (q->c.sig != &q->c && q->c.sig->vence <= ahora) {
+      struct plazo *p = q->c.sig;
+      plazo_quitar(p);
+      p->al(p);
+    }
+    if (q->c.sig != &q->c && q->c.sig->vence < prox) prox = q->c.sig->vence;
+  }
+  if (prox == UINT64_MAX) return -1;
+  return prox <= ahora ? 0 : prox - ahora > 60000 ? 60000 : (int)(prox - ahora);
+}
+
+/* ---- Fuentes de eventos ---- */
+struct fuente { void (*al)(struct fuente *, uint32_t); int fd; uint32_t ev; uint8_t puesta; };
+static int ep = -1;
+static void **basura;                   /* memoria que se libera al terminar la vuelta (puede haber eventos suyos en ella) */
+static size_t n_basura, cap_basura;
+
+static int vigilar(struct fuente *f, uint32_t ev) {
+  if (f->puesta && f->ev == ev) return 0;
+  struct epoll_event e = {.events = ev, .data.ptr = f};
+  if (epoll_ctl(ep, f->puesta ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, f->fd, &e)) return -1;
+  f->puesta = 1;
+  f->ev = ev;
+  return 0;
+}
+static void fuente_cerrar(struct fuente *f) {
+  if (f->fd >= 0) close(f->fd);
+  f->fd = -1;
+  f->puesta = 0;
+}
+static void tirar(void *p) {
+  if (n_basura == cap_basura) {
+    size_t c = cap_basura ? cap_basura * 2 : 256;
+    void **b = realloc(basura, c * sizeof *b);
+    if (!b) return;                     /* sin memoria: se pierde ese trozo, pero nunca se usa despues de liberado */
+    basura = b;
+    cap_basura = c;
+  }
+  basura[n_basura++] = p;
+}
+static void vaciar_basura(void) {
+  while (n_basura) free(basura[--n_basura]);
+}
+
+/* ------------------------------ Procesos ------------------------------ */
+struct grupo { struct fuente f[4]; int n; };      /* sockets de escucha de un proceso de trabajo */
+static struct grupo *grupos;
+static int n_grupos;
+static uid_t uid_trabajo;
+static gid_t gid_trabajo;
+static const char *usuario = "vpsmotor";
+static void (*trabajo_empezar)(struct grupo *);   /* prepara el proceso de trabajo (cada modo la suya) */
+static void (*trabajo_vuelta)(void);              /* al final de cada vuelta (puede no haber) */
+static int (*trabajo_quedan)(void);               /* conexiones vivas (para terminar cuando no quede ninguna) */
+static int (*recargar)(void);                     /* SIGHUP: vuelve a leer los certificados */
+static int (*principal_vuelta)(void);             /* tarea periodica del proceso principal; ms hasta la proxima */
+static struct grupo *mi_grupo;
+static int retirado;                              /* 1: ya no acepta; atiende lo que queda y termina */
+static int espera_ya;                             /* 1: hay trabajo pendiente, epoll no debe esperar */
+static int canal[2] = {-1, -1};                   /* pedidos al proceso principal: [0] los lee el, [1] escriben los de trabajo */
+
+static void retirarse(void) {
+  if (retirado) return;
+  retirado = 1;
+  for (int i = 0; i < mi_grupo->n; i++) {
+    struct fuente *f = &mi_grupo->f[i];
+    if (f->fd >= 0 && f->al) f->al(f, EPOLLIN);   /* lo que ya esperaba en la cola se atiende antes de cerrar el puerto */
+    fuente_cerrar(f);
+  }
+}
+
+static void bucle(void) {
+  static struct epoll_event e[512];
+  sigset_t s;
+  sigemptyset(&s);
+  sigaddset(&s, SIGTERM);
+  sigaddset(&s, SIGINT);
+  sigaddset(&s, SIGUSR1);
+  sigprocmask(SIG_BLOCK, &s, NULL);
+  int sf = signalfd(-1, &s, SFD_NONBLOCK | SFD_CLOEXEC);
+  struct epoll_event se = {.events = EPOLLIN, .data.ptr = NULL};
+  if (sf < 0 || epoll_ctl(ep, EPOLL_CTL_ADD, sf, &se)) _exit(3);
+  mirar_reloj();
+  uint64_t fin = 0;
+  for (;;) {
+    int ms = plazos_vencer();
+    vaciar_basura();
+    if (retirado) {
+      if (!fin) fin = ahora + 24ull * 3600 * 1000;          /* como mucho un dia */
+      if (!trabajo_quedan() || ahora > fin) return;
+      if (ms < 0 || ms > 5000) ms = 5000;
+    }
+    int n = epoll_wait(ep, e, N(e), espera_ya ? 0 : ms);
+    mirar_reloj();
+    if (n < 0 && errno != EINTR) { anotar("epoll: %s", strerror(errno)); return; }
+    espera_ya = 0;
+    for (int i = 0; i < n; i++) {
+      struct fuente *f = e[i].data.ptr;
+      if (!f) {
+        struct signalfd_siginfo si;
+        while (read(sf, &si, sizeof si) == (ssize_t)sizeof si) {
+          if (si.ssi_signo != SIGUSR1) return;
+          retirarse();
+        }
+      } else if (f->fd >= 0) f->al(f, e[i].events);
+    }
+    if (trabajo_vuelta) trabajo_vuelta();
+  }
+}
+
+static void sin_privilegios(void) {
+  if (geteuid() != 0 || !uid_trabajo) return;
+  if (setgroups(0, NULL) || setresgid(gid_trabajo, gid_trabajo, gid_trabajo) ||
+      setresuid(uid_trabajo, uid_trabajo, uid_trabajo)) {
+    anotar("no se pudo cambiar al usuario %s: %s", usuario, strerror(errno));
+    _exit(3);
+  }
+}
+
+static void viveros_soltar(void);
+static pid_t lanzar(int i) {
+  pid_t padre = getpid(), p = fork();
+  if (p) return p;
+  signal(SIGCHLD, SIG_DFL);
+  signal(SIGHUP, SIG_IGN);
+  sin_privilegios();
+  prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+  /* si el proceso principal termina (o lo matan), este se retira: atiende lo que tiene y deja el puerto libre */
+  prctl(PR_SET_PDEATHSIG, SIGUSR1);
+  sigset_t s;
+  sigfillset(&s);
+  sigprocmask(SIG_BLOCK, &s, NULL);
+  if (getppid() != padre) _exit(0);
+  if (canal[0] >= 0) close(canal[0]);
+  viveros_soltar();
+  for (int g = 0; g < n_grupos; g++)
+    if (g != i)
+      for (int k = 0; k < grupos[g].n; k++)
+        if (grupos[g].f[k].fd >= 0) {
+          int suyo = 0;                 /* un socket unix lo comparten todos los procesos */
+          for (int m = 0; m < grupos[i].n; m++) suyo |= grupos[i].f[m].fd == grupos[g].f[k].fd;
+          if (!suyo) close(grupos[g].f[k].fd);
+        }
+  ep = epoll_create1(EPOLL_CLOEXEC);
+  if (ep < 0) _exit(3);
+  mirar_reloj();
+  mi_grupo = &grupos[i];
+  trabajo_empezar(mi_grupo);
+  bucle();
+  _exit(0);
+}
+
+/* ---- Entrega: el proceso principal lanza "sshd -i" / "dropbear -i" sobre el socket que le pasa uno de trabajo ---- */
+#define VIVERO_USOS 200                 /* sesiones de un mismo vivero: despues se cambia por otro (memoria en otro sitio) */
+#define VIVERO_EDAD 600000              /* ms; idem por tiempo, y lo que dura sin clientes nuevos */
+struct entrega {
+  int puerto, sirve;
+  char *arg[24];
+  int canal, nuevo;                     /* hacia el vivero en uso y hacia el que se esta preparando (-1: no hay) */
+  pid_t pid_nuevo;
+  uint32_t usos, fallos;
+  uint64_t nacio, usado, mirado, huella;
+};
+static struct entrega entregas[4];
+static int n_entregas;
+static const char *vivero;              /* biblioteca del vivero (--vivero); sin ella se arranca un proceso por cliente */
+
+static void senales_normales(void) {
+  sigset_t s;
+  sigemptyset(&s);
+  signal(SIGPIPE, SIG_DFL);
+  signal(SIGCHLD, SIG_DFL);
+  signal(SIGHUP, SIG_DFL);
+  sigprocmask(SIG_SETMASK, &s, NULL);
+}
+static pid_t ejecutar(struct entrega *e, int fd) {
+  pid_t p = fork();
+  if (p) return p;
+  senales_normales();
+  setsid();
+  int a = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+  if (a >= 0 && write(a, "0", 1) < 0) close(a);   /* sin memoria se corta una sesion, no un servicio */
+  mkdir("/run/sshd", 0755);                       /* sshd la exige y desaparece mientras se reinicia su servicio */
+  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+  if (dup2(fd, 0) < 0 || dup2(fd, 1) < 0) _exit(126);
+  execv(e->arg[0], e->arg);
+  _exit(127);
+}
+
+static int mandar_fd(int canal, char c, int fd) { /* 0 si el otro lado ya lo tiene */
+  union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr alinear; } u;
+  struct iovec io = {&c, 1};
+  struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof u.b};
+  memset(&u, 0, sizeof u);
+  struct cmsghdr *k = CMSG_FIRSTHDR(&m);
+  k->cmsg_level = SOL_SOCKET;
+  k->cmsg_type = SCM_RIGHTS;
+  k->cmsg_len = CMSG_LEN(sizeof(int));
+  memcpy(CMSG_DATA(k), &fd, sizeof fd);
+  return sendmsg(canal, &m, MSG_NOSIGNAL | MSG_DONTWAIT) == 1 ? 0 : -1;
+}
+
+/* Huella de lo que el vivero ya cargo: programa, configuracion, llaves, banner y bibliotecas (ld.so.cache cambia con cada
+ * actualizacion de una biblioteca). Si cambia algo, las conexiones nuevas dejan de usarlo en el acto. */
+static uint64_t huella_archivo(uint64_t h, const char *ruta) {
+  struct stat s;
+  uint64_t v[5] = {0};
+  if (!stat(ruta, &s)) {
+    v[0] = (uint64_t)s.st_ino;
+    v[1] = (uint64_t)s.st_size;
+    v[2] = (uint64_t)s.st_mtim.tv_sec;
+    v[3] = (uint64_t)s.st_mtim.tv_nsec;
+    v[4] = (uint64_t)s.st_dev;
+  }
+  for (unsigned i = 0; i < 5; i++) h = (h ^ v[i]) * 0x100000001b3ull;
+  return h;
+}
+static uint64_t huella_de(struct entrega *e) {
+  static const char *const V[] = {"/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d", "/etc/ssh/sshd_config.d/*.conf",
+                                  "/etc/ssh/ssh_host_*_key", "/etc/dropbear/dropbear_*_host_key", "/etc/ld.so.cache"};
+  uint64_t h = huella_archivo(0xcbf29ce484222325ull, vivero);
+  for (char **a = e->arg; *a; a++)
+    if (**a == '/') h = huella_archivo(h, *a);
+  for (unsigned i = 0; i < N(V); i++) {
+    glob_t g;
+    if (glob(V[i], 0, NULL, &g)) continue;
+    for (size_t k = 0; k < g.gl_pathc; k++) h = huella_archivo(h, g.gl_pathv[k]);
+    globfree(&g);
+  }
+  return h;
+}
+
+static void vivero_lanzar(struct entrega *e) {
+  int s[2];
+  const char *b = strrchr(e->arg[0], '/');
+  if (e->fallos > 2 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s)) return;
+  uint64_t h = huella_de(e);            /* antes de que lea nada: si algo cambia mientras arranca, se nota despues */
+  pid_t p = fork();
+  if (!p) {
+    senales_normales();
+    setsid();
+    mkdir("/run/sshd", 0755);
+    int nulo = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (dup2(s[1], 0) < 0 || nulo < 0 || dup2(nulo, 1) < 0) _exit(126);
+    setenv("LD_PRELOAD", vivero, 1);
+    setenv("VPS_VIVERO", b ? b + 1 : e->arg[0], 1);
+    execv(e->arg[0], e->arg);
+    _exit(127);
+  }
+  close(s[1]);
+  if (p < 0) { close(s[0]); return; }
+  e->nuevo = s[0];
+  e->pid_nuevo = p;
+  if (e->canal < 0) e->huella = h;
+  else if (h != e->huella) { close(e->canal); e->canal = -1; e->huella = h; }
+}
+static void vivero_responde(struct entrega *e) {  /* el que se preparaba: listo ("L"), terminado, o un programa que no paro */
+  char c = 0;
+  if (recv(e->nuevo, &c, 1, MSG_DONTWAIT) == 1 && c == 'L') {
+    if (e->canal >= 0) close(e->canal); /* el anterior termina solo; sus sesiones siguen */
+    e->canal = e->nuevo;
+    e->nacio = e->usado = ahora;
+    e->usos = e->fallos = 0;
+  } else {
+    close(e->nuevo);
+    if (++e->fallos == 3) anotar("%s: sin vivero en este sistema, se arranca un proceso por conexion", e->arg[0]);
+  }
+  e->nuevo = -1;
+}
+static void viveros_soltar(void) {      /* en un proceso de trabajo: si se quedara con el canal, el vivero nunca veria su cierre */
+  for (int i = 0; i < n_entregas; i++) {
+    if (entregas[i].canal >= 0) close(entregas[i].canal);
+    if (entregas[i].nuevo >= 0) close(entregas[i].nuevo);
+  }
+}
+static int viveros_cuidar(void) {       /* retira los que llevan rato sin clientes; ms hasta la proxima revision */
+  int queda = -1;
+  for (int i = 0; i < n_entregas; i++) {
+    struct entrega *e = &entregas[i];
+    if (e->canal < 0) continue;
+    if (ahora - e->usado > VIVERO_EDAD) { close(e->canal); e->canal = -1; }
+    else queda = 60000;
+  }
+  return queda;
+}
+static void entregar(struct entrega *e, int fd) {
+  if (e->canal >= 0 && ahora - e->mirado > 1000) {
+    e->mirado = ahora;
+    if (huella_de(e) != e->huella) { close(e->canal); e->canal = -1; }
+  }
+  if (e->canal >= 0) {
+    int f = fcntl(fd, F_GETFL);
+    fcntl(fd, F_SETFL, f & ~O_NONBLOCK);
+    if (mandar_fd(e->canal, 's', fd)) { close(e->canal); e->canal = -1; }
+  }
+  if (e->canal < 0 && ejecutar(e, fd) < 0) anotar("fork: %s", strerror(errno));
+  e->usos++;
+  e->usado = ahora;
+  if (vivero && e->nuevo < 0 && (e->canal < 0 || e->usos >= VIVERO_USOS || ahora - e->nacio > VIVERO_EDAD)) vivero_lanzar(e);
+}
+static int pedir(int cual, int fd) { return mandar_fd(canal[1], (char)cual, fd); }    /* desde un proceso de trabajo */
+static void atender_pedidos(void) {
+  for (int i = 0; i < 64; i++) {
+    char c = 0;
+    int fd = -1;
+    union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr alinear; } u;
+    struct iovec io = {&c, 1};
+    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof u.b};
+    if (recvmsg(canal[0], &m, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) != 1) return;
+    struct cmsghdr *k = CMSG_FIRSTHDR(&m);
+    if (k && k->cmsg_level == SOL_SOCKET && k->cmsg_type == SCM_RIGHTS && k->cmsg_len == CMSG_LEN(sizeof(int)))
+      memcpy(&fd, CMSG_DATA(k), sizeof fd);
+    if (fd < 0) continue;
+    if (c >= 0 && c < n_entregas) entregar(&entregas[(int)c], fd);
+    close(fd);
+  }
+}
+static int entrega_probar(struct entrega *e) {    /* la orden tiene que contestar con un banner SSH */
+  int s[2], ok = 0, est;
+  char b[8];
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s)) return 0;
+  pid_t p = ejecutar(e, s[1]);
+  close(s[1]);
+  struct pollfd q = {s[0], POLLIN, 0};
+  if (p > 0 && poll(&q, 1, 5000) == 1) ok = recv(s[0], b, 4, MSG_WAITALL) == 4 && !memcmp(b, "SSH-", 4);
+  close(s[0]);
+  if (p > 0) {
+    kill(p, SIGKILL);
+    waitpid(p, &est, 0);
+  }
+  return ok;
+}
+
+/* Proceso principal: mantiene vivos a los de trabajo. Si caen sin parar, sale y systemd lo reinicia todo. */
+static int dirigir(void) {
+  sigset_t s;
+  sigemptyset(&s);
+  sigaddset(&s, SIGCHLD);
+  sigaddset(&s, SIGTERM);
+  sigaddset(&s, SIGINT);
+  sigaddset(&s, SIGHUP);
+  sigprocmask(SIG_BLOCK, &s, NULL);
+  struct pollfd q[2 + N(entregas)] = {{signalfd(-1, &s, SFD_NONBLOCK | SFD_CLOEXEC), POLLIN, 0}, {-1, POLLIN, 0}};
+  if (n_entregas) {
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, canal)) return 1;
+    q[1].fd = canal[0];
+  }
+  static pid_t hijos[64];
+  if (q[0].fd < 0) return 1;
+  for (int i = 0; i < n_grupos; i++)
+    if ((hijos[i] = lanzar(i)) < 0) { anotar("fork: %s", strerror(errno)); return 1; }
+  uint64_t caidas[6] = {0};
+  unsigned nc = 0;
+  mirar_reloj();
+  for (;;) {
+    int ms = viveros_cuidar(), otro = principal_vuelta ? principal_vuelta() : -1;
+    if (otro >= 0 && (ms < 0 || otro < ms)) ms = otro;
+    for (int i = 0; i < n_entregas; i++) q[2 + i] = (struct pollfd){entregas[i].nuevo, POLLIN, 0};
+    poll(q, 2 + (nfds_t)n_entregas, ms);
+    mirar_reloj();
+    for (int i = 0; i < n_entregas; i++)
+      if (entregas[i].nuevo >= 0 && q[2 + i].fd == entregas[i].nuevo && q[2 + i].revents) vivero_responde(&entregas[i]);
+    if (q[1].fd >= 0) atender_pedidos();
+    struct signalfd_siginfo si;
+    while (read(q[0].fd, &si, sizeof si) == (ssize_t)sizeof si) {
+      if (si.ssi_signo == SIGTERM || si.ssi_signo == SIGINT) return 0;    /* los de trabajo se retiran solos */
+      if (si.ssi_signo != SIGHUP || !recargar || recargar()) continue;
+      for (int i = 0; i < n_grupos; i++) {
+        pid_t viejo = hijos[i], nuevo = lanzar(i);
+        if (nuevo < 0) continue;
+        hijos[i] = nuevo;
+        kill(viejo, SIGUSR1);
+      }
+      anotar("certificados recargados sin cortar a nadie");
+    }
+    int est;
+    pid_t p;
+    while ((p = waitpid(-1, &est, WNOHANG)) > 0)
+      for (int i = 0; i < n_grupos; i++) {
+        if (hijos[i] != p) continue;
+        caidas[nc % 6] = ahora;
+        nc++;
+        if (nc >= 6 && ahora - caidas[nc % 6] < 60000) {
+          anotar("los procesos de trabajo fallan sin parar: se detiene");
+          return 1;
+        }
+        anotar("el proceso de trabajo %d termino (estado %d): se inicia otro", i, est);
+        usleep(200000);
+        hijos[i] = lanzar(i);
+      }
+  }
+}
+
+static void preparar_proceso(void) {
+  struct rlimit r;
+  if (!getrlimit(RLIMIT_NOFILE, &r) && r.rlim_cur < r.rlim_max) {
+    r.rlim_cur = r.rlim_max;
+    setrlimit(RLIMIT_NOFILE, &r);
+  }
+  signal(SIGPIPE, SIG_IGN);
+  struct passwd *p = getpwnam(usuario);
+  if (!p) p = getpwnam("nobody");
+  if (p) { uid_trabajo = p->pw_uid; gid_trabajo = p->pw_gid; }
+  setvbuf(stderr, NULL, _IONBF, 0);
+}
+
+static int nucleos(void) {
+  cpu_set_t c;
+  int n = sched_getaffinity(0, sizeof c, &c) ? (int)sysconf(_SC_NPROCESSORS_ONLN) : CPU_COUNT(&c);
+  return n < 1 ? 1 : n > 32 ? 32 : n;
+}
+
+/* Socket TCP de escucha. Las opciones del socket que escucha las heredan las conexiones que acepta. */
+static int escuchar(const char *host, int puerto, int fam, int compartido, int cola) {
+  struct sockaddr_storage d = {0};
+  socklen_t l;
+  if (fam == AF_INET) {
+    struct sockaddr_in *a = (void *)&d;
+    a->sin_family = AF_INET;
+    a->sin_port = htons((uint16_t)puerto);
+    if (inet_pton(AF_INET, host, &a->sin_addr) != 1) { errno = EINVAL; return -1; }
+    l = sizeof *a;
+  } else {
+    struct sockaddr_in6 *a = (void *)&d;
+    a->sin6_family = AF_INET6;
+    a->sin6_port = htons((uint16_t)puerto);
+    if (inet_pton(AF_INET6, host, &a->sin6_addr) != 1) { errno = EINVAL; return -1; }
+    l = sizeof *a;
+  }
+  int fd = socket(fam, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+  opcion(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+  if (compartido) opcion(fd, SOL_SOCKET, SO_REUSEPORT, 1);
+  if (fam == AF_INET6) opcion(fd, IPPROTO_IPV6, IPV6_V6ONLY, 1);
+  opcion(fd, IPPROTO_TCP, TCP_NODELAY, 1);
+  if (bind(fd, (void *)&d, l) || listen(fd, cola)) {
+    int e = errno;
+    close(fd);
+    errno = e;
+    return -1;
+  }
+  return fd;
+}
+
+/* Un proceso de trabajo que quedo de la ejecucion anterior suelta el puerto al instante. Si uno de este mismo servicio
+ * (mismo grupo de systemd y mismo programa) lo retiene pasados 2 s, esta colgado: se termina, o el servicio no volveria. */
+static int leer(const char *ruta, char *b, size_t n) {
+  int fd = open(ruta, O_RDONLY | O_CLOEXEC);
+  ssize_t r = fd < 0 ? -1 : read(fd, b, n - 1);
+  if (fd >= 0) close(fd);
+  b[r > 0 ? r : 0] = 0;
+  return r > 0;
+}
+static void echar_colgados(int puerto) {
+  char mio[1024], suyo[1024], nombre[64], otro[64], ruta[64], l[512], enlace[64];
+  unsigned long oyen[256];
+  size_t n = 0;
+  glob_t g, h;
+  for (int v6 = 0; v6 < 2; v6++) {
+    FILE *f = fopen(v6 ? "/proc/net/tcp6" : "/proc/net/tcp", "re");
+    while (f && n < N(oyen) && fgets(l, sizeof l, f)) {
+      unsigned p, st;
+      unsigned long ino;
+      if (sscanf(l, " %*d: %*[0-9A-Fa-f]:%x %*s %x %*s %*s %*s %*s %*s %lu", &p, &st, &ino) == 3 && st == 10 && (int)p == puerto) oyen[n++] = ino;
+    }
+    if (f) fclose(f);
+  }
+  if (!n || !leer("/proc/self/cgroup", mio, sizeof mio) || !leer("/proc/self/comm", nombre, sizeof nombre)) return;
+  if (!strstr(mio, ".service") || glob("/proc/[0-9]*", GLOB_NOSORT, NULL, &g)) return;
+  for (size_t i = 0; i < g.gl_pathc; i++) {
+    pid_t p = atoi(g.gl_pathv[i] + 6);
+    if (p == getpid()) continue;
+    snprintf(ruta, sizeof ruta, "/proc/%d/cgroup", (int)p);
+    if (!leer(ruta, suyo, sizeof suyo) || strcmp(mio, suyo)) continue;
+    snprintf(ruta, sizeof ruta, "/proc/%d/comm", (int)p);
+    if (!leer(ruta, otro, sizeof otro) || strcmp(nombre, otro)) continue;
+    snprintf(ruta, sizeof ruta, "/proc/%d/fd/*", (int)p);
+    if (glob(ruta, GLOB_NOSORT, NULL, &h)) continue;
+    int es = 0;
+    for (size_t k = 0; k < h.gl_pathc && !es; k++) {
+      ssize_t r = readlink(h.gl_pathv[k], enlace, sizeof enlace - 1);
+      unsigned long ino;
+      enlace[r > 0 ? r : 0] = 0;
+      if (sscanf(enlace, "socket:[%lu]", &ino) != 1) continue;
+      for (size_t j = 0; j < n; j++) es |= oyen[j] == ino;
+    }
+    globfree(&h);
+    if (!es) continue;
+    anotar("el proceso %d no respondia y retenia el puerto %d: se termina", (int)p, puerto);
+    kill(p, SIGKILL);
+  }
+  globfree(&g);
+}
+
+/* Abre el mismo puerto para todos los procesos. Primero comprueba que no lo tenga otro programa (con SO_REUSEPORT no
+ * daria error); si lo tiene la version anterior de este mismo servicio, espera a que lo suelte (es cosa de ms). */
+static int abrir_puerto(const char *host, int puerto, int fam, int cola) {
+  int fd = -1;
+  for (int i = 0; i < 60 && fd < 0; i++) {
+    fd = escuchar(host, puerto, fam, 0, cola);
+    if (fd < 0) {
+      if (errno != EADDRINUSE) return -1;
+      if (i == 40) echar_colgados(puerto);
+      usleep(50000);
+    }
+  }
+  if (fd < 0) return -1;
+  if (n_grupos == 1) {
+    grupos[0].f[grupos[0].n++].fd = fd;
+    return 0;
+  }
+  close(fd);
+  for (int g = 0; g < n_grupos; g++) {
+    fd = escuchar(host, puerto, fam, 1, cola);
+    if (fd < 0) return -1;
+    grupos[g].f[grupos[g].n++].fd = fd;
+  }
+  return 0;
+}
+
+static void crear_grupos(int n) {
+  n_grupos = n;
+  grupos = calloc((size_t)n, sizeof *grupos);
+  if (!grupos) { anotar("sin memoria"); exit(1); }
+}
+
+/* ------------------------------ Resumenes (SHA-1, base64, CRC-32) ------------------------------ */
+static void sha1(const void *dato, size_t n, uint8_t out[20]) {
+  uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+  const uint8_t *p = dato;
+  uint8_t b[64];
+  size_t resto = n;
+  int estado = 0;                       /* 0: datos; 1: falta el relleno; 2: terminado */
+  while (estado < 2) {
+    size_t k = resto < 64 ? resto : 64;
+    memcpy(b, p, k);
+    p += k;
+    resto -= k;
+    if (k < 64) {
+      memset(b + k, 0, 64 - k);
+      if (!estado) b[k] = 0x80;
+      if (k < 56 || estado) {
+        uint64_t bits = (uint64_t)n * 8;
+        for (int i = 0; i < 8; i++) b[63 - i] = (uint8_t)(bits >> (8 * i));
+        estado = 2;
+      } else estado = 1;
+    }
+    uint32_t w[80], a = h[0], c = h[1], d = h[2], e = h[3], f = h[4];
+    for (int i = 0; i < 16; i++)
+      w[i] = (uint32_t)b[i * 4] << 24 | (uint32_t)b[i * 4 + 1] << 16 | (uint32_t)b[i * 4 + 2] << 8 | b[i * 4 + 3];
+    for (int i = 16; i < 80; i++) {
+      uint32_t x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+      w[i] = x << 1 | x >> 31;
+    }
+    for (int i = 0; i < 80; i++) {
+      uint32_t g, k2;
+      if (i < 20) { g = (c & d) | (~c & e); k2 = 0x5A827999; }
+      else if (i < 40) { g = c ^ d ^ e; k2 = 0x6ED9EBA1; }
+      else if (i < 60) { g = (c & d) | (c & e) | (d & e); k2 = 0x8F1BBCDC; }
+      else { g = c ^ d ^ e; k2 = 0xCA62C1D6; }
+      uint32_t x = (a << 5 | a >> 27) + g + f + k2 + w[i];
+      f = e;
+      e = d;
+      d = c << 30 | c >> 2;
+      c = a;
+      a = x;
+    }
+    h[0] += a;
+    h[1] += c;
+    h[2] += d;
+    h[3] += e;
+    h[4] += f;
+  }
+  for (int i = 0; i < 20; i++) out[i] = (uint8_t)(h[i / 4] >> (24 - 8 * (i % 4)));
+}
+
+static void base64(const uint8_t *d, size_t n, char *o) {
+  static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (size_t i = 0; i < n; i += 3) {
+    uint32_t v = (uint32_t)d[i] << 16 | (i + 1 < n ? (uint32_t)d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
+    *o++ = T[v >> 18];
+    *o++ = T[v >> 12 & 63];
+    *o++ = i + 1 < n ? T[v >> 6 & 63] : '=';
+    *o++ = i + 2 < n ? T[v & 63] : '=';
+  }
+  *o = 0;
+}
+
+static uint32_t crc32_de(const char *s, size_t n) {
+  uint32_t c = 0xFFFFFFFF;
+  while (n--) {
+    c ^= (uint8_t)*s++;
+    for (int i = 0; i < 8; i++) c = c & 1 ? c >> 1 ^ 0xEDB88320 : c >> 1;
+  }
+  return ~c;
+}
+
+/* ------------------------------ Proxy: lectura del saludo ------------------------------ */
+#define MAX_RONDAS 8                    /* payloads seguidos que se aceptan en una conexion */
+#define MAX_CABECERA 32768              /* un payload normal no llega a 2 KB */
+#define ES_BLANCO(c) ((c) == ' ' || ((c) >= 9 && (c) <= 13))
+
+static int p_defecto = 22, p_alterno;
+static uint8_t permitido[65536];
+static int respuesta = 101, con_socks, repartir = 1, reparto_ok, acuse_ya;
+static int directo;                     /* puerto de Dropbear: la conexion se entrega nada mas aceptarla, sin leer nada */
+static long ram_piso_mb;                /* con menos RAM libre que esto las sesiones nuevas esperan: se cuida a las que ya estan */
+static long ram_min_mb;                 /* con menos RAM libre que esto, las sesiones nuevas van a p_alterno (Dropbear) */
+static char *propios[80];
+static int n_propios;
+
+static int es_propio(const char *h, size_t n) {
+  while (n && ES_BLANCO(h[0])) { h++; n--; }
+  while (n && ES_BLANCO(h[n - 1])) n--;
+  while (n && (h[0] == '[' || h[0] == ']')) { h++; n--; }
+  while (n && (h[n - 1] == '[' || h[n - 1] == ']')) n--;
+  for (int i = 0; i < n_propios; i++)
+    if (strlen(propios[i]) == n && !strncasecmp(propios[i], h, n)) return 1;
+  return 0;
+}
+static void propio(const char *h) {
+  size_t n = strlen(h);
+  while (n && ES_BLANCO(h[0])) { h++; n--; }
+  while (n && ES_BLANCO(h[n - 1])) n--;
+  if (n && n_propios < (int)N(propios)) propios[n_propios++] = strndup(h, n);
+}
+
+/* "host:puerto", "[ipv6]:puerto" -> puerto (0 si no hay o no es valido) y el host en *h / *hn */
+static int partir_destino(const char *v, size_t n, const char **h, size_t *hn) {
+  while (n && ES_BLANCO(v[0])) { v++; n--; }
+  while (n && ES_BLANCO(v[n - 1])) n--;
+  const char *p = NULL;
+  size_t pn = 0;
+  *h = v;
+  *hn = n;
+  if (n && v[0] == '[') {
+    const char *c = memchr(v, ']', n);
+    *h = v + 1;
+    *hn = c ? (size_t)(c - v - 1) : n - 1;
+    if (c && c + 1 < v + n && c[1] == ':') { p = c + 2; pn = (size_t)(v + n - p); }
+  } else {
+    const char *c = memrchr(v, ':', n);
+    if (c && !memchr(v, ':', (size_t)(c - v))) {
+      *hn = (size_t)(c - v);
+      p = c + 1;
+      pn = (size_t)(v + n - p);
+    }
+  }
+  long x = 0;
+  while (pn && ES_BLANCO(*p)) { p++; pn--; }
+  if (!pn || pn > 9) return 0;
+  for (size_t i = 0; i < pn; i++) {
+    if (p[i] < '0' || p[i] > '9') return 0;
+    x = x * 10 + (p[i] - '0');
+  }
+  return x > 0 && x < 65536 ? (int)x : 0;
+}
+
+static int destino_local(const char *v, size_t n) {      /* puerto local permitido o 0 */
+  const char *h;
+  size_t hn;
+  int p = partir_destino(v, n, &h, &hn);
+  return p && (p == p_defecto || permitido[p]) && es_propio(h, hn) ? p : 0;
+}
+
+/* Payload: toda primera linea de texto sin caracteres de control (GET, CF-RAY, BMOVE, "HTTP/2.0  200"...). Lo binario
+ * (TLS, SOCKS5...) y el banner SSH no lo son: van directos al SSH. */
+static int es_payload(const char *b, size_t n) {
+  static const char *const METODOS[] = {"GET ", "POST ", "PUT ", "HEAD ", "CONNECT ", "OPTIONS ", "PATCH ", "DELETE ",
+                                        "TRACE ", "PROPFIND ", "MOVE ", "COPY ", "LOCK ", "UNLOCK ", "MKCOL ", "ACL "};
+  while (n && (*b == '\r' || *b == '\n')) { b++; n--; }
+  if (n > 2048) n = 2048;
+  if (!n || !memcmp(b, "SSH-", n < 4 ? n : 4)) return 0;
+  for (size_t i = 0; i < N(METODOS); i++) {
+    size_t l = strlen(METODOS[i]);
+    if (n >= l && !memcmp(b, METODOS[i], l)) return 1;
+  }
+  const char *nl = memchr(b, '\n', n);
+  size_t k = nl ? (size_t)(nl - b) : n, i = 0;
+  while (k && b[k - 1] == '\r') k--;
+  while (i < k && (b[i] == ' ' || b[i] == '\t')) i++;
+  if (i == k || (uint8_t)b[i] < 0x21 || (uint8_t)b[i] > 0x7e) return 0;
+  for (i++; i < k; i++) {
+    uint8_t c = (uint8_t)b[i];
+    if ((c < 0x20 && c != '\t' && c != '\r') || c == 0x7f) return 0;
+  }
+  return 1;
+}
+
+/* Fin de la cabecera: linea vacia (CRLF o solo LF) o un banner SSH pegado al final. Devuelve 1 y [ini, fin). */
+static int fin_cabecera(const char *b, size_t n, size_t desde, size_t *ini, size_t *fin) {
+  for (const char *p = b + desde; (p = memchr(p, '\n', (size_t)(b + n - p))); p++) {
+    size_t i = (size_t)(p - b), k = i + 1;
+    if (k < n && b[k] == '\r') k++;
+    if (k < n && b[k] == '\n') {
+      *ini = i > desde && b[i - 1] == '\r' ? i - 1 : i;
+      *fin = k + 1;
+      return 1;
+    }
+    if (n - i > 4 && !memcmp(p + 1, "SSH-", 4)) {
+      *ini = i;
+      *fin = i + 1;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* Lee la cabecera ya completa: arma la respuesta, elige destino y, si viene de una CDN, la IP real del cliente. */
+static size_t responder(const char *b, size_t n, int *puerto, uint32_t *clave, char out[256]) {
+  int conecta = 0, sube = 0, visto = 0;
+  const char *ws = NULL, *ip = NULL;
+  size_t wsn = 0, ipn = 0;
+  for (size_t i = 0, num = 0; i <= n; num++) {
+    const char *l = b + i, *e = memchr(l, '\n', n - i);
+    size_t m = e ? (size_t)(e - l) : n - i;
+    i += m + 1;
+    if (e && m && l[m - 1] == '\r') m--;
+    if (!num) {                         /* "CONNECT host:puerto ..." */
+      size_t k = 0, a, c;
+      while (k < m && ES_BLANCO(l[k])) k++;
+      for (a = k; k < m && !ES_BLANCO(l[k]);) k++;
+      if (k - a == 7 && !strncasecmp(l + a, "CONNECT", 7)) {
+        conecta = 1;
+        while (k < m && ES_BLANCO(l[k])) k++;
+        for (c = k; k < m && !ES_BLANCO(l[k]);) k++;
+        int p = destino_local(l + c, k - c);
+        if (p) { *puerto = p; visto = 1; }
+      }
+      continue;
+    }
+    const char *dp = memchr(l, ':', m);
+    if (!dp) continue;
+    size_t kn = (size_t)(dp - l);
+    const char *v = dp + 1;
+    size_t vn = m - kn - 1;
+    if (!visto && kn == 11 && !strncasecmp(l, "x-real-host", 11)) {     /* solo cuenta la primera */
+      int p = destino_local(v, vn);
+      if (p) *puerto = p;
+      visto = 1;
+    }
+    while (kn && ES_BLANCO(l[0])) { l++; kn--; }
+    while (kn && ES_BLANCO(l[kn - 1])) kn--;
+    while (vn && ES_BLANCO(v[0])) { v++; vn--; }
+    while (vn && ES_BLANCO(v[vn - 1])) vn--;
+    if (kn == 7 && !strncasecmp(l, "upgrade", 7)) sube = 1;
+    else if (kn == 17 && !strncasecmp(l, "sec-websocket-key", 17)) { ws = v; wsn = vn; }
+    else if (kn == 16 && !strncasecmp(l, "cf-connecting-ip", 16)) { ip = v; ipn = vn; }
+    else if (!ip && kn == 15 && !strncasecmp(l, "x-forwarded-for", 15)) {
+      const char *c = memchr(v, ',', vn);
+      ip = v;
+      ipn = c ? (size_t)(c - v) : vn;
+    }
+  }
+  /* Detras de una CDN (Cloudflare) todos los clientes llegan desde pocas IP: se usa la del cliente para repartir */
+  if (ip && ipn && ipn < 64) *clave = crc32_de(ip, ipn);
+  if (conecta || (!sube && respuesta != 101)) {
+    static const char R[] = "HTTP/1.1 200 Connection established\r\n\r\n";
+    memcpy(out, R, sizeof R - 1);
+    return sizeof R - 1;
+  }
+  int k = snprintf(out, 256, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n");
+  if (ws && wsn && wsn <= 512) {
+    char t[600], acc[32];
+    uint8_t r[20];
+    memcpy(t, ws, wsn);
+    memcpy(t + wsn, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", 36);
+    sha1(t, wsn + 36, r);
+    base64(r, 20, acc);
+    k += snprintf(out + k, 256 - (size_t)k, "Sec-WebSocket-Accept: %s\r\n", acc);
+  }
+  k += snprintf(out + k, 256 - (size_t)k, "\r\n");
+  return (size_t)k;
+}
+
+/* ------------------------------ Proxy: conexiones ------------------------------ */
+enum { E_TLS, E_PRIMERO, E_LINEA, E_CABECERA, E_MAS, E_S_METODOS, E_S_PIDE, E_PAUSA, E_CONECTA, E_TUNEL, E_CIERRA, E_FIN };
+struct salida { char *b; uint32_t n, o; };        /* lo que no cupo en un socket */
+struct tunel {
+  struct fuente cli, des;                         /* cliente y destino local (SSH, Dropbear u OpenVPN) */
+  struct plazo paso, total;
+  struct salida a_cli, a_des;
+  char *h;                                        /* datos del cliente aun sin entregar (o por si hay que repetir) */
+  uint32_t hn, hcap, visto, clave;                /* visto: hasta donde ya se busco el fin de la cabecera */
+  uint16_t puerto;
+  uint8_t estado, rondas, intento;
+  uint16_t turnos;
+  uint8_t fin_cli : 1, sin_origen : 1, con_origen : 1, hablo : 1, otro : 1;
+#ifdef CON_TLS
+  SSL *ssl;
+#endif
+};
+static struct cola q_primero, q_seguir, q_paso, q_saludo, q_turno, q_pausa1, q_pausa2, q_pausa3, q_conecta, q_prueba, q_cierre, q_aceptar;
+static struct plazo p_aceptar;
+static long n_tuneles;
+static struct { uint64_t ventana; uint32_t n; } *cupo;       /* compartido entre procesos: SSH nuevos por cuarto de segundo */
+static uint32_t cupo_max;
+#ifdef CON_TLS
+/* OpenSSL no toca los sockets: lee de tls_ent (lo que trajo un unico recv) y escribe en tls_sal (que sale con un unico
+ * send). Son del proceso, no de cada conexion: solo tienen algo mientras se atiende un evento. */
+static SSL_CTX *tls;
+static BIO *tls_bio;
+static char tls_ent[1 << 16], tls_sal[sizeof bufer + (1 << 16)];
+static size_t tls_en, tls_eo, tls_sn;
+#define ES_TLS(t) ((t)->ssl != NULL)
+#else
+#define ES_TLS(t) 0
+#endif
+
+static void seguir_saludo(struct tunel *t, int agotado);
+static void dar_destino(struct tunel *t);
+
+static void salida_libre(struct salida *s) {
+  free(s->b);
+  s->b = NULL;
+  s->n = s->o = 0;
+}
+static int salida_guardar(struct salida *s, const char *b, size_t n) {      /* anade n bytes; -1 sin memoria */
+  if (!n) return 0;
+  uint32_t vivo = s->n - s->o;
+  char *x = malloc(vivo + n);
+  if (!x) return -1;
+  if (vivo) memcpy(x, s->b + s->o, vivo);
+  memcpy(x + vivo, b, n);
+  free(s->b);
+  s->b = x;
+  s->o = 0;
+  s->n = vivo + (uint32_t)n;
+  return 0;
+}
+
+/* bytes que cupieron (0: ninguno), -1 error */
+static ssize_t mandar(int fd, const char *b, size_t n) {
+  ssize_t r = send(fd, b, n, MSG_NOSIGNAL);
+  return r >= 0 ? r : errno == EAGAIN || errno == EINTR ? 0 : -1;
+}
+
+#ifdef CON_TLS
+static int bio_leer(BIO *b, char *p, int n) {
+  size_t k = tls_en - tls_eo;
+  BIO_clear_retry_flags(b);
+  if (!k) { BIO_set_retry_read(b); return -1; }
+  if (k > (size_t)n) k = (size_t)n;
+  memcpy(p, tls_ent + tls_eo, k);
+  tls_eo += k;
+  return (int)k;
+}
+static int bio_escribir(BIO *b, const char *p, int n) {
+  BIO_clear_retry_flags(b);
+  if (n < 0 || (size_t)n > sizeof tls_sal - tls_sn) return -1;
+  memcpy(tls_sal + tls_sn, p, (size_t)n);
+  tls_sn += (size_t)n;
+  return n;
+}
+static long bio_control(BIO *b, int orden, long n, void *p) {
+  (void)b; (void)n; (void)p;
+  return orden == BIO_CTRL_FLUSH;
+}
+static int tls_vaciar(struct tunel *t) {          /* manda lo que OpenSSL dejo escrito; -1: el cliente ya no esta */
+  size_t n = tls_sn;
+  tls_sn = 0;
+  ssize_t w = !n || t->a_cli.n ? 0 : mandar(t->cli.fd, tls_sal, n);
+  return w < 0 || salida_guardar(&t->a_cli, tls_sal + w, n - (size_t)w) ? -1 : 0;
+}
+static int tls_recibir(struct tunel *t) {         /* 1 hay datos en tls_ent, 0 el cliente cerro, -1 esperar, -2 error */
+  ssize_t r = recv(t->cli.fd, tls_ent, sizeof tls_ent, 0);
+  tls_eo = 0;
+  tls_en = r > 0 ? (size_t)r : 0;
+  return r > 0 ? 1 : !r ? 0 : errno == EAGAIN || errno == EINTR ? -1 : -2;
+}
+/* Descifra todo lo que haya en tls_ent (siempre cabe en bufer). >0 bytes, 0 fin, -1 esperar, -2 error */
+static ssize_t tls_descifrar(struct tunel *t, char *b, size_t n) {
+  size_t k = 0;
+  for (;;) {
+    ERR_clear_error();
+    int r = SSL_read(t->ssl, b + k, (int)(n - k));
+    if (r > 0) { k += (size_t)r; if (k < n) continue; }
+    int e = r > 0 ? SSL_ERROR_WANT_READ : SSL_get_error(t->ssl, r);
+    if (tls_vaciar(t)) return -2;                 /* respuestas propias de TLS (cambio de claves, avisos) */
+    if (k) return (ssize_t)k;                     /* un cierre detras de los datos: ver tls_cerrado */
+    return e == SSL_ERROR_WANT_READ ? -1 : e == SSL_ERROR_ZERO_RETURN ? 0 : -2;
+  }
+}
+static int tls_cerrado(struct tunel *t) { return ES_TLS(t) && (SSL_get_shutdown(t->ssl) & SSL_RECEIVED_SHUTDOWN); }
+#else
+#define tls_cerrado(t) 0
+#endif
+
+static void cerrar_cli(struct tunel *t) {
+#ifdef CON_TLS
+  if (t->ssl) {
+    if (t->cli.fd >= 0 && !t->a_cli.n && SSL_is_init_finished(t->ssl)) {
+      ERR_clear_error();
+      SSL_shutdown(t->ssl);
+      if (tls_sn && mandar(t->cli.fd, tls_sal, tls_sn) < 0) errno = 0;
+      tls_sn = 0;
+    }
+    SSL_free(t->ssl);
+    t->ssl = NULL;
+  }
+#endif
+  fuente_cerrar(&t->cli);
+}
+static void cerrar(struct tunel *t) {
+  if (t->estado == E_FIN) return;
+  t->estado = E_FIN;
+  plazo_quitar(&t->paso);
+  plazo_quitar(&t->total);
+  cerrar_cli(t);
+  fuente_cerrar(&t->des);
+  salida_libre(&t->a_cli);
+  salida_libre(&t->a_des);
+  free(t->h);
+  t->h = NULL;
+  n_tuneles--;
+  tirar(t);
+}
+static void vence_cerrar(struct plazo *p) { cerrar(de(p, struct tunel, total)); }
+
+/* >0 leidos, 0 fin, -1 hay que esperar, -2 error */
+static ssize_t cli_leer(struct tunel *t, char *b, size_t n) {
+#ifdef CON_TLS
+  if (t->ssl) {
+    int r = tls_recibir(t);
+    return r > 0 ? tls_descifrar(t, b, n) : r;
+  }
+#endif
+  ssize_t r = recv(t->cli.fd, b, n, 0);
+  if (r >= 0) return r;
+  return errno == EAGAIN || errno == EINTR ? -1 : -2;
+}
+
+/* Que eventos interesan segun el estado: no se lee de un lado mientras el otro no de abasto */
+static void ajustar(struct tunel *t) {
+  uint32_t c = 0, d = 0;
+  switch (t->estado) {
+    case E_FIN: return;
+#ifdef CON_TLS
+    case E_TLS: c = t->a_cli.n ? EPOLLIN | EPOLLOUT : EPOLLIN; break;
+#endif
+    case E_CIERRA:
+      if (t->a_cli.n) c = EPOLLOUT;
+      if (t->a_des.n) d = EPOLLOUT;
+      break;
+    case E_TUNEL:
+      if (!t->a_des.n && !t->fin_cli) c = EPOLLIN;
+      if (t->a_cli.n) c |= EPOLLOUT; else d = EPOLLIN;
+      if (t->a_des.n) d |= EPOLLOUT;
+      break;
+    default:                                      /* saludo, pausa o conectando */
+      if (!t->fin_cli && t->hn < MAX_CABECERA) c = EPOLLIN;
+      /* sin TLS el saludo solo se mira, no se saca del socket: hace falta que avise una vez por cada dato nuevo */
+      if (!ES_TLS(t)) c |= EPOLLRDHUP | EPOLLET;
+      if (t->a_cli.n) c |= EPOLLOUT;
+      if (t->estado == E_CONECTA) d = EPOLLOUT;
+  }
+  if (t->cli.fd >= 0 && vigilar(&t->cli, c)) { cerrar(t); return; }
+  if (t->des.fd >= 0 && vigilar(&t->des, d)) cerrar(t);
+}
+
+/* Cierre ordenado: se entrega lo que ya estaba guardado y despues se cierra cada lado */
+static void terminar(struct tunel *t, int cli_roto, int des_roto) {
+  if (t->estado == E_FIN) return;
+  if (t->estado != E_CIERRA) {
+    t->estado = E_CIERRA;
+    plazo_quitar(&t->paso);
+    plazo_poner(&t->total, &q_cierre, vence_cerrar);
+  }
+  if (cli_roto) salida_libre(&t->a_cli);
+  if (des_roto) salida_libre(&t->a_des);
+  if (!t->a_des.n) fuente_cerrar(&t->des);
+  if (!t->a_cli.n) cerrar_cli(t);
+  if (!t->a_cli.n && !t->a_des.n) cerrar(t);
+  else ajustar(t);
+}
+
+static int a_cliente(struct tunel *t, const char *b, size_t n) {      /* 0 bien; -1 el cliente ya no esta */
+#ifdef CON_TLS
+  if (t->ssl) {
+    while (n) {
+      ERR_clear_error();
+      int r = SSL_write(t->ssl, b, n > 16384 ? 16384 : (int)n);
+      if (r <= 0) { tls_sn = 0; return -1; }
+      b += r;
+      n -= (size_t)r;
+    }
+    return tls_vaciar(t);                         /* lo que quede guardado en a_cli ya va cifrado */
+  }
+#endif
+  ssize_t w = t->a_cli.n ? 0 : mandar(t->cli.fd, b, n);
+  if (w < 0 || salida_guardar(&t->a_cli, b + w, n - (size_t)w)) return -1;
+  return 0;
+}
+static int a_destino(struct tunel *t, const char *b, size_t n) {
+  ssize_t w = t->a_des.n ? 0 : mandar(t->des.fd, b, n);
+  return w < 0 ? -1 : salida_guardar(&t->a_des, b + w, n - (size_t)w);
+}
+static int soltar(struct salida *s, int fd) {     /* reintenta lo guardado; -1 error */
+  while (s->n) {
+    ssize_t w = mandar(fd, s->b + s->o, s->n - s->o);
+    if (w < 0) return -1;
+    if (!w) return 0;
+    s->o += (uint32_t)w;
+    if (s->o == s->n) salida_libre(s);
+  }
+  return 0;
+}
+
+static int guardar(struct tunel *t, const char *b, size_t n) {        /* anade datos del cliente a t->h */
+  if (t->hn + n > t->hcap) {
+    uint32_t c = t->hcap ? t->hcap : 512;
+    while (c < t->hn + n) c *= 2;
+    char *x = realloc(t->h, c);
+    if (!x) return -1;
+    t->h = x;
+    t->hcap = c;
+  }
+  memcpy(t->h + t->hn, b, n);
+  t->hn += (uint32_t)n;
+  return 0;
+}
+static void olvidar(struct tunel *t) {            /* el destino ya hablo: no habra que repetir nada */
+  t->hablo = 1;
+  free(t->h);
+  t->h = NULL;
+  t->hn = t->hcap = 0;
+}
+
+/* ---- Del cliente al destino y al reves ---- */
+static void pasa_cli(struct tunel *t) {
+  ssize_t r = cli_leer(t, bufer, sizeof bufer);
+  if (r == -1) return;
+  if (r <= 0) {
+    t->fin_cli = 1;
+    terminar(t, r < 0, 0);
+    return;
+  }
+  if (!t->hablo) {                                /* copia por si el destino cierra sin saludar y hay que repetir */
+    if (t->hn + (size_t)r > MAX_CABECERA) olvidar(t);
+    else if (guardar(t, bufer, (size_t)r)) { cerrar(t); return; }
+  }
+  if (a_destino(t, bufer, (size_t)r)) terminar(t, 0, 1);
+  else if (tls_cerrado(t)) { t->fin_cli = 1; terminar(t, 0, 0); }
+}
+
+static void reintentar(struct tunel *t);
+static int rechazo(const char *b, ssize_t n) {    /* sshd avisa asi cuando no puede atender una conexion mas */
+  static const char *const M[] = {"Exceeded MaxStartups", "Not allowed at this time"};
+  for (size_t i = 0; i < N(M); i++)
+    if (n >= (ssize_t)strlen(M[i]) && !memcmp(b, M[i], strlen(M[i]))) return 1;
+  return 0;
+}
+static void pasa_des(struct tunel *t) {
+  ssize_t r = recv(t->des.fd, bufer, sizeof bufer, 0);
+  if (r < 0 && (errno == EAGAIN || errno == EINTR)) return;
+  if (!t->hablo) {
+    /* SSH o Dropbear cerraron sin dar su banner (demasiados inicios de sesion a la vez, o se estan reiniciando):
+     * el cliente no se entera, se repite en un momento */
+    if ((r <= 0 || rechazo(bufer, r)) && !t->fin_cli) { reintentar(t); return; }
+    olvidar(t);
+  }
+  if (r <= 0) { terminar(t, 0, 1); return; }
+  if (acuse_ya && r < 16384) opcion(t->des.fd, IPPROTO_TCP, TCP_QUICKACK, 1);     /* sshd espera el acuse para seguir */
+  if (a_cliente(t, bufer, (size_t)r)) terminar(t, 1, 0);
+}
+
+static void ev_des(struct fuente *f, uint32_t ev);
+
+static void conectado(struct tunel *t) {
+  plazo_quitar(&t->paso);
+  if (t->con_origen) reparto_ok = 1;
+  else if (t->sin_origen && repartir && !reparto_ok) {
+    repartir = 0;                                 /* desde 127.x.y.z no se puede; desde 127.0.0.1 si */
+    anotar("no se puede salir desde 127.x.y.z: se usa 127.0.0.1");
+  }
+  t->estado = E_TUNEL;
+  if (t->hn && a_destino(t, t->h, t->hn)) { reintentar(t); return; }
+  if (t->fin_cli) { terminar(t, 0, 0); return; }  /* el cliente ya cerro: se entrega y se cierra */
+  ajustar(t);
+}
+
+static void vence_pausa(struct plazo *p) { dar_destino(de(p, struct tunel, paso)); }
+static void pausa(struct tunel *t, struct cola *q) {
+  t->estado = E_PAUSA;
+  plazo_poner(&t->paso, q, vence_pausa);
+  ajustar(t);
+}
+static void reintentar(struct tunel *t) {
+  static struct cola *const PAUSA[] = {&q_pausa1, &q_pausa1, &q_pausa2, &q_pausa2, &q_pausa3};
+  fuente_cerrar(&t->des);
+  salida_libre(&t->a_des);
+  plazo_quitar(&t->paso);
+  if (t->intento >= N(PAUSA) || t->fin_cli) { terminar(t, 0, 1); return; }
+  t->otro ^= 1;                                   /* si hay un destino alterno, se turnan */
+  if (!t->intento++ && p_alterno) dar_destino(t);
+  else pausa(t, PAUSA[t->intento - 1]);
+}
+static void fallo_conexion(struct tunel *t, int err) {
+  fuente_cerrar(&t->des);
+  if (t->con_origen && err != ECONNREFUSED && !reparto_ok && !t->sin_origen) {
+    t->sin_origen = 1;                            /* quiza no se pueda salir desde 127.x.y.z: se prueba sin eso */
+    dar_destino(t);
+  } else reintentar(t);
+}
+static void vence_conexion(struct plazo *p) { fallo_conexion(de(p, struct tunel, paso), ETIMEDOUT); }
+
+static long ram_libre_mb(void) {                  /* MemAvailable; se mira como mucho una vez por segundo */
+  static int fd = -1;
+  static uint64_t cuando;
+  static long mb = LONG_MAX;
+  if (fd < 0) fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+  if (fd < 0 || (cuando && ahora - cuando < 1000)) return mb;
+  char b[512];
+  ssize_t n = pread(fd, b, sizeof b - 1, 0);
+  cuando = ahora;
+  if (n <= 0) return mb;
+  b[n] = 0;
+  char *p = strstr(b, "MemAvailable:");
+  if (p) mb = strtol(p + 13, NULL, 10) / 1024;
+  return mb;
+}
+
+static int cpu_libre(void) {                      /* /proc/loadavg dice cuantos procesos quieren CPU en este momento */
+  static int fd = -1, sitio;
+  static uint64_t cuando;
+  if (fd < 0) fd = open("/proc/loadavg", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  if (cuando != ahora) {
+    char b[128], *p = b;
+    ssize_t n = pread(fd, b, sizeof b - 1, 0);
+    cuando = ahora;
+    b[n > 0 ? n : 0] = 0;
+    for (int i = 0; i < 3 && p; i++) if ((p = strchr(p, ' '))) p++;
+    sitio = p ? 2 * nucleos() + 1 - atoi(p) : 0;  /* este proceso cuenta como uno */
+  }
+  return sitio-- > 0;
+}
+
+/* Una avalancha de reconexiones (reinicio del VPS, corte de red) se atiende por orden y a un ritmo que los nucleos
+ * aguantan: esperar aqui no cuesta nada; cientos de SSH negociando a la vez agotan la RAM y tardan mas todos. Con los
+ * nucleos libres no espera nadie; ocupados, siempre pasan al menos cupo_max por cuarto de segundo. */
+static int hay_turno(struct tunel *t) {
+  if (!t->turnos && q_turno.c.sig != &q_turno.c) return 0;        /* hay cola: detras del ultimo */
+  if (cpu_libre()) return 1;
+  uint64_t v = ahora / 250;
+  if (__atomic_load_n(&cupo->ventana, __ATOMIC_RELAXED) != v) {
+    __atomic_store_n(&cupo->ventana, v, __ATOMIC_RELAXED);
+    __atomic_store_n(&cupo->n, 0, __ATOMIC_RELAXED);
+  }
+  return __atomic_fetch_add(&cupo->n, 1, __ATOMIC_RELAXED) < cupo_max;
+}
+
+/* Terminado el saludo: 1) se entrega la conexion a un SSH nuevo (--entrega), o 2) se conecta con el puerto local */
+static void dar_destino(struct tunel *t) {
+  plazo_quitar(&t->paso);
+  plazo_quitar(&t->total);
+  int puerto = t->puerto;
+  if (p_alterno && puerto == p_defecto) {
+    int ligero = ram_min_mb && ram_libre_mb() < ram_min_mb;
+    if (ligero ^ t->otro) puerto = p_alterno;
+  }
+  for (int i = 0; i < n_entregas && t->intento < 2 && !t->a_cli.n && !t->fin_cli; i++) {
+    if (entregas[i].puerto != puerto || !entregas[i].sirve) continue;
+    if (t->turnos < 600 && (ram_libre_mb() < ram_piso_mb || !hay_turno(t))) { t->turnos++; pausa(t, &q_turno); return; }
+    if (ram_libre_mb() < ram_piso_mb / 2) { cerrar(t); return; }        /* 12 s sin RAM: antes esto que perder a los demas */
+    if (!ES_TLS(t) && !t->hn) {                   /* SSH se queda con el socket del cliente: aqui se acabo el trabajo */
+      if (t->cli.puesta) epoll_ctl(ep, EPOLL_CTL_DEL, t->cli.fd, NULL);     /* cerrarlo no basta: lo seguira teniendo SSH */
+      t->cli.puesta = 0;
+      if (pedir(i, t->cli.fd)) break;
+      cerrar(t);
+      return;
+    }
+    int s[2];                                     /* TLS: el proxy sigue en medio, pero sin pasar por la red local */
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, s)) break;
+    opcion(s[0], SOL_SOCKET, SO_SNDBUF, 131072);
+    opcion(s[1], SOL_SOCKET, SO_SNDBUF, 131072);
+    int mal = pedir(i, s[1]);
+    close(s[1]);
+    if (mal) { close(s[0]); break; }
+    t->des = (struct fuente){.al = ev_des, .fd = s[0]};
+    t->con_origen = 0;
+    conectado(t);
+    return;
+  }
+  if (directo) {                                  /* no hay otro servicio detras de este puerto */
+    if (t->intento++ < 5) pausa(t, &q_pausa1); else cerrar(t);
+    return;
+  }
+  int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (fd < 0) { cerrar(t); return; }
+  t->des = (struct fuente){.al = ev_des, .fd = fd};
+  opcion(fd, IPPROTO_TCP, TCP_NODELAY, 1);
+  opcion(fd, SOL_SOCKET, SO_RCVBUF, 131072);      /* cola corta entre SSH y el proxy: menos RAM y menos retraso */
+  t->con_origen = repartir && !t->sin_origen;
+  if (t->con_origen) {                            /* cada cliente sale de su propia 127.x.y.z (limites por IP de Dropbear) */
+    uint32_t h = t->clave;
+    struct sockaddr_in o = {.sin_family = AF_INET};
+    o.sin_addr.s_addr = htonl(127u << 24 | (1 + h % 254) << 16 | (h >> 8 & 255) << 8 | (1 + (h >> 16) % 254));
+    opcion(fd, IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, 1);
+    if (bind(fd, (void *)&o, sizeof o)) { fallo_conexion(t, errno); return; }
+  }
+  struct sockaddr_in d = {.sin_family = AF_INET, .sin_port = htons((uint16_t)puerto)};
+  d.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (!connect(fd, (void *)&d, sizeof d)) { conectado(t); return; }
+  if (errno != EINPROGRESS) { fallo_conexion(t, errno); return; }
+  t->estado = E_CONECTA;
+  plazo_poner(&t->paso, t->con_origen && !reparto_ok ? &q_prueba : &q_conecta, vence_conexion);
+  ajustar(t);
+}
+
+/* ---- Saludo: el mismo guion que vps-proxy.py. Sin TLS los datos se miran sin sacarlos del socket (MSG_PEEK) y solo se
+ * retira la cabecera: lo que venga detras (el banner del cliente) lo lee SSH cuando reciba la conexion ---- */
+struct vista { char *b; size_t n; };
+static int mirar(struct tunel *t, struct vista *v) {      /* 0 bien, -1 el cliente ya no esta */
+  if (ES_TLS(t)) { v->b = t->h; v->n = t->hn; return 0; }
+  ssize_t r = recv(t->cli.fd, bufer, MAX_CABECERA + 1, MSG_PEEK);
+  if (r < 0 && errno != EAGAIN && errno != EINTR) return -1;
+  if (!r) t->fin_cli = 1;
+  v->b = bufer;
+  v->n = r > 0 ? (size_t)r : 0;
+  return 0;
+}
+static void gastar(struct tunel *t, struct vista *v, size_t n) {
+  if (!n) return;
+  t->visto = 0;
+  if (!ES_TLS(t)) {
+    for (size_t k = 0; k < n;) {
+      ssize_t r = recv(t->cli.fd, v->b, n - k, MSG_TRUNC);      /* TCP: descarta sin copiar */
+      if (r <= 0) break;
+      k += (size_t)r;
+    }
+    ssize_t r = recv(t->cli.fd, bufer, MAX_CABECERA + 1, MSG_PEEK);
+    v->n = r > 0 ? (size_t)r : 0;
+    return;
+  }
+  t->hn -= (uint32_t)n;
+  if (t->hn) memmove(t->h, t->h + n, t->hn);
+  v->n = t->hn;
+}
+static void sin_blancos(struct tunel *t, struct vista *v) {   /* saltos y espacios sueltos antes de un payload o del banner */
+  size_t k = 0;
+  while (k < v->n && (v->b[k] == '\r' || v->b[k] == '\n' || v->b[k] == ' ' || v->b[k] == '\t')) k++;
+  gastar(t, v, k);
+}
+static void vence_paso(struct plazo *p) { seguir_saludo(de(p, struct tunel, paso), 1); }
+static void esperar(struct tunel *t, struct cola *q) { plazo_poner(&t->paso, q, vence_paso); ajustar(t); }
+
+static void seguir_saludo(struct tunel *t, int agotado) {
+  struct vista v;
+  if (mirar(t, &v)) { cerrar(t); return; }
+  for (;;) switch (t->estado) {
+    case E_PRIMERO:
+      if (!v.n) {
+        if (t->fin_cli) { cerrar(t); return; }
+        if (!agotado) { ajustar(t); return; }
+        dar_destino(t);                           /* SSH directo: el servidor habla primero */
+        return;
+      }
+      agotado = 0;
+      t->estado = con_socks && v.b[0] == 5 ? E_S_METODOS : E_LINEA;
+      continue;
+    case E_LINEA:
+      sin_blancos(t, &v);
+      if (!v.n && !t->rondas && !t->fin_cli) {    /* hasta ahora solo blancos: el payload viene detras */
+        t->estado = E_MAS;
+        esperar(t, &q_seguir);
+        return;
+      }
+      if (!es_payload(v.b, v.n)) {
+        /* un banner SSH (o su comienzo) sigue; lo binario no es SSH: no se gasta un proceso de SSH en rechazarlo */
+        if (v.n && memcmp(v.b, "SSH-", v.n < 4 ? v.n : 4)) { terminar(t, 0, 1); return; }
+        dar_destino(t);
+        return;
+      }
+      if (t->rondas >= MAX_RONDAS) { terminar(t, 0, 1); return; }
+      t->estado = E_CABECERA;
+      agotado = 0;
+      continue;
+    case E_CABECERA: {
+      size_t ini, fin;
+      if (!fin_cabecera(v.b, v.n, t->visto > 8 && t->visto <= v.n ? t->visto - 8 : 0, &ini, &fin)) {
+        t->visto = (uint32_t)v.n;
+        if (!agotado) {
+          if (t->fin_cli || v.n > MAX_CABECERA) { cerrar(t); return; }
+          esperar(t, &q_seguir);
+          return;
+        }
+        ini = fin = v.n;                          /* ya no llega nada: lo recibido es el payload completo */
+      }
+      char r[256];
+      int puerto = t->puerto;
+      size_t n = responder(v.b, ini, &puerto, &t->clave, r);
+      t->puerto = (uint16_t)puerto;
+      gastar(t, &v, fin);
+      if (a_cliente(t, r, n)) { cerrar(t); return; }
+      t->rondas++;
+      agotado = 0;
+      sin_blancos(t, &v);
+      if (v.n) { t->estado = E_LINEA; continue; }
+      t->estado = E_MAS;                          /* espera el siguiente payload o el banner SSH */
+      if (t->fin_cli) { terminar(t, 0, 1); return; }
+      esperar(t, &q_seguir);
+      return;
+    }
+    case E_MAS:
+      if (!v.n) {
+        if (t->fin_cli) { terminar(t, 0, 1); return; }
+        if (!agotado) { ajustar(t); return; }
+        dar_destino(t);
+        return;
+      }
+      agotado = 0;
+      sin_blancos(t, &v);
+      if (!v.n) { dar_destino(t); return; }
+      t->estado = E_LINEA;
+      continue;
+    case E_S_METODOS: {
+      if (v.n < 2 || v.n < 2u + (uint8_t)v.b[1]) goto falta;
+      int libre = memchr(v.b + 2, 0, (uint8_t)v.b[1]) != NULL;
+      gastar(t, &v, 2u + (uint8_t)v.b[1]);
+      if (a_cliente(t, libre ? "\5\0" : "\5\xff", 2)) { cerrar(t); return; }
+      if (!libre) { terminar(t, 0, 1); return; }
+      t->estado = E_S_PIDE;
+      agotado = 0;
+      continue;
+    }
+    case E_S_PIDE: {
+      char host[256];
+      size_t n;
+      if (v.n < 4) goto falta;
+      uint8_t orden = (uint8_t)v.b[1], tipo = (uint8_t)v.b[3], cod = 0;
+      if (tipo == 1) {
+        n = 10;
+        if (v.n < n) goto falta;
+        inet_ntop(AF_INET, v.b + 4, host, sizeof host);
+      } else if (tipo == 4) {
+        n = 22;
+        if (v.n < n) goto falta;
+        inet_ntop(AF_INET6, v.b + 4, host, sizeof host);
+      } else if (tipo == 3) {
+        if (v.n < 5) goto falta;
+        size_t k = (uint8_t)v.b[4];
+        n = 7 + k;
+        if (v.n < n) goto falta;
+        memcpy(host, v.b + 5, k);
+        host[k] = 0;
+        if (strlen(host) != k) host[0] = 0;
+      } else { cod = 8; n = v.n; host[0] = 0; }
+      if (!cod) {
+        int p = (uint8_t)v.b[n - 2] << 8 | (uint8_t)v.b[n - 1];
+        if (orden != 1) cod = 7;
+        else if (!p || !(p == p_defecto || permitido[p]) || !es_propio(host, strlen(host))) cod = 2;
+        else t->puerto = (uint16_t)p;
+      }
+      gastar(t, &v, n);
+      char r[10] = {5, (char)cod, 0, 1, 0, 0, 0, 0, 0, 0};
+      if (a_cliente(t, r, 10)) { cerrar(t); return; }
+      if (cod) { terminar(t, 0, 1); return; }
+      dar_destino(t);
+      return;
+    }
+    falta:
+      if (t->fin_cli || agotado) { cerrar(t); return; }
+      esperar(t, &q_paso);
+      return;
+    default:
+      return;
+  }
+}
+
+static void recibir_saludo(struct tunel *t, int ya) {      /* datos del cliente antes de tener destino; ya: TLS los tiene en tls_ent */
+#ifdef CON_TLS
+  if (ES_TLS(t)) {
+    ssize_t r = ya ? tls_descifrar(t, bufer, sizeof bufer) : cli_leer(t, bufer, sizeof bufer);
+    if (r == -1) { ajustar(t); return; }
+    if (r == -2) { cerrar(t); return; }
+    if (r && guardar(t, bufer, (size_t)r)) { cerrar(t); return; }
+    if (!r || tls_cerrado(t)) t->fin_cli = 1;
+  }
+#else
+  (void)ya;
+#endif
+  if (t->estado == E_PAUSA || t->estado == E_CONECTA) ajustar(t);     /* ya hay destino: se entrega al conectar */
+  else seguir_saludo(t, 0);
+}
+
+#ifdef CON_TLS
+static void saludo_tls(struct tunel *t) {
+  int r = tls_recibir(t);
+  if (r == -1) return;
+  if (r <= 0) { cerrar(t); return; }
+  ERR_clear_error();
+  r = SSL_accept(t->ssl);
+  int e = r == 1 ? SSL_ERROR_NONE : SSL_get_error(t->ssl, r);
+  if (tls_vaciar(t) || (e != SSL_ERROR_NONE && e != SSL_ERROR_WANT_READ)) { cerrar(t); return; }
+  if (r != 1) { ajustar(t); return; }
+  t->estado = E_PRIMERO;
+  plazo_poner(&t->paso, &q_primero, vence_paso);
+  if (tls_eo < tls_en) recibir_saludo(t, 1);      /* los datos llegaron junto al final del saludo TLS */
+  else ajustar(t);
+}
+#endif
+
+static void ev_cli(struct fuente *f, uint32_t ev) {
+  struct tunel *t = de(f, struct tunel, cli);
+  int leer = (ev & (EPOLLIN | EPOLLRDHUP | EPOLLERR | EPOLLHUP)) != 0;
+  if (t->a_cli.n && (ev & EPOLLOUT) && soltar(&t->a_cli, t->cli.fd)) { terminar(t, 1, 0); return; }
+#ifdef CON_TLS
+  if (t->estado == E_TLS) {
+    if (leer) saludo_tls(t); else ajustar(t);
+    return;
+  }
+#endif
+  if (t->estado == E_CIERRA) {
+    if (t->a_cli.n && (ev & (EPOLLERR | EPOLLHUP))) salida_libre(&t->a_cli);
+    terminar(t, 0, 0);
+    return;
+  }
+  if (t->estado != E_TUNEL) {
+    if (ev & (EPOLLERR | EPOLLHUP)) { cerrar(t); return; }
+    if ((ev & EPOLLRDHUP) && (t->estado == E_PAUSA || t->estado == E_CONECTA)) { cerrar(t); return; }
+    if (leer && !t->fin_cli) recibir_saludo(t, 0); else ajustar(t);
+    return;
+  }
+  if (t->a_des.n || t->fin_cli) {                 /* no se lee: el destino no da abasto */
+    if (ev & (EPOLLERR | EPOLLHUP)) { terminar(t, 1, 0); return; }
+  } else if (leer) pasa_cli(t);
+  ajustar(t);
+}
+
+static void ev_des(struct fuente *f, uint32_t ev) {
+  struct tunel *t = de(f, struct tunel, des);
+  if (t->estado == E_CONECTA) {
+    int e = 0;
+    socklen_t l = sizeof e;
+    getsockopt(f->fd, SOL_SOCKET, SO_ERROR, &e, &l);
+    if (e) fallo_conexion(t, e);
+    else if (ev & EPOLLOUT) conectado(t);
+    return;
+  }
+  if (t->a_des.n && (ev & EPOLLOUT) && soltar(&t->a_des, t->des.fd)) {
+    if (t->hablo || t->estado != E_TUNEL) terminar(t, 0, 1); else reintentar(t);
+    return;
+  }
+  if (t->estado == E_CIERRA) {
+    if (t->a_des.n && (ev & (EPOLLERR | EPOLLHUP))) salida_libre(&t->a_des);
+    terminar(t, 0, 0);
+    return;
+  }
+  if (t->estado != E_TUNEL) return;
+  if (ev & (EPOLLIN | EPOLLERR | EPOLLHUP)) {
+    if (!t->a_cli.n) pasa_des(t);
+    else if (ev & (EPOLLERR | EPOLLHUP)) { terminar(t, 0, 1); return; }
+  }
+  if (t->estado == E_TUNEL) ajustar(t);
+}
+
+static void vence_total(struct plazo *p) {
+  struct tunel *t = de(p, struct tunel, total);
+  if (t->estado < E_PAUSA) cerrar(t);             /* un cliente que gotea bytes no ocupa sitio para siempre */
+}
+
+static void vence_aceptar(struct plazo *p) {
+  (void)p;
+  if (retirado) return;
+  for (int i = 0; i < mi_grupo->n; i++)
+    if (mi_grupo->f[i].fd >= 0) vigilar(&mi_grupo->f[i], EPOLLIN);
+}
+
+static void ev_acepta(struct fuente *f, uint32_t ev) {
+  (void)ev;
+  for (int i = 0; i < 256; i++) {
+    struct sockaddr_storage d;
+    socklen_t l = sizeof d;
+    int fd = accept4(f->fd, (void *)&d, &l, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    struct tunel *t = NULL;
+    if (fd < 0) {
+      if (errno == EAGAIN) return;
+      if (errno == EINTR || errno == ECONNABORTED || errno == EPROTO) continue;
+    } else if (!(t = calloc(1, sizeof *t))) close(fd);
+    if (!t) {                                     /* sin descriptores o sin memoria: se respira un momento */
+      if (retirado) return;
+      for (int k = 0; k < mi_grupo->n; k++) vigilar(&mi_grupo->f[k], 0);
+      plazo_poner(&p_aceptar, &q_aceptar, vence_aceptar);
+      return;
+    }
+    n_tuneles++;
+    t->cli = (struct fuente){.al = ev_cli, .fd = fd};
+    t->des.fd = -1;
+    t->puerto = (uint16_t)p_defecto;
+    char ip[INET6_ADDRSTRLEN] = "";
+    if (d.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)&d)->sin_addr, ip, sizeof ip);
+    else if (d.ss_family == AF_INET6) inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&d)->sin6_addr, ip, sizeof ip);
+    else {                                        /* socket unix (detras de stunnel): no se sabe la IP */
+      static uint32_t serie;
+      snprintf(ip, sizeof ip, "%d-%u", (int)getpid(), serie++);
+    }
+    t->clave = crc32_de(ip, strlen(ip));
+    if (directo) { dar_destino(t); continue; }
+    plazo_poner(&t->total, &q_saludo, vence_total);
+#ifdef CON_TLS
+    if (tls) {
+      t->estado = E_TLS;
+      t->ssl = SSL_new(tls);
+      if (!t->ssl) { cerrar(t); continue; }
+      BIO_up_ref(tls_bio);
+      SSL_set_bio(t->ssl, tls_bio, tls_bio);
+      SSL_set_accept_state(t->ssl);
+      ajustar(t);
+      continue;
+    }
+#endif
+    t->estado = E_PRIMERO;
+    plazo_poner(&t->paso, &q_primero, vence_paso);
+    ajustar(t);
+  }
+}
+
+static int proxy_quedan(void) { return n_tuneles > 0; }
+
+static void proxy_empezar(struct grupo *g) {
+  cola_nueva(&q_primero, 3000);         /* cliente SSH que espera el banner del servidor */
+  cola_nueva(&q_seguir, 1000);          /* despues de responder un payload, espera mas datos */
+  cola_nueva(&q_paso, 10000);           /* cada paso de SOCKS5 */
+  cola_nueva(&q_saludo, 60000);         /* tiempo total del saludo */
+  cola_nueva(&q_turno, 20);             /* espera de turno para abrir una sesion (hasta 12 s) */
+  cola_nueva(&q_pausa1, 300);           /* reintentos hacia SSH o Dropbear */
+  cola_nueva(&q_pausa2, 1000);
+  cola_nueva(&q_pausa3, 2000);
+  cola_nueva(&q_conecta, 8000);
+  cola_nueva(&q_prueba, 3000);          /* primera salida desde 127.x.y.z */
+  cola_nueva(&q_cierre, 120000);        /* cliente que dejo de recibir */
+  cola_nueva(&q_aceptar, 200);
+  for (int i = 0; i < g->n; i++) {
+    g->f[i].al = ev_acepta;
+    vigilar(&g->f[i], EPOLLIN);
+  }
+}
+
+#ifdef CON_TLS
+static char *certificados;
+static int tls_preparar(void) {
+  BIO_METHOD *m = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "vps-motor");
+  if (!m || !BIO_meth_set_read(m, bio_leer) || !BIO_meth_set_write(m, bio_escribir) || !BIO_meth_set_ctrl(m, bio_control)) return -1;
+  tls_bio = BIO_new(m);
+  if (!tls_bio) return -1;
+  BIO_set_init(tls_bio, 1);
+  return 0;
+}
+/* Un PEM con certificado y clave, o varios separados por comas (RSA y ECDSA a la vez: cada cliente usa el que entienda) */
+static SSL_CTX *tls_contexto(void) {
+  SSL_CTX *x = SSL_CTX_new(TLS_server_method());
+  if (!x) return NULL;
+  SSL_CTX_set_mode(x, SSL_MODE_RELEASE_BUFFERS);
+  SSL_CTX_set_options(x, SSL_OP_NO_COMPRESSION | SSL_OP_NO_RENEGOTIATION | SSL_OP_CIPHER_SERVER_PREFERENCE |
+                             SSL_OP_PRIORITIZE_CHACHA);
+  SSL_CTX_set_dh_auto(x, 1);
+  SSL_CTX_set_session_id_context(x, (const unsigned char *)"vpspanel", 8);
+  SSL_CTX_set_session_cache_mode(x, SSL_SESS_CACHE_SERVER);
+  SSL_CTX_sess_set_cache_size(x, 2048);
+  SSL_CTX_set_timeout(x, 3600);
+  SSL_CTX_set_num_tickets(x, 1);
+  int aes = 1;
+#if defined(__x86_64__) || defined(__i386__)
+  aes = __builtin_cpu_supports("aes") != 0;
+#endif
+  /* los mismos cifrados que ofrece OpenSSL por defecto, con los mas rapidos para este procesador primero */
+  if (aes) {
+    SSL_CTX_set_ciphersuites(x, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256");
+    SSL_CTX_set_cipher_list(x, "ECDHE+AES128+AESGCM:ECDHE+AESGCM:ECDHE+CHACHA20:ALL:!COMPLEMENTOFDEFAULT:!eNULL");
+  } else {
+    SSL_CTX_set_ciphersuites(x, "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384");
+    SSL_CTX_set_cipher_list(x, "ECDHE+CHACHA20:ECDHE+AES128+AESGCM:ECDHE+AESGCM:ALL:!COMPLEMENTOFDEFAULT:!eNULL");
+  }
+  char *l = strdup(certificados), *sv = NULL;
+  int ok = 0;
+  for (char *f = strtok_r(l, ",", &sv); f; f = strtok_r(NULL, ",", &sv)) {
+    if (SSL_CTX_use_certificate_chain_file(x, f) == 1 && SSL_CTX_use_PrivateKey_file(x, f, SSL_FILETYPE_PEM) == 1 &&
+        SSL_CTX_check_private_key(x) == 1) { ok++; continue; }
+    char e[200];
+    ERR_error_string_n(ERR_get_error(), e, sizeof e);
+    ERR_clear_error();
+    anotar("certificado %s: %s", f, e);
+    if (!ok) break;                               /* el primero es obligatorio; los demas, no */
+  }
+  free(l);
+  if (ok) return x;
+  SSL_CTX_free(x);
+  return NULL;
+}
+static int tls_recargar(void) {
+  SSL_CTX *x = tls_contexto();
+  if (!x) { anotar("no se cambian los certificados"); return -1; }
+  unsigned char k[256];
+  long n = SSL_CTX_get_tlsext_ticket_keys(tls, NULL, 0);      /* mismas claves de sesion: se sigue reanudando */
+  if (n > 0 && n <= (long)sizeof k && SSL_CTX_get_tlsext_ticket_keys(tls, k, n) == 1) SSL_CTX_set_tlsext_ticket_keys(x, k, n);
+  SSL_CTX_free(tls);
+  tls = x;
+  return 0;
+}
+#endif
+
+static void lista_puertos(const char *s) {
+  while (*s) {
+    char *e;
+    long v = strtol(s, &e, 10);
+    if (e != s && v > 0 && v < 65536) permitido[v] = 1;
+    s = *e ? e + 1 : e;
+    if (e == s) break;
+  }
+}
+
+static int modo_proxy(int argc, char **argv) {
+  const char *l = NULL;
+  int w = 0;
+  static const char *const YO[] = {"127.0.0.1", "localhost", "::1", "0.0.0.0", "::", "ip6-localhost"};
+  for (size_t i = 0; i < N(YO); i++) propio(YO[i]);
+  for (int i = 2; i < argc; i++) {
+    const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
+    if (!strcmp(a, "--socks")) { con_socks = 1; continue; }
+    if (!strcmp(a, "--no-spread")) { repartir = 0; continue; }
+    if (!strcmp(a, "--quickack")) { acuse_ya = 1; continue; }
+    if (!strcmp(a, "--directo")) { directo = 1; continue; }
+    if (!v) { anotar("falta el valor de %s", a); return 2; }
+    i++;
+    if (!strcmp(a, "-l")) l = v;
+    else if (!strcmp(a, "-n")) yo = v;
+    else if (!strcmp(a, "-t")) p_defecto = atoi(v);
+    else if (!strcmp(a, "-a")) lista_puertos(v);
+    else if (!strcmp(a, "-s")) respuesta = atoi(v);
+    else if (!strcmp(a, "-w")) w = atoi(v);
+    else if (!strcmp(a, "--alterno")) p_alterno = atoi(v);
+    else if (!strcmp(a, "--ram-min")) ram_min_mb = atol(v);
+    else if (!strcmp(a, "--vivero")) { if (!access(v, R_OK)) vivero = v; }
+    else if (!strcmp(a, "--entrega") && n_entregas < (int)N(entregas)) {        /* PUERTO:orden,argumento,argumento... */
+      struct entrega *e = &entregas[n_entregas];
+      char *c = strdup(v), *sv = NULL, *x = c ? strtok_r(c, ":", &sv) : NULL;
+      size_t k = 0;
+      e->puerto = x ? atoi(x) : 0;
+      e->canal = e->nuevo = -1;
+      while ((x = strtok_r(NULL, ",", &sv)) && k < N(e->arg) - 1) e->arg[k++] = x;
+      if (e->puerto && k && !access(e->arg[0], X_OK)) n_entregas++;
+      else anotar("--entrega no valida: %s", v);
+    }
+    else if (!strcmp(a, "--self")) {
+      char *c = strdup(v), *sv = NULL;
+      for (char *x = strtok_r(c, ",", &sv); x; x = strtok_r(NULL, ",", &sv)) propio(x);
+      free(c);
+    }
+#ifdef CON_TLS
+    else if (!strcmp(a, "--tls")) certificados = strdup(v);
+#endif
+    else { anotar("opcion desconocida: %s", a); return 2; }
+  }
+  char nombre[256] = "";
+  if (!gethostname(nombre, sizeof nombre - 1)) propio(nombre);
+  if (!l || p_defecto < 1 || p_defecto > 65535 || (respuesta != 101 && respuesta != 200)) {
+    anotar("uso: vps-motor proxy -l ESCUCHA -t PUERTO [-a PUERTOS] [-s 101|200] [--self IPS] [--socks] [--tls PEM]");
+    return 2;
+  }
+  if (p_alterno == p_defecto) p_alterno = 0;
+  preparar_proceso();
+#ifdef CON_TLS
+  if (certificados) {
+    if (tls_preparar() || !(tls = tls_contexto())) return 1;
+    recargar = tls_recargar;
+  }
+#endif
+  crear_grupos(w > 0 ? (w > 64 ? 64 : w) : nucleos());
+  if (!strncmp(l, "unix:", 5)) {
+    struct sockaddr_un d = {.sun_family = AF_UNIX};
+    if (strlen(l + 5) >= sizeof d.sun_path) { anotar("ruta demasiado larga"); return 2; }
+    strcpy(d.sun_path, l + 5);
+    unlink(d.sun_path);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0 || bind(fd, (void *)&d, sizeof d) || chmod(d.sun_path, 0660) || listen(fd, 4096)) {
+      anotar("no se pudo escuchar en %s: %s", l, strerror(errno));
+      return 1;
+    }
+    for (int g = 0; g < n_grupos; g++) grupos[g].f[grupos[g].n++].fd = fd;
+  } else {
+    const char *h, *dp = strrchr(l, ':');
+    size_t hn;
+    int p = dp ? partir_destino(l, strlen(l), &h, &hn) : atoi(l);
+    if (p < 1 || p > 65535) { anotar("puerto no valido: %s", l); return 2; }
+    if (dp) {
+      char host[64];
+      snprintf(host, sizeof host, "%.*s", (int)hn, h);
+      if (abrir_puerto(host, p, strchr(host, ':') ? AF_INET6 : AF_INET, 4096)) {
+        anotar("no se pudo escuchar en %s: %s", l, strerror(errno));
+        return 1;
+      }
+    } else {
+      if (abrir_puerto("0.0.0.0", p, AF_INET, 4096)) {
+        anotar("no se pudo escuchar en el puerto %d: %s", p, strerror(errno));
+        return 1;
+      }
+      if (abrir_puerto("::", p, AF_INET6, 4096)) anotar("sin IPv6 en el puerto %d (%s): solo IPv4", p, strerror(errno));
+    }
+    /* mantiene el NAT movil y suelta a los clientes que desaparecieron; lo heredan las conexiones aceptadas */
+    for (int g = 0; g < n_grupos; g++)
+      for (int i = 0; i < grupos[g].n; i++) {
+        int fd = grupos[g].f[i].fd;
+        opcion(fd, SOL_SOCKET, SO_KEEPALIVE, 1);
+        opcion(fd, IPPROTO_TCP, TCP_KEEPIDLE, 60);
+        opcion(fd, IPPROTO_TCP, TCP_KEEPINTVL, 30);
+        opcion(fd, IPPROTO_TCP, TCP_KEEPCNT, 8);
+        opcion(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, 131072);
+      }
+  }
+  if (n_entregas) {
+    cupo = mmap(NULL, sizeof *cupo, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (cupo == MAP_FAILED) return 1;
+    cupo_max = 12u * (uint32_t)nucleos();
+    long total = (long)((unsigned long long)sysconf(_SC_PHYS_PAGES) * (unsigned long long)sysconf(_SC_PAGESIZE) >> 20);
+    ram_piso_mb = total / 32 > 96 ? 96 : total / 32;
+    for (int i = 0; i < n_entregas; i++)
+      if (!(entregas[i].sirve = entrega_probar(&entregas[i])))
+        anotar("%s %s no responde: se conecta al puerto %d", entregas[i].arg[0], entregas[i].arg[1], entregas[i].puerto);
+  }
+  if (directo && (!n_entregas || entregas[0].puerto != p_defecto || !entregas[0].sirve)) {
+    anotar("--directo necesita una --entrega que funcione para el puerto %d", p_defecto);
+    return 1;
+  }
+  anotar("escuchando en %s -> puerto %d (procesos: %d%s%s)", l, p_defecto, n_grupos,
+#ifdef CON_TLS
+         tls ? ", TLS" :
+#endif
+         "", n_entregas && entregas[0].sirve ? ", entrega directa a SSH" : "");
+  trabajo_empezar = proxy_empezar;
+  trabajo_quedan = proxy_quedan;
+  return dirigir();
+}
+
+/* ------------------------------ UDPGW ------------------------------
+ * El UDP de los clientes de un tunel SSH, con el protocolo de badvpn-udpgw: [largo LE16][marcas][numero LE16][ip][puerto][datos].
+ * Frente a badvpn-udpgw:
+ *   - Una conversacion UDP ocupa unos cientos de bytes, no varios buferes del tamano maximo, y caduca cuando nadie la usa.
+ *   - Lo que llega junto sale junto: varios datagramas en una sola escritura (menos trabajo aqui y tambien en sshd, que
+ *     cifra un paquete en vez de diez). Los datagramas que el kernel ya junto (UDP_GRO) se leen de una vez.
+ *   - Un cliente lento no acumula 1 MB de respuestas viejas por delante de un juego o una llamada: la cola es corta, las
+ *     conversaciones se turnan y la que llevaba un rato callada pasa primero. */
+#define GW_KEEPALIVE 1
+#define GW_NUEVA 2
+#define GW_DNS 4
+#define GW_IPV6 8
+#define GW_LISTAS 16                    /* tabla pequena dentro del usuario; crece si abre muchas */
+
+struct usuario;
+struct flujo {                          /* una conversacion: un socket UDP */
+  struct fuente f;
+  struct plazo vida;
+  struct usuario *u;
+  struct flujo *hsig, *rant, *rsig, *uant, *usig;       /* tabla por numero, anillo de listos, orden de uso */
+  uint64_t uso, servido;
+  union { struct sockaddr s; struct sockaddr_in v4; struct sockaddr_in6 v6; } d;
+  socklen_t dl;
+  uint16_t num;
+  uint8_t listo, corto, ncab;
+  uint8_t cab[23];                      /* cabecera ya armada para las respuestas (el largo se pone al final) */
+};
+struct usuario {                        /* una conexion TCP desde sshd */
+  struct fuente f;
+  struct plazo vida;
+  struct salida sal;                    /* respuesta a medio mandar */
+  char *resto;                          /* paquete a medio recibir */
+  uint32_t nresto, n, mascara;
+  struct flujo **tabla, *listos, *viejo, *nuevo, *base[GW_LISTAS];
+  struct usuario *psig;
+  uint8_t pend, muerto;
+};
+static struct cola q_usuario, q_flujo, q_corto;
+static struct usuario *pendientes;
+static uint32_t max_flujos = 256;
+static int bufer_flujo;                 /* 0: el del sistema (lo ajusta la optimizacion de red) */
+static long n_usuarios, n_flujos, tope_flujos = LONG_MAX;     /* de este proceso */
+static struct { struct flujo *f; int n; struct mmsghdr m[64]; struct iovec v[64]; } tanda;
+
+static void gw_pendiente(struct usuario *u) {
+  if (u->pend || u->muerto) return;
+  u->pend = 1;
+  u->psig = pendientes;
+  pendientes = u;
+}
+static void listo_quitar(struct flujo *f) {
+  if (!f->listo) return;
+  f->listo = 0;
+  if (f->rsig == f) f->u->listos = NULL;
+  else {
+    f->rant->rsig = f->rsig;
+    f->rsig->rant = f->rant;
+    if (f->u->listos == f) f->u->listos = f->rsig;
+  }
+}
+static void listo_poner(struct flujo *f) {
+  struct usuario *u = f->u;
+  if (f->listo) return;
+  f->listo = 1;
+  if (!u->listos) { u->listos = f->rant = f->rsig = f; return; }
+  f->rsig = u->listos;
+  f->rant = u->listos->rant;
+  f->rant->rsig = f->rsig->rant = f;
+  if (ahora - f->servido > 20) u->listos = f;     /* llevaba un rato callada (DNS, juego, voz): pasa delante de las descargas */
+}
+static void uso_quitar(struct flujo *f) {
+  struct usuario *u = f->u;
+  if (f->uant) f->uant->usig = f->usig; else u->viejo = f->usig;
+  if (f->usig) f->usig->uant = f->uant; else u->nuevo = f->uant;
+}
+static void uso_poner(struct flujo *f) {          /* al final: la mas reciente */
+  struct usuario *u = f->u;
+  f->uant = u->nuevo;
+  f->usig = NULL;
+  if (u->nuevo) u->nuevo->usig = f; else u->viejo = f;
+  u->nuevo = f;
+}
+static void usar(struct flujo *f) {
+  f->uso = ahora;
+  if (f->u->nuevo != f) { uso_quitar(f); uso_poner(f); }
+}
+static void flujo_cerrar(struct flujo *f) {
+  struct usuario *u = f->u;
+  struct flujo **p = &u->tabla[f->num & u->mascara];
+  while (*p != f) p = &(*p)->hsig;
+  *p = f->hsig;
+  u->n--;
+  n_flujos--;
+  listo_quitar(f);
+  uso_quitar(f);
+  plazo_quitar(&f->vida);
+  fuente_cerrar(&f->f);
+  tirar(f);
+}
+static void flujo_vence(struct plazo *p) {        /* el plazo no se mueve con cada paquete: al vencer se mira el ultimo uso */
+  struct flujo *f = de(p, struct flujo, vida);
+  struct cola *q = f->corto ? &q_corto : &q_flujo;
+  if (ahora - f->uso >= q->ms) flujo_cerrar(f); else plazo_poner(p, q, flujo_vence);
+}
+static void usuario_cerrar(struct usuario *u) {
+  if (u->muerto) return;
+  while (u->viejo) flujo_cerrar(u->viejo);
+  if (u->tabla != u->base) free(u->tabla);
+  plazo_quitar(&u->vida);
+  fuente_cerrar(&u->f);
+  salida_libre(&u->sal);
+  free(u->resto);
+  u->resto = NULL;
+  u->muerto = 1;
+  n_usuarios--;
+  if (!u->pend) tirar(u);                         /* si esta en la lista de pendientes, lo suelta ella */
+}
+static void usuario_vence(struct plazo *p) { usuario_cerrar(de(p, struct usuario, vida)); }
+
+static void tanda_mandar(void) {                  /* los datagramas seguidos de una misma conversacion, con una sola llamada */
+  int k = 0;
+  while (k < tanda.n) {
+    int r = tanda.n - k == 1 ? (sendmsg(tanda.f->f.fd, &tanda.m[k].msg_hdr, MSG_DONTWAIT | MSG_NOSIGNAL) < 0 ? -1 : 1)
+                             : sendmmsg(tanda.f->f.fd, tanda.m + k, (unsigned)(tanda.n - k), MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (r <= 0) {
+      if (errno == EINTR) continue;
+      if (errno == EAGAIN || errno == ENOBUFS) break;
+      r = 1;                                      /* ese datagrama no puede salir (destino imposible, demasiado grande) */
+    }
+    k += r;
+  }
+  tanda.n = 0;
+  tanda.f = NULL;
+}
+
+static int servidor_dns(struct sockaddr_in *d) {  /* el primero (IPv4) de /etc/resolv.conf; se relee como mucho cada 10 s */
+  static struct sockaddr_in s;
+  static uint64_t cuando;
+  if (!cuando || ahora - cuando > 10000) {
+    FILE *a = fopen("/etc/resolv.conf", "re");
+    char l[256], ip[64];
+    cuando = ahora;
+    s.sin_family = 0;
+    while (a && !s.sin_family && fgets(l, sizeof l, a))
+      if (sscanf(l, " nameserver %63s", ip) == 1 && inet_pton(AF_INET, ip, &s.sin_addr) == 1) s.sin_family = AF_INET;
+    if (a) fclose(a);
+    s.sin_port = htons(53);
+  }
+  *d = s;
+  return s.sin_family ? 0 : -1;
+}
+
+static void ev_flujo(struct fuente *f, uint32_t ev) {      /* por flanco: queda en la lista de listos hasta que se vacie */
+  struct flujo *x = de(f, struct flujo, f);
+  (void)ev;
+  listo_poner(x);
+  gw_pendiente(x->u);
+}
+
+/* Entre todos los usuarios se esta cerca de agotar los puertos de salida del VPS (o la RAM): sale una conversacion que
+ * lleve callada un rato, primero las de DNS. Sin esto, al llegar al limite nadie podia abrir ninguna mas. */
+static void hacer_sitio(struct usuario *u) {
+  struct cola *q[] = {&q_corto, &q_flujo};
+  for (int i = 0; i < 2; i++)
+    for (int k = 0; k < 64 && q[i]->c.sig != &q[i]->c; k++) {
+      struct flujo *f = de(q[i]->c.sig, struct flujo, vida);
+      if (ahora - f->uso >= (i ? 5000 : 1000)) { flujo_cerrar(f); return; }
+      plazo_poner(&f->vida, q[i], flujo_vence);           /* en uso: al final de la cola, para no volver a mirarla enseguida */
+    }
+  if (u->viejo) flujo_cerrar(u->viejo);                   /* todas en uso: la mas antigua de quien pide otra */
+}
+
+static struct flujo *flujo_abrir(struct usuario *u, uint16_t num, uint8_t marcas, const char *dir) {
+  int v6 = marcas & GW_IPV6 ? 1 : 0;
+  if (u->n >= max_flujos) flujo_cerrar(u->viejo);
+  else if (n_flujos >= tope_flujos) hacer_sitio(u);
+  if (u->n > 2 * u->mascara && u->mascara < 1023) {       /* mas cajones: buscar por numero sigue siendo inmediato */
+    uint32_t m = (u->mascara + 1) * 4 - 1;
+    struct flujo **t = calloc(m + 1, sizeof *t);
+    if (t) {
+      for (uint32_t i = 0; i <= u->mascara; i++)
+        for (struct flujo *f = u->tabla[i], *s; f; f = s) { s = f->hsig; f->hsig = t[f->num & m]; t[f->num & m] = f; }
+      if (u->tabla != u->base) free(u->tabla);
+      u->tabla = t;
+      u->mascara = m;
+    }
+  }
+  struct flujo *f = calloc(1, sizeof *f);
+  if (!f) return NULL;
+  f->u = u;
+  f->num = num;
+  if (v6) {
+    f->d.v6.sin6_family = AF_INET6;
+    memcpy(&f->d.v6.sin6_addr, dir, 16);
+    memcpy(&f->d.v6.sin6_port, dir + 16, 2);
+    f->dl = sizeof f->d.v6;
+  } else {
+    f->d.v4.sin_family = AF_INET;
+    memcpy(&f->d.v4.sin_addr, dir, 4);
+    memcpy(&f->d.v4.sin_port, dir + 4, 2);
+    f->dl = sizeof f->d.v4;
+  }
+  f->corto = (v6 ? f->d.v6.sin6_port : f->d.v4.sin_port) == htons(53);
+  if ((marcas & GW_DNS) && !servidor_dns(&f->d.v4)) { f->dl = sizeof f->d.v4; f->corto = 1; }
+  f->cab[2] = (uint8_t)(v6 ? GW_IPV6 : 0);
+  f->cab[3] = (uint8_t)num;
+  f->cab[4] = (uint8_t)(num >> 8);
+  memcpy(f->cab + 5, dir, v6 ? 18 : 6);
+  f->ncab = v6 ? 23 : 11;
+  int fd = socket(f->d.s.sa_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  f->f = (struct fuente){.al = ev_flujo, .fd = fd};
+  if (fd < 0 || vigilar(&f->f, EPOLLIN | EPOLLET)) { fuente_cerrar(&f->f); free(f); return NULL; }
+  if (bufer_flujo) opcion(fd, SOL_SOCKET, SO_RCVBUF, bufer_flujo);
+  opcion(fd, IPPROTO_UDP, UDP_GRO, 1);
+  f->uso = ahora;
+  f->hsig = u->tabla[num & u->mascara];
+  u->tabla[num & u->mascara] = f;
+  u->n++;
+  n_flujos++;
+  uso_poner(f);
+  plazo_poner(&f->vida, f->corto ? &q_corto : &q_flujo, flujo_vence);
+  return f;
+}
+
+static void paquete(struct usuario *u, const char *p, size_t n) {      /* del cliente a Internet */
+  if (n < 3) return;
+  uint8_t marcas = (uint8_t)p[0];
+  uint16_t num = (uint16_t)((uint8_t)p[1] | (uint8_t)p[2] << 8);
+  if (marcas & GW_KEEPALIVE) return;
+  size_t dir = marcas & GW_IPV6 ? 18 : 6;
+  if (n < 3 + dir) return;
+  struct flujo *f = u->tabla[num & u->mascara];
+  while (f && f->num != num) f = f->hsig;
+  if (f && ((marcas & GW_NUEVA) || f->ncab != 5 + dir || memcmp(f->cab + 5, p + 3, dir))) {
+    if (tanda.f == f) tanda_mandar();
+    flujo_cerrar(f);
+    f = NULL;
+  }
+  if (tanda.n && (tanda.f != f || tanda.n == (int)N(tanda.m))) tanda_mandar();
+  if (!f && !(f = flujo_abrir(u, num, marcas, p + 3))) return;
+  usar(f);
+  tanda.f = f;
+  tanda.v[tanda.n] = (struct iovec){(void *)(uintptr_t)(p + 3 + dir), n - 3 - dir};
+  tanda.m[tanda.n].msg_hdr = (struct msghdr){.msg_name = &f->d, .msg_namelen = f->dl, .msg_iov = &tanda.v[tanda.n], .msg_iovlen = 1};
+  tanda.n++;
+}
+
+static void gw_vigilar(struct usuario *u) {
+  if (vigilar(&u->f, u->sal.n ? EPOLLIN | EPOLLOUT : EPOLLIN)) usuario_cerrar(u);
+}
+static void ev_usuario(struct fuente *f, uint32_t ev) {
+  struct usuario *u = de(f, struct usuario, f);
+  if (u->sal.n && (ev & EPOLLOUT)) {
+    if (soltar(&u->sal, u->f.fd)) { usuario_cerrar(u); return; }
+    if (!u->sal.n) { gw_vigilar(u); gw_pendiente(u); }
+  }
+  if (!(ev & (EPOLLIN | EPOLLERR | EPOLLHUP)) || u->muerto) return;
+  size_t k = u->nresto, o = 0;
+  if (k) memcpy(bufer, u->resto, k);
+  ssize_t r = recv(u->f.fd, bufer + k, 65536, 0);
+  if (r < 0 && (errno == EAGAIN || errno == EINTR)) return;
+  if (r <= 0) { usuario_cerrar(u); return; }
+  k += (size_t)r;
+  plazo_poner(&u->vida, &q_usuario, usuario_vence);
+  while (k - o >= 2) {
+    size_t l = (uint8_t)bufer[o] | (size_t)(uint8_t)bufer[o + 1] << 8;
+    if (k - o - 2 < l) break;
+    paquete(u, bufer + o + 2, l);
+    o += 2 + l;
+  }
+  if (tanda.n) tanda_mandar();
+  if (k - o != u->nresto) {
+    free(u->resto);
+    u->resto = k > o ? malloc(k - o) : NULL;
+    if (k > o && !u->resto) { usuario_cerrar(u); return; }
+  }
+  u->nresto = (uint32_t)(k - o);
+  if (u->nresto) memcpy(u->resto, bufer + o, u->nresto);
+}
+
+/* De Internet al cliente: un turno por conversacion hasta llenar una escritura */
+static void servir(struct usuario *u) {
+  static struct iovec v[1024];
+  static uint8_t cabs[1024][24];
+  size_t usado = 0, total = 0;
+  int nv = 0, nc = 0;
+  if (u->sal.n) return;                           /* no cabe mas: se sigue cuando avise EPOLLOUT */
+  while (u->listos && usado + 65536 + 64 <= sizeof bufer && nv < (int)N(v) - 200 && total < 131072) {
+    struct flujo *f = u->listos;
+    union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr alinear; } c;
+    struct iovec io = {bufer + usado + f->ncab, 65535};
+    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = c.b, .msg_controllen = sizeof c.b};
+    ssize_t r = recvmsg(f->f.fd, &m, MSG_DONTWAIT);
+    if (r < 0) {
+      if (errno == EAGAIN) listo_quitar(f);
+      continue;                                   /* otro error (un ICMP): ya no esta en la cola */
+    }
+    u->listos = f->rsig;                          /* le toca a la siguiente */
+    f->servido = ahora;
+    usar(f);
+    size_t trozo = (size_t)r, hecho = 0;
+    for (struct cmsghdr *k = CMSG_FIRSTHDR(&m); k; k = CMSG_NXTHDR(&m, k))
+      if (k->cmsg_level == IPPROTO_UDP && k->cmsg_type == UDP_GRO) {
+        int g;
+        memcpy(&g, CMSG_DATA(k), sizeof g);
+        if (g > 0) trozo = (size_t)g;
+      }
+    char *cab = bufer + usado;                    /* la primera cabecera va pegada a sus datos */
+    do {
+      size_t l = (size_t)r - hecho < trozo ? (size_t)r - hecho : trozo, w = l + f->ncab - 2;
+      memcpy(cab, f->cab, f->ncab);
+      cab[0] = (char)w;
+      cab[1] = (char)(w >> 8);
+      if (nv && (char *)v[nv - 1].iov_base + v[nv - 1].iov_len == cab) v[nv - 1].iov_len += f->ncab;
+      else v[nv++] = (struct iovec){cab, f->ncab};
+      if ((char *)v[nv - 1].iov_base + v[nv - 1].iov_len == (char *)io.iov_base + hecho) v[nv - 1].iov_len += l;
+      else v[nv++] = (struct iovec){(char *)io.iov_base + hecho, l};
+      hecho += l;
+      total += l + f->ncab;
+      cab = (char *)cabs[nc++];
+    } while (hecho < (size_t)r);
+    usado += f->ncab + (size_t)r;
+  }
+  if (nv) {
+    struct msghdr m = {.msg_iov = v, .msg_iovlen = (size_t)nv};
+    ssize_t w = sendmsg(u->f.fd, &m, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (w < 0) {
+      if (errno != EAGAIN && errno != EINTR) { usuario_cerrar(u); return; }
+      w = 0;
+    }
+    if ((size_t)w < total) {                      /* a medias: se guarda el final (un paquete no se puede cortar) */
+      char *g = malloc(total - (size_t)w);
+      if (!g) { usuario_cerrar(u); return; }
+      size_t salta = (size_t)w, k = 0;
+      for (int i = 0; i < nv; i++) {
+        if (salta >= v[i].iov_len) { salta -= v[i].iov_len; continue; }
+        memcpy(g + k, (char *)v[i].iov_base + salta, v[i].iov_len - salta);
+        k += v[i].iov_len - salta;
+        salta = 0;
+      }
+      u->sal = (struct salida){g, (uint32_t)k, 0};
+      gw_vigilar(u);
+      return;
+    }
+  }
+  if (u->listos) { gw_pendiente(u); espera_ya = 1; }      /* queda mas: despues de atender a los demas */
+}
+static void udpgw_vuelta(void) {
+  struct usuario *u = pendientes;
+  pendientes = NULL;
+  while (u) {
+    struct usuario *s = u->psig;
+    u->pend = 0;
+    if (u->muerto) tirar(u); else servir(u);
+    u = s;
+  }
+}
+
+static void ev_acepta_gw(struct fuente *f, uint32_t ev) {
+  (void)ev;
+  for (int i = 0; i < 256; i++) {
+    int fd = accept4(f->fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0) {
+      if (errno == EINTR || errno == ECONNABORTED) continue;
+      if (errno != EAGAIN && !retirado) { vigilar(f, 0); plazo_poner(&p_aceptar, &q_aceptar, vence_aceptar); }
+      return;
+    }
+    struct usuario *u = calloc(1, sizeof *u);
+    if (!u) { close(fd); continue; }
+    u->tabla = u->base;
+    u->mascara = GW_LISTAS - 1;
+    u->f = (struct fuente){.al = ev_usuario, .fd = fd};
+    n_usuarios++;
+    plazo_poner(&u->vida, &q_usuario, usuario_vence);
+    gw_vigilar(u);
+  }
+}
+static int udpgw_quedan(void) { return n_usuarios > 0; }
+static void udpgw_empezar(struct grupo *g) {
+  long a = 32768, b = 60999, ram = sysconf(_SC_PHYS_PAGES) / 1024 * (sysconf(_SC_PAGESIZE) / 1024);       /* MB */
+  FILE *r = fopen("/proc/sys/net/ipv4/ip_local_port_range", "re");
+  if (r) { if (fscanf(r, "%ld %ld", &a, &b) != 2 || b <= a) { a = 32768; b = 60999; } fclose(r); }
+  tope_flujos = (b - a + 1) * 4 / 5;                      /* mas llenos, encontrar uno libre empieza a costar */
+  if (tope_flujos > ram * 40) tope_flujos = ram * 40;     /* unos 5 KB cada una: como mucho una quinta parte de la RAM */
+  tope_flujos = tope_flujos / n_grupos + 1;
+  int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), v = 0;
+  socklen_t l = sizeof v;
+  if (fd >= 0 && !getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &v, &l) && v < 524288) bufer_flujo = 262144;     /* rafagas de una descarga */
+  if (fd >= 0) close(fd);
+  cola_nueva(&q_usuario, 90000);        /* los clientes mandan una senal cada 10 s; un corte de cobertura no pierde las conversaciones */
+  cola_nueva(&q_flujo, 240000);         /* conversacion sin trafico (el NAT del VPS tampoco la recuerda mas de 3 minutos) */
+  cola_nueva(&q_corto, 15000);          /* consultas DNS */
+  cola_nueva(&q_aceptar, 200);
+  for (int i = 0; i < g->n; i++) {
+    g->f[i].al = ev_acepta_gw;
+    vigilar(&g->f[i], EPOLLIN);
+  }
+}
+
+static int modo_udpgw(int argc, char **argv) {
+  const char *l = "127.0.0.1:7300", *h;
+  size_t hn;
+  int w = 0;
+  for (int i = 2; i + 1 < argc; i += 2) {
+    const char *a = argv[i], *v = argv[i + 1];
+    if (!strcmp(a, "-l")) l = v;
+    else if (!strcmp(a, "-n")) yo = v;
+    else if (!strcmp(a, "-w")) w = atoi(v);
+    else if (!strcmp(a, "--flujos")) max_flujos = (uint32_t)atoi(v);
+    else { anotar("opcion desconocida: %s", a); return 2; }
+  }
+  int p = partir_destino(l, strlen(l), &h, &hn);
+  char host[64];
+  snprintf(host, sizeof host, "%.*s", (int)hn, h);
+  if (!p || max_flujos < 1 || max_flujos > 65536) { anotar("uso: vps-motor udpgw -l IP:PUERTO [--flujos N]"); return 2; }
+  preparar_proceso();
+  crear_grupos(w > 0 ? (w > 64 ? 64 : w) : nucleos());
+  if (abrir_puerto(host, p, strchr(host, ':') ? AF_INET6 : AF_INET, 4096)) {
+    anotar("no se pudo escuchar en %s: %s", l, strerror(errno));
+    return 1;
+  }
+  for (int g = 0; g < n_grupos; g++)
+    for (int i = 0; i < grupos[g].n; i++) {       /* cola corta hacia el cliente: lo heredan las conexiones aceptadas */
+      opcion(grupos[g].f[i].fd, SOL_SOCKET, SO_SNDBUF, 131072);
+      opcion(grupos[g].f[i].fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, 32768);
+    }
+  anotar("UDPGW en %s (procesos: %d, hasta %u conversaciones por cliente)", l, n_grupos, max_flujos);
+  trabajo_empezar = udpgw_empezar;
+  trabajo_vuelta = udpgw_vuelta;
+  trabajo_quedan = udpgw_quedan;
+  return dirigir();
+}
+
+/* ------------------------------ SHA-256 (VEIL) ------------------------------
+ * Con las instrucciones SHA del procesador si las tiene; si no, de a 8 bloques con AVX2; si no, en C normal. */
+static const uint32_t K256[64] __attribute__((aligned(64))) = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
+    0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
+    0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
+    0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+    0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+    0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+static const uint32_t H256[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+#define ROR(x, n) ((x) >> (n) | (x) << (32 - (n)))
+static uint32_t be32(const void *p) { uint32_t v; memcpy(&v, p, 4); return ntohl(v); }
+static void pon32(void *p, uint32_t v) { v = htonl(v); memcpy(p, &v, 4); }
+
+static void bloques_c(uint32_t h[8], const uint8_t *p, size_t n) {
+  for (; n; n--, p += 64) {
+    uint32_t w[16], s[8];
+    for (int i = 0; i < 16; i++) w[i] = be32(p + 4 * i);
+    memcpy(s, h, 32);
+    for (int i = 0; i < 64; i++) {
+      if (i > 15) {
+        uint32_t a = w[(i + 1) & 15], b = w[(i + 14) & 15];
+        w[i & 15] += (ROR(a, 7) ^ ROR(a, 18) ^ a >> 3) + w[(i + 9) & 15] + (ROR(b, 17) ^ ROR(b, 19) ^ b >> 10);
+      }
+#define V(x) s[((x) - i) & 7]
+      uint32_t e = V(4), a = V(0), t = V(7) + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + (V(6) ^ (e & (V(5) ^ V(6)))) + K256[i] + w[i & 15];
+      V(3) += t;
+      V(7) = t + (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & V(1)) | (V(2) & (a | V(1))));
+#undef V
+    }
+    for (int i = 0; i < 8; i++) h[i] += s[i];
+  }
+}
+/* Flujo de cifrado: bloque i = SHA256(ek | nonce | i), siempre un unico bloque de SHA-256; salen k seguidos en o */
+static void flujo_c(const uint32_t m[16], uint32_t i, size_t k, uint8_t *o, void (*f)(uint32_t *, const uint8_t *, size_t)) {
+  uint8_t b[64];
+  for (int j = 0; j < 16; j++) pon32(b + 4 * j, m[j]);
+  for (; k; k--, i++, o += 32) {
+    uint32_t h[8];
+    pon32(b + 40, i);
+    memcpy(h, H256, 32);
+    f(h, b, 1);
+    for (int j = 0; j < 8; j++) pon32(o + 4 * j, h[j]);
+  }
+}
+static void (*bloques)(uint32_t h[8], const uint8_t *p, size_t n) = bloques_c;
+#ifdef CON_TLS
+static void bloques_ssl(uint32_t h[8], const uint8_t *p, size_t n) {      /* el ensamblador de OpenSSL: el doble de rapido que C */
+  SHA256_CTX c;
+  if (!n) return;
+  SHA256_Init(&c);
+  for (int i = 0; i < 8; i++) c.h[i] = h[i];
+  SHA256_Update(&c, p, 64 * n);
+  for (int i = 0; i < 8; i++) h[i] = (uint32_t)c.h[i];
+}
+#else
+#define bloques_ssl bloques_c
+#endif
+static int de_a_ocho;                   /* 1: sin instrucciones SHA pero con AVX2 */
+
+#if defined(__x86_64__)
+#include <cpuid.h>
+#include <immintrin.h>
+__attribute__((target("sha,sse4.1,ssse3"))) static void bloques_ni(uint32_t h[8], const uint8_t *p, size_t n) {
+  const __m128i orden = _mm_set_epi64x(0x0c0d0e0f08090a0bull, 0x0405060700010203ull);
+  __m128i t = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)h), 0xB1);
+  __m128i b = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)(h + 4)), 0x1B);
+  __m128i a = _mm_alignr_epi8(t, b, 8);
+  b = _mm_blend_epi16(b, t, 0xF0);
+  for (; n; n--, p += 64) {
+    __m128i a0 = a, b0 = b, w[4];
+    for (int i = 0; i < 4; i++) w[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16 * i)), orden);
+    for (int i = 0; i < 16; i++) {
+      if (i > 3) {
+        __m128i x = _mm_add_epi32(_mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]), _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4));
+        w[i & 3] = _mm_sha256msg2_epu32(x, w[(i + 3) & 3]);
+      }
+      __m128i k = _mm_add_epi32(w[i & 3], _mm_load_si128((const __m128i *)(K256 + 4 * i)));
+      b = _mm_sha256rnds2_epu32(b, a, k);
+      a = _mm_sha256rnds2_epu32(a, b, _mm_shuffle_epi32(k, 0x0E));
+    }
+    a = _mm_add_epi32(a, a0);
+    b = _mm_add_epi32(b, b0);
+  }
+  t = _mm_shuffle_epi32(a, 0x1B);
+  b = _mm_shuffle_epi32(b, 0xB1);
+  _mm_storeu_si128((__m128i *)h, _mm_blend_epi16(t, b, 0xF0));
+  _mm_storeu_si128((__m128i *)(h + 4), _mm_alignr_epi8(b, t, 8));
+}
+/* Dos bloques del flujo a la vez: la unidad SHA del procesador admite una operacion nueva antes de terminar la anterior */
+__attribute__((target("sha,sse4.1,ssse3"))) static void flujo_ni(const uint32_t m[16], uint32_t i0, uint8_t *o) {
+  const __m128i orden = _mm_set_epi64x(0x0c0d0e0f08090a0bull, 0x0405060700010203ull);
+  const __m128i a0 = _mm_set_epi32((int)H256[0], (int)H256[1], (int)H256[4], (int)H256[5]);
+  const __m128i b0 = _mm_set_epi32((int)H256[2], (int)H256[3], (int)H256[6], (int)H256[7]);
+  __m128i a = a0, b = b0, c = a0, d = b0, w[4], x[4];
+  for (int i = 0; i < 4; i++) w[i] = x[i] = _mm_loadu_si128((const __m128i *)(m + 4 * i));
+  w[2] = _mm_insert_epi32(w[2], (int)i0, 2);
+  x[2] = _mm_insert_epi32(x[2], (int)i0 + 1, 2);
+  for (int i = 0; i < 16; i++) {
+    if (i > 3) {
+      __m128i y = _mm_add_epi32(_mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]), _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4));
+      __m128i z = _mm_add_epi32(_mm_sha256msg1_epu32(x[i & 3], x[(i + 1) & 3]), _mm_alignr_epi8(x[(i + 3) & 3], x[(i + 2) & 3], 4));
+      w[i & 3] = _mm_sha256msg2_epu32(y, w[(i + 3) & 3]);
+      x[i & 3] = _mm_sha256msg2_epu32(z, x[(i + 3) & 3]);
+    }
+    __m128i k = _mm_load_si128((const __m128i *)(K256 + 4 * i)), y = _mm_add_epi32(w[i & 3], k), z = _mm_add_epi32(x[i & 3], k);
+    b = _mm_sha256rnds2_epu32(b, a, y);
+    d = _mm_sha256rnds2_epu32(d, c, z);
+    a = _mm_sha256rnds2_epu32(a, b, _mm_shuffle_epi32(y, 0x0E));
+    c = _mm_sha256rnds2_epu32(c, d, _mm_shuffle_epi32(z, 0x0E));
+  }
+  for (int i = 0; i < 2; i++) {
+    __m128i t = _mm_shuffle_epi32(_mm_add_epi32(i ? c : a, a0), 0x1B), u = _mm_shuffle_epi32(_mm_add_epi32(i ? d : b, b0), 0xB1);
+    _mm_storeu_si128((__m128i *)(o + 32 * i), _mm_shuffle_epi8(_mm_blend_epi16(t, u, 0xF0), orden));
+    _mm_storeu_si128((__m128i *)(o + 32 * i + 16), _mm_shuffle_epi8(_mm_alignr_epi8(u, t, 8), orden));
+  }
+}
+#define R8(x, n) _mm256_or_si256(_mm256_srli_epi32(x, n), _mm256_slli_epi32(x, 32 - (n)))
+#define X8(a, b, c) _mm256_xor_si256(_mm256_xor_si256(a, b), c)
+#define S8(a, b) _mm256_add_epi32(a, b)
+__attribute__((target("avx2"))) static void flujo_avx2(const uint32_t m[16], uint32_t i0, uint8_t *o) {      /* 8 bloques a la vez */
+  __m256i w[16], s[8];
+  for (int i = 0; i < 16; i++) w[i] = _mm256_set1_epi32((int)m[i]);
+  w[10] = S8(_mm256_set1_epi32((int)i0), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+  for (int i = 0; i < 8; i++) s[i] = _mm256_set1_epi32((int)H256[i]);
+  for (int i = 0; i < 64; i++) {
+    if (i > 15) {
+      __m256i a = w[(i + 1) & 15], b = w[(i + 14) & 15];
+      w[i & 15] = S8(S8(w[i & 15], w[(i + 9) & 15]), S8(X8(R8(a, 7), R8(a, 18), _mm256_srli_epi32(a, 3)), X8(R8(b, 17), R8(b, 19), _mm256_srli_epi32(b, 10))));
+    }
+#define V(x) s[((x) - i) & 7]
+    __m256i e = V(4), a = V(0), c = _mm256_xor_si256(V(6), _mm256_and_si256(e, _mm256_xor_si256(V(5), V(6))));
+    __m256i t = S8(S8(S8(V(7), X8(R8(e, 6), R8(e, 11), R8(e, 25))), S8(c, w[i & 15])), _mm256_set1_epi32((int)K256[i]));
+    __m256i j = _mm256_or_si256(_mm256_and_si256(a, V(1)), _mm256_and_si256(V(2), _mm256_or_si256(a, V(1))));
+    V(3) = S8(V(3), t);
+    V(7) = S8(t, S8(X8(R8(a, 2), R8(a, 13), R8(a, 22)), j));
+#undef V
+  }
+  uint32_t r[8][8] __attribute__((aligned(32)));
+  for (int i = 0; i < 8; i++) _mm256_store_si256((__m256i *)r[i], S8(s[i], _mm256_set1_epi32((int)H256[i])));
+  for (int b = 0; b < 8; b++)
+    for (int i = 0; i < 8; i++) pon32(o + 32 * b + 4 * i, r[i][b]);
+}
+static void sha_elegir(void) {
+  unsigned a, b, c, d;
+  __builtin_cpu_init();
+  if (__get_cpuid_count(7, 0, &a, &b, &c, &d) && (b >> 29 & 1) && __builtin_cpu_supports("sse4.1")) bloques = bloques_ni;
+  else { bloques = bloques_ssl; de_a_ocho = __builtin_cpu_supports("avx2") != 0; }
+}
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#include <sys/auxv.h>
+#ifndef HWCAP_SHA2
+#define HWCAP_SHA2 (1 << 6)
+#endif
+#ifdef __clang__
+__attribute__((target("sha2")))
+#else
+__attribute__((target("+crypto")))
+#endif
+static void bloques_ni(uint32_t h[8], const uint8_t *p, size_t n) {
+  uint32x4_t a = vld1q_u32(h), e = vld1q_u32(h + 4);
+  for (; n; n--, p += 64) {
+    uint32x4_t a0 = a, e0 = e, w[4];
+    for (int i = 0; i < 4; i++) w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16 * i)));
+    for (int i = 0; i < 16; i++) {
+      if (i > 3) w[i & 3] = vsha256su1q_u32(vsha256su0q_u32(w[i & 3], w[(i + 1) & 3]), w[(i + 2) & 3], w[(i + 3) & 3]);
+      uint32x4_t k = vaddq_u32(w[i & 3], vld1q_u32(K256 + 4 * i)), x = a;
+      a = vsha256hq_u32(a, e, k);
+      e = vsha256h2q_u32(e, x, k);
+    }
+    a = vaddq_u32(a, a0);
+    e = vaddq_u32(e, e0);
+  }
+  vst1q_u32(h, a);
+  vst1q_u32(h + 4, e);
+}
+static void sha_elegir(void) { bloques = getauxval(AT_HWCAP) & HWCAP_SHA2 ? bloques_ni : bloques_ssl; }
+#else
+static void sha_elegir(void) { bloques = bloques_ssl; }
+#endif
+
+/* SHA-256 a partir de un estado que ya consumio "previos" bytes (multiplo de 64) */
+static void sha256_fin(const uint32_t h0[8], size_t previos, const uint8_t *p, size_t n, uint8_t out[32]) {
+  uint32_t h[8];
+  uint8_t b[128] = {0};
+  size_t k = n / 64, r = n % 64, l = r < 56 ? 64 : 128;
+  uint64_t bits = (uint64_t)(previos + n) * 8;
+  memcpy(h, h0, 32);
+  bloques(h, p, k);
+  memcpy(b, p + 64 * k, r);
+  b[r] = 0x80;
+  pon32(b + l - 8, (uint32_t)(bits >> 32));
+  pon32(b + l - 4, (uint32_t)bits);
+  bloques(h, b, l / 64);
+  for (int i = 0; i < 8; i++) pon32(out + 4 * i, h[i]);
+}
+
+/* ------------------------------ VEIL ------------------------------
+ * Formato (el de vps-veil.py y Tunelo): nonce(8) | cifrado[ sesion(4) | largo(2) | datos | relleno ] | etiqueta(4) */
+#define VEIL_NONCE 8
+#define VEIL_CAB (VEIL_NONCE + 6)
+#define VEIL_EXTRA (VEIL_CAB + 4)
+#define VEIL_LOTE 32                    /* datagramas por llamada */
+#define VEIL_HUECO 4096                 /* lugar de cada uno en bufer */
+static struct { uint32_t flujo[16], dentro[8], fuera[8]; } vk;     /* clave preparada: plantilla del flujo y HMAC a medio hacer */
+
+static void veil_clave(const uint8_t *k, size_t n) {
+  uint8_t b[128], ek[32], mk[32], p[64];
+  if (n > 64) n = 64;
+  memcpy(b, "tunelo-veil-enc", 15);
+  memcpy(b + 15, k, n);
+  sha256_fin(H256, 0, b, 15 + n, ek);
+  memcpy(b, "tunelo-veil-mac", 15);
+  sha256_fin(H256, 0, b, 15 + n, mk);
+  memset(&vk, 0, sizeof vk);
+  for (int i = 0; i < 8; i++) vk.flujo[i] = be32(ek + 4 * i);
+  vk.flujo[11] = 0x80000000;
+  vk.flujo[15] = 44 * 8;
+  for (int i = 0; i < 64; i++) p[i] = (uint8_t)(0x36 ^ (i < 32 ? mk[i] : 0));
+  memcpy(vk.dentro, H256, 32);
+  bloques(vk.dentro, p, 1);
+  for (int i = 0; i < 64; i++) p[i] ^= 0x36 ^ 0x5c;
+  memcpy(vk.fuera, H256, 32);
+  bloques(vk.fuera, p, 1);
+}
+static void veil_xor(const uint8_t *nonce, uint8_t *d, size_t n) {
+  uint32_t m[16];
+  uint8_t f[256];
+  memcpy(m, vk.flujo, sizeof m);
+  m[8] = be32(nonce);
+  m[9] = be32(nonce + 4);
+  for (uint32_t i = 0; n;) {
+    size_t t = n < sizeof f ? n : sizeof f, k = (t + 31) / 32;
+#if defined(__x86_64__)
+    if (de_a_ocho && k > 2) flujo_avx2(m, i, f);
+    else if (bloques == bloques_ni) for (size_t j = 0; j < k; j += 2) flujo_ni(m, i + (uint32_t)j, f + 32 * j);
+    else
+#endif
+      flujo_c(m, i, k, f, bloques);
+    size_t j = 0;
+    for (; j + 8 <= t; j += 8) {
+      uint64_t a, b;
+      memcpy(&a, d + j, 8);
+      memcpy(&b, f + j, 8);
+      a ^= b;
+      memcpy(d + j, &a, 8);
+    }
+    for (; j < t; j++) d[j] ^= f[j];
+    d += t;
+    n -= t;
+    i += (uint32_t)k;
+  }
+}
+static uint32_t veil_etiqueta(const uint8_t *p, size_t n) {
+  uint8_t d[32];
+  sha256_fin(vk.dentro, 64, p, n, d);
+  sha256_fin(vk.fuera, 64, d, 32, d);
+  return be32(d);
+}
+static uint32_t azar32(void) {          /* del kernel, de a 4 KB */
+  static uint8_t b[4096];
+  static size_t o = sizeof b;
+  if (o + 4 > sizeof b) {
+    size_t k = 0;
+    while (k < sizeof b) {
+      ssize_t r = getrandom(b + k, sizeof b - k, 0);
+      if (r > 0) k += (size_t)r;
+      else if (errno != EINTR) _exit(3);
+    }
+    o = 0;
+  }
+  uint32_t v;
+  memcpy(&v, b + o, 4);
+  o += 4;
+  return v;
+}
+/* p tiene los datos en p + VEIL_CAB; escribe lo demas alrededor y devuelve el largo total */
+static size_t veil_sellar(uint8_t *p, uint32_t sesion, size_t n) {
+  size_t base = n + VEIL_EXTRA, r = 0;
+  if (base < 128) { r = 48 + azar32() % 113; r = r > base ? r - base : 0; }
+  else if (base < 1200) r = azar32() % 16;
+  pon32(p, azar32());
+  pon32(p + 4, azar32());
+  pon32(p + VEIL_NONCE, sesion);
+  p[VEIL_NONCE + 4] = (uint8_t)(n >> 8);
+  p[VEIL_NONCE + 5] = (uint8_t)n;
+  memset(p + VEIL_CAB + n, 0, r);
+  veil_xor(p, p + VEIL_NONCE, 6 + n + r);
+  pon32(p + VEIL_CAB + n + r, veil_etiqueta(p, VEIL_CAB + n + r));
+  return base + r;
+}
+static int veil_abrir(uint8_t *p, size_t n, uint32_t *sesion, size_t *largo) {      /* 1: es veil; datos en p + VEIL_CAB */
+  if (n < VEIL_EXTRA || be32(p + n - 4) != veil_etiqueta(p, n - 4)) return 0;
+  veil_xor(p, p + VEIL_NONCE, n - VEIL_NONCE - 4);
+  *sesion = be32(p + VEIL_NONCE);
+  *largo = (size_t)p[VEIL_NONCE + 4] << 8 | p[VEIL_NONCE + 5];
+  return *largo <= n - VEIL_EXTRA;
+}
+
+/* Un cliente: de VEIL (se le conoce por su numero de sesion, aunque cambie de IP o de puerto) o ajeno (UDP Custom que cayo
+ * en la ventana; se le conoce por su direccion y va tal cual a FALLBACK) */
+struct cliente {
+  struct fuente f;                      /* socket hacia OpenVPN o UDP Custom */
+  struct plazo vida;
+  struct cliente *hsig;
+  struct sockaddr_in dir;
+  uint64_t uso;
+  uint32_t id;
+  int puerta;                           /* socket de la ventana por el que se le contesta */
+  uint8_t ajeno;
+};
+struct mesa { struct cliente *t[1024]; uint32_t n, max; };
+static struct mesa sesiones = {.max = 4096}, ajenos = {.max = 2048};
+static struct cola q_sesion, q_ajeno, q_cuenta;
+static struct plazo p_cuenta;
+static struct fuente *puertas;
+static int n_puertas, sin_gso;
+static struct sockaddr_in a_openvpn, a_ajenos;
+static struct { uint64_t entra, sale, no_veil, nuevas, aj_entra, aj_sale, aj_nuevos; } cuenta;
+static struct mmsghdr lote[VEIL_LOTE];
+static struct iovec lote_v[VEIL_LOTE];
+static struct sockaddr_in lote_d[VEIL_LOTE];
+static const char *ayuda_fw;            /* FW_HELPER: repone la regla de iptables cada 20 s (lo hace el proceso principal, que es root) */
+
+static uint32_t clave_dir(const struct sockaddr_in *d) { return (ntohl(d->sin_addr.s_addr) * 2654435761u) ^ d->sin_port; }
+static struct cliente **cajon(struct mesa *m, uint32_t k) { return &m->t[(k ^ k >> 10 ^ k >> 20) & (N(m->t) - 1)]; }
+static void cliente_cerrar(struct cliente *c) {
+  struct mesa *m = c->ajeno ? &ajenos : &sesiones;
+  struct cliente **p = cajon(m, c->id);
+  while (*p != c) p = &(*p)->hsig;
+  *p = c->hsig;
+  m->n--;
+  plazo_quitar(&c->vida);
+  fuente_cerrar(&c->f);
+  tirar(c);
+}
+static void cliente_vence(struct plazo *p) {
+  struct cliente *c = de(p, struct cliente, vida);
+  struct cola *q = c->ajeno ? &q_ajeno : &q_sesion;
+  if (ahora - c->uso >= q->ms) cliente_cerrar(c); else plazo_poner(p, q, cliente_vence);
+}
+static void ev_vuelta(struct fuente *f, uint32_t ev);
+
+static struct cliente *cliente_de(int ajeno, uint32_t id, const struct sockaddr_in *dir) {
+  struct mesa *m = ajeno ? &ajenos : &sesiones;
+  struct cliente *c = *cajon(m, id);
+  while (c && (c->id != id || (ajeno && (c->dir.sin_port != dir->sin_port || c->dir.sin_addr.s_addr != dir->sin_addr.s_addr)))) c = c->hsig;
+  if (c) return c;
+  if (m->n >= m->max) {                 /* lleno: cede el sitio el mas callado, si lleva 30 s sin hablar (la basura de Internet no bloquea) */
+    struct cliente *v = NULL;
+    for (size_t i = 0; i < N(m->t); i++)
+      for (struct cliente *x = m->t[i]; x; x = x->hsig)
+        if (!v || x->uso < v->uso) v = x;
+    if (!v || ahora - v->uso < 30000) return NULL;
+    cliente_cerrar(v);
+  }
+  if (!(c = calloc(1, sizeof *c))) return NULL;
+  int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  struct sockaddr_in *d = ajeno ? &a_ajenos : &a_openvpn;
+  c->f = (struct fuente){.al = ev_vuelta, .fd = fd};
+  if (fd < 0 || connect(fd, (void *)d, sizeof *d) || vigilar(&c->f, EPOLLIN)) { fuente_cerrar(&c->f); free(c); return NULL; }
+  opcion(fd, SOL_SOCKET, SO_RCVBUF, 1 << 20);
+  c->id = id;
+  c->ajeno = (uint8_t)ajeno;
+  c->hsig = *cajon(m, id);
+  *cajon(m, id) = c;
+  m->n++;
+  if (ajeno) cuenta.aj_nuevos++; else cuenta.nuevas++;
+  plazo_poner(&c->vida, ajeno ? &q_ajeno : &q_sesion, cliente_vence);
+  return c;
+}
+
+static void lote_mandar(int fd, int n) {          /* los n primeros de "lote", ya preparados */
+  for (int k = 0; k < n;) {
+    int r = sendmmsg(fd, lote + k, (unsigned)(n - k), MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (r > 0) { k += r; continue; }
+    if (errno == EINTR) continue;
+    if (errno == EAGAIN || errno == ENOBUFS) return;
+    k++;                                          /* ese no puede salir: sigue con los demas */
+  }
+}
+
+static void ev_puerta(struct fuente *f, uint32_t ev) {     /* de Internet a OpenVPN (o a UDP Custom) */
+  (void)ev;
+  for (int i = 0; i < VEIL_LOTE; i++) {
+    lote_v[i] = (struct iovec){bufer + i * VEIL_HUECO, VEIL_HUECO};
+    lote[i].msg_hdr = (struct msghdr){.msg_name = &lote_d[i], .msg_namelen = sizeof lote_d[i], .msg_iov = &lote_v[i], .msg_iovlen = 1};
+  }
+  int n = recvmmsg(f->fd, lote, VEIL_LOTE, MSG_DONTWAIT, NULL), k = 0;
+  struct cliente *antes = NULL;
+  for (int i = 0; i < n; i++) {
+    uint8_t *p = (uint8_t *)bufer + i * VEIL_HUECO;
+    size_t l = lote[i].msg_len, largo = 0;
+    struct sockaddr_in dir = lote_d[i];
+    struct cliente *c;
+    uint32_t id = 0;
+    if (lote[i].msg_hdr.msg_flags & MSG_TRUNC) continue;
+    int es = veil_abrir(p, l, &id, &largo);
+    if (es) { cuenta.entra++; c = cliente_de(0, id, &dir); p += VEIL_CAB; l = largo; }
+    else {
+      cuenta.no_veil++;
+      if (!a_ajenos.sin_port) continue;
+      cuenta.aj_entra++;
+      c = cliente_de(1, clave_dir(&dir), &dir);
+    }
+    if (!c) continue;
+    c->dir = dir;
+    c->puerta = f->fd;
+    c->uso = ahora;
+    if (es && !l) continue;
+    if (k && antes != c) { lote_mandar(antes->f.fd, k); k = 0; }
+    antes = c;
+    lote_v[k] = (struct iovec){p, l};             /* k <= i: esa entrada ya se leyo */
+    lote[k].msg_hdr = (struct msghdr){.msg_iov = &lote_v[k], .msg_iovlen = 1};
+    k++;
+  }
+  if (k) lote_mandar(antes->f.fd, k);
+}
+
+static void ev_vuelta(struct fuente *f, uint32_t ev) {     /* de OpenVPN (o UDP Custom) al cliente */
+  struct cliente *c = de(f, struct cliente, f);
+  size_t cab = c->ajeno ? 0 : VEIL_CAB;
+  (void)ev;
+  for (int i = 0; i < VEIL_LOTE; i++) {
+    lote_v[i] = (struct iovec){bufer + i * VEIL_HUECO + cab, VEIL_HUECO - (c->ajeno ? 0 : VEIL_EXTRA + 160)};
+    lote[i].msg_hdr = (struct msghdr){.msg_iov = &lote_v[i], .msg_iovlen = 1};
+  }
+  int n = recvmmsg(f->fd, lote, VEIL_LOTE, MSG_DONTWAIT, NULL), k = 0;
+  if (n <= 0) return;                             /* ECONNREFUSED: OpenVPN se esta reiniciando */
+  for (int i = 0; i < n; i++) {
+    uint8_t *p = (uint8_t *)bufer + i * VEIL_HUECO;
+    size_t l = lote[i].msg_len;
+    if (lote[i].msg_hdr.msg_flags & MSG_TRUNC) continue;
+    if (!c->ajeno) l = veil_sellar(p, c->id, l);
+    lote_v[k] = (struct iovec){p, l};
+    lote[k].msg_hdr = (struct msghdr){.msg_name = &c->dir, .msg_namelen = sizeof c->dir, .msg_iov = &lote_v[k], .msg_iovlen = 1};
+    k++;
+  }
+  if (c->ajeno) cuenta.aj_sale += (uint64_t)k; else cuenta.sale += (uint64_t)k;
+  /* una descarga son muchos datagramas iguales al mismo cliente: el kernel los reparte de una sola vez (UDP_SEGMENT) */
+  for (int i = 0; i < k;) {
+    int j = i + 1;
+    size_t t = lote_v[i].iov_len, total = t;
+    while (!sin_gso && t >= 500 && t <= 1472 && j < k && lote_v[j].iov_len <= t && lote_v[j - 1].iov_len == t && total + lote_v[j].iov_len < 60000) total += lote_v[j++].iov_len;
+    if (j - i > 1) {
+      union { char b[CMSG_SPACE(sizeof(uint16_t))]; struct cmsghdr alinear; } u;
+      struct msghdr m = {.msg_name = &c->dir, .msg_namelen = sizeof c->dir, .msg_iov = &lote_v[i], .msg_iovlen = (size_t)(j - i),
+                         .msg_control = u.b, .msg_controllen = sizeof u.b};
+      uint16_t seg = (uint16_t)t;
+      memset(&u, 0, sizeof u);
+      struct cmsghdr *x = CMSG_FIRSTHDR(&m);
+      x->cmsg_level = IPPROTO_UDP;
+      x->cmsg_type = UDP_SEGMENT;
+      x->cmsg_len = CMSG_LEN(sizeof seg);
+      memcpy(CMSG_DATA(x), &seg, sizeof seg);
+      if (sendmsg(c->puerta, &m, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0 || errno == EAGAIN || errno == ENOBUFS) { i = j; continue; }
+      if (errno == EIO || errno == EINVAL || errno == ENOPROTOOPT || errno == EOPNOTSUPP) sin_gso = 1;     /* kernel o tarjeta sin eso */
+    }
+    for (; i < j; i++)
+      if (sendmsg(c->puerta, &lote[i].msg_hdr, MSG_DONTWAIT | MSG_NOSIGNAL) < 0 && (errno == EAGAIN || errno == ENOBUFS)) return;
+  }
+}
+
+static void veil_contar(struct plazo *p) {
+  if (cuenta.entra || cuenta.sale || cuenta.no_veil) {
+    anotar("sesiones=%u nuevas=%llu entrada=%llu salida=%llu no_veil=%llu", sesiones.n, (unsigned long long)cuenta.nuevas,
+           (unsigned long long)cuenta.entra, (unsigned long long)cuenta.sale, (unsigned long long)cuenta.no_veil);
+    if (a_ajenos.sin_port)
+      anotar("UDP Custom por la ventana: clientes=%u nuevos=%llu entrada=%llu salida=%llu", ajenos.n, (unsigned long long)cuenta.aj_nuevos,
+             (unsigned long long)cuenta.aj_entra, (unsigned long long)cuenta.aj_sale);
+  }
+  plazo_poner(p, &q_cuenta, veil_contar);
+}
+static void veil_empezar(struct grupo *g) {
+  (void)g;
+  cola_nueva(&q_sesion, 180000);
+  cola_nueva(&q_ajeno, 300000);
+  cola_nueva(&q_cuenta, 300000);
+  plazo_poner(&p_cuenta, &q_cuenta, veil_contar);
+  for (int i = 0; i < n_puertas; i++) {
+    puertas[i].al = ev_puerta;
+    vigilar(&puertas[i], EPOLLIN);
+  }
+}
+static int veil_quedan(void) { return 0; }
+static int veil_firewall(void) {        /* en el proceso principal: UDP Custom pone sus reglas delante si se reinicia */
+  static uint64_t cuando;
+  if (!ayuda_fw) return -1;
+  if (ahora - cuando >= 20000) {
+    cuando = ahora;
+    if (!fork()) {
+      senales_normales();
+      int nulo = open("/dev/null", O_RDWR | O_CLOEXEC);
+      dup2(nulo, 1);
+      dup2(nulo, 2);
+      execl(ayuda_fw, ayuda_fw, "up", (char *)NULL);
+      _exit(127);
+    }
+  }
+  return (int)(cuando + 20000 - ahora);
+}
+static int destino_udp(const char *v, struct sockaddr_in *d) {
+  const char *h;
+  size_t n;
+  char ip[64];
+  int p = partir_destino(v, strlen(v), &h, &n);
+  snprintf(ip, sizeof ip, "%.*s", (int)n, n ? h : "");
+  *d = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons((uint16_t)p)};
+  if (p && inet_pton(AF_INET, !strcmp(ip, "localhost") || !*ip ? "127.0.0.1" : ip, &d->sin_addr) == 1) return 0;
+  d->sin_port = 0;
+  return -1;
+}
+static int modo_veil(int argc, char **argv) {
+  static char l[512], fw[256], ventana[32] = "6000-6063", bind_ip[64] = "0.0.0.0", up[64] = "127.0.0.1:1194", fb[64], clave[200];
+  const char *conf = NULL;
+  int fw_si = 0, lo = 0, hi = 0;
+  yo = "veil";
+  for (int i = 2; i + 1 < argc; i += 2) {
+    if (!strcmp(argv[i], "--conf")) conf = argv[i + 1];
+    else if (!strcmp(argv[i], "-n")) yo = argv[i + 1];
+  }
+  FILE *a = conf ? fopen(conf, "re") : NULL;
+  if (!a) { anotar("no se pudo leer %s", conf ? conf : "(falta --conf ARCHIVO)"); return 2; }
+  while (fgets(l, sizeof l, a)) {
+    char *k = l, *v = strchr(l, '=');
+    while (ES_BLANCO(*k)) k++;
+    if (!v || *k == '#') continue;
+    *v++ = 0;
+    while (ES_BLANCO(*v)) v++;
+    v[strcspn(v, " \t\r\n")] = 0;
+#define LEE(nombre, donde) else if (!strcasecmp(k, nombre)) snprintf(donde, sizeof donde, "%s", v)
+    if (!strcasecmp(k, "FW_KEEP")) fw_si = !strcmp(v, "1");
+    LEE("KEY", clave); LEE("PORTS", ventana); LEE("BIND", bind_ip); LEE("UPSTREAM", up); LEE("FALLBACK", fb); LEE("FW_HELPER", fw);
+#undef LEE
+  }
+  fclose(a);
+  uint8_t k[64];
+  size_t nk = 0;
+  for (unsigned x; nk < sizeof k && sscanf(clave + 2 * nk, "%2x", &x) == 1 && clave[2 * nk + 1]; nk++) k[nk] = (uint8_t)x;
+  int np = sscanf(ventana, "%d-%d", &lo, &hi);
+  if (np == 1) hi = lo;
+  if (np < 1 || lo < 1 || hi < lo || hi > 65535 || hi - lo > 1023 || !nk) { anotar("clave o ventana de puertos no valida en %s", conf); return 2; }
+  if (destino_udp(up, &a_openvpn)) { anotar("UPSTREAM no valido: %s", up); return 2; }
+  if (*fb && (destino_udp(fb, &a_ajenos) || (ntohs(a_ajenos.sin_port) >= lo && ntohs(a_ajenos.sin_port) <= hi))) {
+    anotar("FALLBACK no valido o apunta a la propia ventana (%s): se ignora", fb);
+    a_ajenos.sin_port = 0;
+  }
+  sha_elegir();
+  veil_clave(k, nk);
+  memset(clave, 0, sizeof clave);
+  preparar_proceso();
+  puertas = calloc((size_t)(hi - lo + 1), sizeof *puertas);
+  if (!puertas) return 1;
+  for (int p = lo; p <= hi; p++) {
+    struct sockaddr_in d = {.sin_family = AF_INET, .sin_port = htons((uint16_t)p)};
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0 || inet_pton(AF_INET, bind_ip, &d.sin_addr) != 1 || bind(fd, (void *)&d, sizeof d)) {
+      anotar("no se pudo abrir el puerto %d/udp (%s); se omite", p, strerror(errno));
+      if (fd >= 0) close(fd);
+      continue;
+    }
+    opcion(fd, SOL_SOCKET, SO_RCVBUF, 1 << 20);
+    opcion(fd, SOL_SOCKET, SO_SNDBUF, 1 << 20);
+    puertas[n_puertas++].fd = fd;
+  }
+  if (!n_puertas) { anotar("ningun puerto de la ventana %s esta libre", ventana); return 2; }
+  if (fw_si && *fw && !access(fw, X_OK)) { ayuda_fw = fw; principal_vuelta = veil_firewall; }
+  anotar("escuchando %d puertos UDP (%s) -> %s", n_puertas, ventana, up);
+  if (a_ajenos.sin_port) anotar("lo que no es veil se pasa a %s (UDP Custom)", fb);
+  crear_grupos(1);
+  trabajo_empezar = veil_empezar;
+  trabajo_quedan = veil_quedan;
+  return dirigir();
+}
+
+/* ------------------------------ Comprobaciones internas ------------------------------ */
+static int mal_prueba(const char *q) {
+  printf("FALLO: %s\n", q);
+  return 1;
+}
+static int modo_prueba_interna(void) {
+  int mal = 0;
+  uint8_t r[20];
+  char b[64], out[256];
+  size_t ini, fin;
+  uint32_t clave = 0;
+  sha1("dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11", 60, r);
+  base64(r, 20, b);
+  if (strcmp(b, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")) mal |= mal_prueba("SHA-1 o base64");
+  if (crc32_de("123456789", 9) != 0xCBF43926) mal |= mal_prueba("CRC-32");
+  static const struct { const char *t; int si; } P[] = {
+      {"GET / HTTP/1.1\r\n", 1}, {"CF-RAY / HTTP/1.1\r\n", 1}, {"HTTP/2.0  200", 1}, {"\r\n\r\nPOST /x", 1}, {"SSH-2.0-x\r\n", 0},
+      {"SS", 0}, {"", 0}, {"\x16\x03\x01", 0}, {"\5\1", 0}, {"  \tx y", 1}, {"   ", 0}, {"a\x01", 0}, {"BMOVE", 1}};
+  for (size_t i = 0; i < N(P); i++)
+    if (es_payload(P[i].t, strlen(P[i].t)) != P[i].si) mal |= mal_prueba(P[i].t);
+  static const struct { const char *t; int ini, fin; } C[] = {
+      {"a\r\n\r\nb", 1, 5}, {"a\n\nb", 1, 3}, {"a\r\nb: c\nSSH-2.0", 7, 8}, {"a\r\nb", -1, 0}, {"a\n\r\nb", 1, 4}, {"a\r\n\nb", 1, 4}};
+  for (size_t i = 0; i < N(C); i++) {
+    int h = fin_cabecera(C[i].t, strlen(C[i].t), 0, &ini, &fin);
+    if (h != (C[i].ini >= 0) || (h && ((int)ini != C[i].ini || (int)fin != C[i].fin))) mal |= mal_prueba("fin de cabecera");
+  }
+  propio("127.0.0.1");
+  p_defecto = 22;
+  permitido[110] = 1;
+  int p = 22;
+  static const char T[] = "CONNECT 127.0.0.1:110 HTTP/1.1\r\nHost: x";
+  size_t n = responder(T, sizeof T - 1, &p, &clave, out);
+  if (p != 110 || n != 39 || memcmp(out, "HTTP/1.1 200", 12)) mal |= mal_prueba("CONNECT");
+  p = 22;
+  static const char U[] = "GET / HTTP/1.1\r\nX-Real-Host: 127.0.0.1:110\r\nCF-Connecting-IP: 9.9.9.9";
+  responder(U, sizeof U - 1, &p, &clave, out);
+  if (p != 110 || clave != crc32_de("9.9.9.9", 7) || memcmp(out, "HTTP/1.1 101", 12)) mal |= mal_prueba("X-Real-Host");
+  if (destino_local("8.8.8.8:22", 10) || destino_local("127.0.0.1:25", 12)) mal |= mal_prueba("destino no permitido");
+  /* SHA-256 y VEIL con cada implementacion que admita este procesador, contra el vector que comprueban vps-veil.py y Tunelo */
+  static const uint8_t VEC[] = "\x00\x01\x02\x03\x04\x05\x06\x07\x8f\x2e\xe3\x1d\x6d\x67\x66\x71\x27\x1b\x3d\xac\xe9\x7a\x04\x6d\xba\x7b\x5f\x92\xdd\xf7";
+  uint8_t k[16], d[32], w[2048], z[2048];
+  for (int i = 0; i < 16; i++) k[i] = (uint8_t)i;
+  for (int vez = 0; vez < 3; vez++) {
+    if (vez == 0) { bloques = bloques_c; de_a_ocho = 0; }
+    else if (vez == 1) sha_elegir();
+#if defined(__x86_64__)
+    else { if (!__builtin_cpu_supports("avx2")) break; bloques = bloques_ssl; de_a_ocho = 1; }
+#else
+    else break;
+#endif
+    sha256_fin(H256, 0, (const uint8_t *)"abc", 3, d);
+    if (memcmp(d, "\xba\x78\x16\xbf\x8f\x01\xcf\xea", 8)) mal |= mal_prueba("SHA-256");
+    veil_clave(k, 16);
+    uint32_t id = 0;
+    size_t largo = 0;
+    memcpy(w, VEC, 30);
+    if (!veil_abrir(w, 30, &id, &largo) || id != 0x01020304 || largo != 9 || memcmp(w + VEIL_CAB, "hola veil", 9)) mal |= mal_prueba("VEIL: vector conocido");
+    for (size_t t = 0; t <= 1500; t += t < 70 ? 1 : 71) {
+      for (size_t i = 0; i < t; i++) w[VEIL_CAB + i] = z[i] = (uint8_t)(i * 7 + t);
+      size_t q = veil_sellar(w, 7, t);
+      if (!veil_abrir(w, q, &id, &largo) || id != 7 || largo != t || memcmp(w + VEIL_CAB, z, t)) { mal |= mal_prueba("VEIL: ida y vuelta"); break; }
+      q = veil_sellar(w, 7, t);
+      w[q / 2] ^= 1;
+      if (veil_abrir(w, q, &id, &largo)) { mal |= mal_prueba("VEIL: acepto un datagrama alterado"); break; }
+    }
+  }
+  printf("prueba: %s\n", mal ? "FALLO" : "OK");
+  return mal;
+}
+
+int main(int argc, char **argv) {
+  const char *m = argc > 1 ? argv[1] : "";
+  if (!strcmp(m, "proxy")) return modo_proxy(argc, argv);
+  if (!strcmp(m, "udpgw")) return modo_udpgw(argc, argv);
+  if (!strcmp(m, "veil")) return modo_veil(argc, argv);
+  if (!strcmp(m, "prueba")) return modo_prueba_interna();
+  if (!strcmp(m, "version")) {
+    printf("vps-motor " VERSION_MOTOR
+#ifdef CON_TLS
+           " tls"
+#endif
+           "\n");
+    return 0;
+  }
+  fputs("uso: vps-motor proxy|prueba|version ...\n", stderr);
+  return 2;
+}
+#endif /* VIVERO */
+CEOF
+}
+
+proxy_python() {   # 0 si algun proxy instalado usa el motor Python
+  local k
+  for k in ws socks wsepro ssl; do proto_installed "$k" && ! motor_use "$k" && return 0; done
+  return 1
+}
 
 install_tools() {   # motor de proxy (WebSocket/SOCKS/SSL) y pruebas de conexion
   local t
@@ -2007,13 +5260,9 @@ PYEOF
                                       caidos y reinicia los que dejan de responder
 Opcion: --host IP (por defecto 127.0.0.1). Sale con 0 si pasa; si no, imprime el motivo.
 """
-import base64
 import os
-import random
 import socket
-import ssl
 import struct
-import subprocess
 import sys
 import time
 
@@ -2102,6 +5351,7 @@ def p_ws(port):
 
 
 def tls_wrap(s):
+    import ssl                       # lo pesado se carga solo si hace falta: el vigilante corre cada minuto
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -2165,9 +5415,18 @@ def p_socks5(port, target):
     return "SOCKS5 %s -> %s" % (target, b)
 
 
+def clave_ws():
+    import binascii
+    return binascii.b2a_base64(os.urandom(16)).strip()
+
+
+def azar(a, b):
+    return a + int.from_bytes(os.urandom(4), "big") % (b - a + 1)
+
+
 def p_v2ws(port, path):
     s = connect(port)
-    key = base64.b64encode(os.urandom(16))
+    key = clave_ws()
     s.sendall(b"GET " + path.encode() + b" HTTP/1.1\r\nHost: vpspanel.probe\r\nUpgrade: websocket\r\n"
               b"Connection: Upgrade\r\nSec-WebSocket-Key: " + key + b"\r\nSec-WebSocket-Version: 13\r\n\r\n")
     st = recv_head(s)
@@ -2178,7 +5437,7 @@ def p_v2ws(port, path):
 
 def p_v2wss(port, path):
     s = tls_wrap(connect(port))
-    key = base64.b64encode(os.urandom(16))
+    key = clave_ws()
     s.sendall(b"GET " + path.encode() + b" HTTP/1.1\r\nHost: vpspanel.probe\r\nUpgrade: websocket\r\n"
               b"Connection: Upgrade\r\nSec-WebSocket-Key: " + key + b"\r\nSec-WebSocket-Version: 13\r\n\r\n")
     st = recv_head(s)
@@ -2204,7 +5463,7 @@ def p_udpgw(port):
     u.settimeout(TIMEOUT)
     uport = u.getsockname()[1]
     t = connect(port)
-    data = b"vpspanel-udpgw-%d" % random.randint(1000, 9999)
+    data = b"vpspanel-udpgw-%d" % azar(1000, 9999)
     body = struct.pack("<BH", 0, 7) + socket.inet_aton("127.0.0.1") + struct.pack(">H", uport) + data
     t.sendall(struct.pack("<H", len(body)) + body)
     try:
@@ -2225,8 +5484,8 @@ def p_udpgw(port):
 
 
 def p_dns(port, domain):
-    qid = random.randint(1, 65535)
-    name = "p%d.%s" % (random.randint(10000, 99999), domain.strip("."))
+    qid = azar(1, 65535)
+    name = "p%d.%s" % (azar(10000, 99999), domain.strip("."))
     q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
     for label in name.split("."):
         q += bytes([len(label)]) + label.encode()
@@ -2358,6 +5617,7 @@ def note(path, msg):
 
 
 def systemctl(*args):
+    import subprocess
     try:
         return subprocess.run(["systemctl"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               universal_newlines=True, timeout=30).stdout
@@ -2391,7 +5651,7 @@ def watch(health=HEALTH, state=STATE, wlog=WLOG):
     global TIMEOUT
     import fcntl
     import json
-    from concurrent.futures import ThreadPoolExecutor
+    import threading
     TIMEOUT = min(TIMEOUT, 6)
     entries = []
     try:
@@ -2455,11 +5715,13 @@ def watch(health=HEALTH, state=STATE, wlog=WLOG):
             m["starts"] = 0
             continue
         todo.append(e)
-    results = []
-    if todo:
-        with ThreadPoolExecutor(max_workers=len(todo)) as pool:
-            results = list(zip(todo, pool.map(run_probe, todo)))
-    for (unit, mode, port, extra), why in results:
+    why_of = {}
+    hilos = [threading.Thread(target=lambda e=e: why_of.__setitem__(e, run_probe(e))) for e in todo]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join()
+    for (unit, mode, port, extra), why in [(e, why_of.get(e, "la prueba no termino")) for e in todo]:
         m = memo[unit]
         if why is None:
             if m.get("restarts"):
@@ -2528,6 +5790,7 @@ install_firewall() {   # vps-fw y el servicio que reaplica las reglas al arranca
 #   vps-fw apply            abre los puertos de /etc/vpspanel/fw.ports y el NAT de fw.nat
 #   vps-fw clear            quita todas las reglas del panel
 #   vps-fw udpclean PUERTO  quita las reglas que deja UDP Custom (no las borra al detenerse)
+# Las reglas se cambian de una sola vez con iptables-restore: el puerto nunca queda cerrado entre quitarlas y ponerlas.
 BASE=/etc/vpspanel
 TAG=vpspanel
 STATE=/run/vpspanel/fw.state     # huella de las reglas aplicadas (se borra al reiniciar el VPS)
@@ -2553,31 +5816,72 @@ huella() {   # puertos y NAT pedidos + las reglas actuales de las cadenas que us
   {
     cat "$BASE/fw.ports" "$BASE/fw.nat" "$0" 2>/dev/null
     echo "$DEV"
-    iptables -w -S INPUT; ip6tables -w -S INPUT
-    iptables -w -S FORWARD; iptables -w -t nat -S POSTROUTING; iptables -w -t mangle -S FORWARD
-  } 2>/dev/null | sha256sum
+    iptables-save; ip6tables-save
+  } 2>/dev/null | awk '/^[*]/ { t = $0; next }
+                       /^-A / { if ($2 == "INPUT" || $2 == "FORWARD" || (t == "*nat" && $2 == "POSTROUTING")) print t, $0; next }
+                       /^:/ { if ($1 == ":INPUT" || $1 == ":FORWARD") print t, $1, $2; next }
+                       !/^(#|COMMIT)/' | sha256sum
+}
+
+plan() {   # iptables|ip6tables  ->  lo que hay que quitar y poner, en el formato de iptables-restore
+  local t viejas sub p pr
+  viejas=$("$1-save" 2>/dev/null | awk -v tag="--comment $TAG " '/^[*]/ { t = substr($0, 2) }
+             /^-A / && index($0 " ", tag) { sub(/^-A /, "-D "); print t, $0 }')
+  for t in filter nat mangle; do
+    [[ $t == filter || $1 == iptables ]] || continue
+    echo "*$t"
+    sed -n "s/^$t //p" <<< "$viejas"
+    if [[ $t == filter && -s $BASE/fw.ports ]]; then
+      while IFS=/ read -r p pr; do
+        [[ $p =~ ^[0-9]+$ && $pr =~ ^(tcp|udp)$ ]] || continue
+        echo "-I INPUT -p $pr -m $pr --dport $p -m comment --comment $TAG -j ACCEPT"
+      done < "$BASE/fw.ports"
+    fi
+    if [[ $1 == iptables && -s $BASE/fw.nat ]]; then
+      while read -r sub; do
+        [[ $sub =~ ^[0-9./]+$ ]] || continue
+        case $t in
+          filter) echo "-I FORWARD -s $sub -m comment --comment $TAG -j ACCEPT"
+                  echo "-I FORWARD -d $sub -m state --state RELATED,ESTABLISHED -m comment --comment $TAG -j ACCEPT" ;;
+          nat)    echo "-A POSTROUTING -s $sub ${DEV:+-o $DEV }-m comment --comment $TAG -j MASQUERADE" ;;
+          mangle) # tamano maximo de segmento segun la ruta: evita paginas que no cargan en redes moviles (MTU bajo)
+                  for p in -s -d; do
+                    echo "-A FORWARD $p $sub -p tcp --tcp-flags SYN,RST SYN -m comment --comment $TAG -j TCPMSS --clamp-mss-to-pmtu"
+                  done ;;
+        esac
+      done < "$BASE/fw.nat"
+    fi
+    echo COMMIT
+  done | awk '/^[*]/ { cab = $0; n = 0; next } /^COMMIT/ { if (n) print; next } { if (!n++) print cab; print }'   # sin tablas vacias
 }
 
 reglas() {   # quita y vuelve a poner las reglas del panel, al principio de las cadenas
-  local ipt p pr sub
-  clear_rules
+  local ipt pl
   for ipt in iptables ip6tables; do
     command -v $ipt >/dev/null 2>&1 || continue
     $ipt -w -S INPUT >/dev/null 2>&1 || continue
-    [[ -s $BASE/fw.ports ]] || continue
+    pl=$(plan $ipt)
+    [[ -z $pl ]] || $ipt-restore -w --noflush <<< "$pl" >/dev/null 2>&1 || una_a_una $ipt
+  done
+}
+
+una_a_una() {   # iptables|ip6tables  ->  lo mismo sin iptables-restore (version antigua, o un modulo que falta)
+  local ipt=$1 p pr sub
+  del_tagged $ipt filter INPUT; del_tagged $ipt filter FORWARD
+  del_tagged $ipt nat POSTROUTING; del_tagged $ipt mangle FORWARD
+  if [[ -s $BASE/fw.ports ]]; then
     while IFS=/ read -r p pr; do
       [[ $p =~ ^[0-9]+$ && $pr =~ ^(tcp|udp)$ ]] || continue
       $ipt -w -I INPUT -p "$pr" -m "$pr" --dport "$p" -m comment --comment $TAG -j ACCEPT 2>/dev/null \
         || $ipt -w -I INPUT -p "$pr" -m "$pr" --dport "$p" -j ACCEPT
     done < "$BASE/fw.ports"
-  done
-  if [[ -s $BASE/fw.nat ]] && command -v iptables >/dev/null 2>&1; then
+  fi
+  if [[ $ipt == iptables && -s $BASE/fw.nat ]]; then
     while read -r sub; do
       [[ $sub =~ ^[0-9./]+$ ]] || continue
       iptables -w -t nat -A POSTROUTING -s "$sub" ${DEV:+-o "$DEV"} -m comment --comment $TAG -j MASQUERADE
       iptables -w -I FORWARD -s "$sub" -m comment --comment $TAG -j ACCEPT
       iptables -w -I FORWARD -d "$sub" -m state --state RELATED,ESTABLISHED -m comment --comment $TAG -j ACCEPT
-      # tamano maximo de segmento segun la ruta: evita paginas que no cargan en redes moviles (MTU bajo)
       for p in -s -d; do
         iptables -w -t mangle -A FORWARD "$p" "$sub" -p tcp --tcp-flags SYN,RST SYN \
           -m comment --comment $TAG -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null
@@ -2682,22 +5986,24 @@ P=$(ps -eo user=,pid=,etimes=,comm= 2>/dev/null)
 # OpenSSH: el proceso de cada sesion corre como el usuario.
 awk '($4=="sshd" || $4=="sshd-session") && $1!="root" && $1!="sshd" {print $1, $2, $3}' <<< "$P"
 # Dropbear: las sesiones de solo tunel siguen como root; el usuario sale del journal
-# ("[PID] ... auth succeeded for 'usuario'"). Solo se leen las lineas nuevas desde la ultima vez
+# ("dropbear[PID]: ... auth succeeded for 'usuario'"; con el programa anterior, "[PID] ..." dentro del
+# mensaje). Solo se leen las lineas nuevas desde la ultima vez
 # (cursor del journal); las sesiones vivas se recuerdan en $R y se comprueba que cada PID siga
 # siendo el mismo proceso (momento de inicio en /proc/PID/stat).
 D=$(awk '$4=="dropbear" {print $2, $3}' <<< "$P")
 [[ -n $D ]] || exit 0
 M=/dev/null N=/dev/null CF=/dev/null C=
+J='-u vps-dropbear -u vps-wsepro -u vps-ws -u vps-socks -u vps-stunnel'      # quien lanza Dropbear en este VPS
 if { [[ -d $R ]] || mkdir -m 700 "$R" || [[ -d $R ]]; } 2>/dev/null && { exec 9>> "$R/sessions.lock"; } 2>/dev/null; then
   flock -w 20 9
   M=$R/dropbear.map N=$R/dropbear.new CF=$R/dropbear.cursor
   [[ -s $CF ]] && read -r C < "$CF"
 fi
 if [[ -n $C ]]; then
-  L=$(journalctl -q -u vps-dropbear --after-cursor="$C" --show-cursor -o cat 2>/dev/null) || C=
+  L=$(journalctl -q $J --after-cursor="$C" --show-cursor -o short 2>/dev/null) || C=
 fi
 # primera vez (o cursor ilegible: journal borrado o rotado): se revisan los ultimos 3 dias
-[[ -n $C ]] || L=$(journalctl -q -u vps-dropbear --since "-3 days" --show-cursor -o cat 2>/dev/null)
+[[ -n $C ]] || L=$(journalctl -q $J --since "-3 days" --show-cursor -o short 2>/dev/null)
 awk -v live="$D" -v map="$M" -v new="$N" -v cf="$CF" '
   function inicio(p,   f, l, a) {          # momento de inicio del proceso (campo 22 de /proc/PID/stat)
     f = "/proc/" p "/stat"; l = ""
@@ -2710,8 +6016,9 @@ awk -v live="$D" -v map="$M" -v new="$N" -v cf="$CF" '
     close(map)
   }
   /^-- cursor: / { c = substr($0, 12); next }
-  /^\[[0-9]+\] .*auth succeeded for \047[^\047]+\047/ {
-    p = $1; gsub(/[^0-9]/, "", p)
+  / [^ ]+\[[0-9]+\]: .*auth succeeded for \047[^\047]+\047/ {
+    match($0, /\[[0-9]+\]: /); p = substr($0, RSTART + 1, RLENGTH - 4); u = substr($0, RSTART + RLENGTH)
+    if (match(u, /^\[[0-9]+\] /)) p = substr(u, 2, RLENGTH - 3)       # -E: el PID de la sesion va dentro del mensaje
     if (!(p in age)) next
     u = $0; sub(/^.*auth succeeded for \047/, "", u); sub(/\047.*$/, "", u)
     usr[p] = u; ini[p] = inicio(p)
@@ -2780,10 +6087,20 @@ if [[ -s $PX ]]; then
     rewrite "$PX" awk -F'|' -v u="$u" '$1 != u'
   done < "$PX"
 fi
-[[ ${1:-} == --auto && -f $BASE/autodel.off ]] && exit 0
+# V2Ray: iguala su lista con la del panel (cuentas creadas por fuera, vencidas...) si alguna cambio o si empezo otro dia
+v2_iguala() {
+  local m=/run/vpspanel/v2.sync d=/run/vpspanel/v2.dia visto=''
+  [[ -f $V2CFG && -x /usr/local/bin/vps-v2user ]] || return 0
+  { read -r visto < "$d"; } 2>/dev/null
+  [[ -f $m && ! $V2CFG -nt $m && ! $V2DB -nt $m && $visto == "$today" ]] && return 0
+  exec 9>&-                                                  # vps-v2user toma el mismo candado
+  /usr/local/bin/vps-v2user iguala 2>&1 | logger -t vpspanel
+  { [[ -d /run/vpspanel ]] || mkdir -m 700 /run/vpspanel; echo "$today" > "$d"; } 2>/dev/null
+}
+[[ ${1:-} == --auto && -f $BASE/autodel.off ]] && { v2_iguala; exit 0; }      # las vencidas quedan bloqueadas, sin borrarse
 if [[ -s $DB ]]; then
   S=''
-  while IFS='|' read -r u p e l; do
+  while IFS='|' read -r u p e l || [[ -n $u ]]; do
     [[ $u =~ ^[a-z_][a-z0-9_-]*$ ]] && vencida "$e" || continue
     if ! normal "$u"; then logger -t vpspanel "no se elimina $u: es una cuenta del sistema"; continue; fi
     usermod -L "$u" >/dev/null 2>&1                           # nadie mas entra con esa cuenta
@@ -2799,24 +6116,270 @@ if [[ -s $DB ]]; then
     fi
   done < "$DB"
 fi
-if [[ -s $V2DB && -f $V2CFG ]]; then
-  changed=0
-  while IFS='|' read -r n id e; do
-    [[ $n =~ ^[a-z_][a-z0-9_-]*$ ]] && vencida "$e" || continue
-    t=$(mktemp)
-    if jq --arg em "$n" '.inbounds[0].settings.clients |= map(select(.email != $em))' "$V2CFG" > "$t"; then
-      cat "$t" > "$V2CFG"                                    # cat: conserva permisos (V2Ray corre como nobody)
-      rewrite "$V2DB" awk -F'|' -v n="$n" '$1 != n'
+if [[ -s $V2DB ]] && awk -F'|' -v h="$today" '$3 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\r?$/ && substr($3, 1, 10) <= h { v = 1 } END { exit !v }' "$V2DB"; then
+  exec 9>&-                                                  # vps-v2user toma el mismo candado
+  while IFS='|' read -r n id e || [[ -n $n ]]; do
+    [[ -n $n ]] && vencida "${e%$'\r'}" || continue
+    if [[ -f $V2CFG ]]; then /usr/local/bin/vps-v2user borra "$n" >/dev/null 2>&1        # sin reiniciar: no corta a los demas
+    else rewrite "$V2DB" awk -F'|' -v n="$n" '$1 != n'; fi &&
       logger -t vpspanel "cuenta V2Ray vencida eliminada: $n (vencia $e)"
-      changed=1
-    fi
-    rm -f "$t"
-  done < "$V2DB"
-  (( changed )) && systemctl restart v2ray
+  done < <(cat "$V2DB")
 fi
+v2_iguala
 exit 0
 EOF
 
+  helper_put vps-v2user <<'EOF' || rc=1
+#!/usr/bin/env python3
+"""vps-v2user: cuentas de V2Ray de VPS PANEL. Cambia v2ray.db, config.json y el V2Ray en marcha a la vez (nadie se
+desconecta) y con el mismo candado que el panel y vps-cleanup.
+
+  vps-v2user iguala                      pone de acuerdo v2ray.db y config.json (ver v2_sync en el panel)
+  vps-v2user crea NOMBRE UUID FECHA      cuenta nueva
+  vps-v2user borra NOMBRE                la quita de todas partes
+  vps-v2user renueva NOMBRE FECHA        cambia su vencimiento (y V2Ray la vuelve a aceptar si estaba vencida)
+  vps-v2user clientes                    las cuentas vigentes, en JSON (para escribir config.json de nuevo)
+  vps-v2user alta NOMBRE UUID | baja NOMBRE     solo en el V2Ray en marcha (0 si V2Ray lo confirmo)
+
+Las lineas de v2ray.db que no se entienden se conservan tal cual."""
+import fcntl
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+
+BASE = os.environ.get("VPSPANEL_BASE", "/etc/vpspanel")
+DB = BASE + "/v2ray.db"
+LOCK = BASE + "/cleanup.lock"
+CFG = os.environ.get("VPS_V2CFG", "/usr/local/etc/v2ray/config.json")
+MARK = os.environ.get("VPSPANEL_RUN", "/run/vpspanel") + "/v2.sync"
+SOCK = "/run/v2ray/api.sock"
+CMD = "v2ray.core.app.proxyman.command."
+FECHA = re.compile(r"\d{4}-\d\d-\d\d$")
+
+
+# ---- V2Ray en marcha (gRPC por el socket de su API) ----
+def campo(n, dato):                     # campo de longitud variable de protobuf
+    if isinstance(dato, str):
+        dato = dato.encode()
+    out, k = bytes([n << 3 | 2]), len(dato)
+    while k > 127:
+        out += bytes([k & 127 | 128])
+        k >>= 7
+    return out + bytes([k]) + dato
+
+
+def tipo(nombre, dato):
+    return campo(1, "types.v2fly.org/" + nombre) + campo(2, dato)
+
+
+def en_marcha(op):
+    import subprocess
+    if not os.path.exists(SOCK):
+        return False
+    m = campo(1, "vmess") + campo(2, op)
+    r = subprocess.run(["curl", "-sS", "-m", "5", "--unix-socket", SOCK, "--http2-prior-knowledge", "-D", "-", "-o", "/dev/null",
+                        "-H", "content-type: application/grpc", "-H", "te: trailers", "--data-binary", "@-",
+                        "http://localhost/" + CMD + "HandlerService/AlterInbound"],
+                       input=b"\0" + len(m).to_bytes(4, "big") + m, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return b"grpc-status: 0" in r.stdout
+
+
+def alta(nombre, uuid):
+    cuenta = tipo("v2ray.core.proxy.vmess.Account", campo(1, uuid))
+    return en_marcha(tipo(CMD + "AddUserOperation", campo(1, campo(2, nombre) + campo(3, cuenta))))
+
+
+def baja(nombre):
+    return en_marcha(tipo(CMD + "RemoveUserOperation", campo(1, nombre)))
+
+
+# ---- Las dos listas ----
+def leer_db():
+    try:
+        with open(DB, encoding="utf-8", errors="surrogateescape") as f:
+            return [l.rstrip("\r") for l in f.read().split("\n") if l.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def escribir(ruta, texto, modo=None):   # de una sola vez: un corte nunca la deja a medias (V2Ray corre como nobody: mismo dueno y permisos)
+    ruta = os.path.realpath(ruta)
+    fd, t = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(ruta))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(texto)
+            f.flush()
+            os.fsync(f.fileno())
+        if modo is None:
+            st = os.stat(ruta)
+            os.chown(t, st.st_uid, st.st_gid)
+            modo = st.st_mode & 0o7777
+        os.chmod(t, modo)
+        os.replace(t, ruta)
+    except BaseException:
+        os.unlink(t)
+        raise
+
+
+def nombre_libre(quiere, uuid, usados):
+    n = re.sub(r"[^a-z0-9_-]", "", quiere.lower().split("@")[0])[:28]
+    if not re.match(r"[a-z_][a-z0-9_-]{2,}$", n):
+        n = "v2-" + re.sub(r"[^a-z0-9]", "", uuid.lower())[:6]
+    base, k = n, 2
+    while n in usados:
+        n = "%s-%d" % (base[:27], k)
+        k += 1
+    return n
+
+
+def marcar(inicio):                      # revisado: hasta que cambie alguno de los dos archivos no hay nada que hacer
+    try:
+        os.makedirs(os.path.dirname(MARK), mode=0o700, exist_ok=True)
+        open(MARK, "a").close()
+        t = max([inicio] + [os.stat(f).st_mtime for f in (CFG, DB) if os.path.exists(f)])
+        os.utime(MARK, (t, t))
+    except OSError:
+        pass
+
+
+def iguala(crea=None, borra=None, renueva=None):
+    with open(LOCK, "a") as candado:
+        fcntl.flock(candado, fcntl.LOCK_EX)
+        inicio = time.time()
+        try:
+            with open(CFG, encoding="utf-8") as f:
+                cfg = json.load(f)
+        except FileNotFoundError:                # V2Ray desinstalado: solo cambia la lista del panel
+            cfg = {"inbounds": [{"protocol": "vmess"}]}
+        except ValueError:
+            print("config.json no es JSON valido: no se toca")
+            marcar(inicio)
+            return 1
+        entrada = [i for i in cfg.get("inbounds") or [] if i.get("protocol") == "vmess"]
+        if not entrada:
+            print("config.json no tiene una entrada vmess: no se toca")
+            marcar(inicio)
+            return 1 if crea or borra or renueva else 0
+        ajustes = entrada[0].setdefault("settings", {})
+        clientes = [c for c in ajustes.get("clients") or [] if isinstance(c, dict)]
+        lineas = leer_db()
+        db = {}                                  # nombre -> [uuid, fecha, numero de linea]
+        for i, l in enumerate(lineas):
+            p = l.split("|")
+            if len(p) >= 2 and p[0] and p[1]:
+                db.setdefault(p[0], [p[1], p[2] if len(p) > 2 else "-", i])
+        if crea:
+            if crea[0] in db or any(c.get("email") == crea[0] for c in clientes):
+                print("ya existe: " + crea[0])
+                return 1
+            db[crea[0]] = [crea[1], crea[2], len(lineas)]
+            lineas.append("|".join(crea))
+        if renueva:
+            if renueva[0] not in db:
+                print("no existe: " + renueva[0])
+                return 1
+            v = db[renueva[0]]
+            p = (lineas[v[2]].split("|") + [""])[:3]
+            p[2] = v[1] = renueva[1]
+            lineas[v[2]] = "|".join(p)
+        # la misma cuenta se reconoce por su uuid; el nombre dentro de V2Ray (email) puede ser otro y no se toca
+        id_de = lambda c: str(c.get("id", "")).lower()
+        correo = lambda c: str(c.get("email") or "")
+        dueno = {v[0].lower(): n for n, v in db.items()}
+        for c in clientes:
+            n = correo(c)
+            if id_de(c) in dueno or not id_de(c):
+                continue
+            if borra and n == borra:
+                continue
+            n = nombre_libre(n, id_de(c), db)                      # creada fuera del panel: entra en la lista
+            db[n] = [str(c["id"]), "-", len(lineas)]
+            lineas.append("%s|%s|-" % (n, c["id"]))
+            print("estaba en V2Ray y no en el panel: " + n)
+            dueno[id_de(c)] = n
+        hoy = time.strftime("%Y-%m-%d", time.gmtime())
+        fuera = {n for n, v in db.items() if FECHA.match(v[1]) and v[1] <= hoy}         # vencidas
+        if borra:
+            fuera.add(borra)
+            if borra in db:
+                lineas[db[borra][2]] = None
+        quedan, altas, reinicia = [], [], False
+        for c in clientes:
+            n = dueno.get(id_de(c))
+            if n in fuera or (borra and correo(c) == borra):
+                print("fuera de V2Ray: " + (n or correo(c)))
+                if not (correo(c) and baja(correo(c))):
+                    reinicia = True              # sin nombre, o V2Ray no lo confirmo: se quita al reiniciar
+                continue
+            if not correo(c) and n:
+                c = dict(c, email=n)             # con nombre se podra quitar sin reiniciar
+            quedan.append(c)
+        hay = {id_de(c) for c in quedan}
+        for n in [x[0] for x in (crea, renueva) if x]:             # solo la que se crea o se renueva: nada vuelve a entrar solo
+            u = db[n][0]
+            if n not in fuera and u.lower() not in hay:
+                quedan.append({"id": u, "alterId": 0, "email": n})
+                altas.append((n, u))
+                print("alta en V2Ray: " + n)
+        texto = "".join(l + "\n" for l in lineas if l is not None)
+        if os.path.exists(CFG) and quedan != ajustes.get("clients"):
+            ajustes["clients"] = quedan
+            escribir(CFG, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+        try:
+            with open(DB, encoding="utf-8", errors="surrogateescape", newline="") as f:
+                igual = f.read() == texto
+        except FileNotFoundError:
+            igual = False
+        if not igual:                            # la base al final: si algo fallo antes, la proxima vez se vuelve a igualar
+            escribir(DB, texto, 0o600)
+        if reinicia or not all([alta(n, u) for n, u in altas]):
+            os.system("systemctl try-restart v2ray")
+        marcar(inicio)
+    return 0
+
+
+def clientes():
+    # cuentas vigentes de v2ray.db para escribir la configuracion de nuevo; cada una conserva su nombre dentro de V2Ray
+    try:
+        with open(CFG, encoding="utf-8") as f:
+            entrada = [i for i in json.load(f)["inbounds"] if i.get("protocol") == "vmess"][0]
+            de = {str(c.get("id", "")).lower(): c for c in entrada["settings"]["clients"]}
+    except (OSError, ValueError, LookupError, AttributeError, TypeError):
+        de = {}
+    hoy, out, vistos = time.strftime("%Y-%m-%d", time.gmtime()), [], set()
+    for p in (l.split("|") for l in leer_db()):
+        if len(p) < 2 or not p[0] or not p[1] or p[1].lower() in vistos or (len(p) > 2 and FECHA.match(p[2]) and p[2] <= hoy):
+            continue
+        vistos.add(p[1].lower())
+        out.append({"id": p[1], "alterId": 0, "email": str(de.get(p[1].lower(), {}).get("email") or p[0])})
+    print(",".join(json.dumps(c, ensure_ascii=False, separators=(",", ":")) for c in out))
+    return 0
+
+
+def main(a):
+    if a == ["iguala"]:
+        return iguala()
+    if a == ["clientes"]:
+        return clientes()
+    if len(a) == 4 and a[0] == "crea":
+        return iguala(crea=a[1:])
+    if len(a) == 2 and a[0] == "borra":
+        return iguala(borra=a[1])
+    if len(a) == 3 and a[0] == "renueva":
+        return iguala(renueva=a[1:])
+    if len(a) == 3 and a[0] == "alta":
+        return 0 if alta(a[1], a[2]) else 1
+    if len(a) == 2 and a[0] == "baja":
+        return 0 if baja(a[1]) else 1
+    print(__doc__)
+    return 2
+
+
+sys.exit(main(sys.argv[1:]))
+EOF
   cat > /etc/cron.d/vpspanel <<'EOF'
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -2917,6 +6480,7 @@ proxy_refresh() {
   fage=$(( $(date +%s) - fm ))
   for par in vps-ws:vps-ws vps-socks:vps-socks vps-wsepro:vps-wsepro vps-sslws:vps-stunnel; do
     u=${par%%:*}; r=${par#*:}                    # r: la unidad que se reinicia (SSL: stunnel arrastra a vps-sslws)
+    grep -q "^ExecStart=$MOTOR " "/etc/systemd/system/$u.service" 2>/dev/null && continue       # no usa ese archivo
     systemctl is-active --quiet "$u" 2>/dev/null || continue
     pid=$(systemctl show -p MainPID "$u" 2>/dev/null | cut -d= -f2)
     [[ $pid =~ ^[1-9][0-9]*$ ]] || continue
@@ -2939,9 +6503,22 @@ ssl_tune() {
 }
 squid_tune() {
   local f=/etc/squid/squid.conf
-  grep -q '^# VPS PANEL' "$f" 2>/dev/null && ! grep -q '^client_lifetime' "$f" || return 1
-  printf '%s\n' 'client_lifetime 7 days' 'max_filedescriptors 65535' >> "$f"
+  grep -q '^# VPS PANEL' "$f" 2>/dev/null && ! grep -q '^pinger_enable' "$f" || return 1
+  grep -q '^client_lifetime' "$f" || printf '%s\n' 'client_lifetime 7 days' 'max_filedescriptors 65535' >> "$f"
+  squid_ligero >> "$f"
   squid_dropin
+}
+go_tune() {   # archivo de la unidad, % de RAM  ->  deja en la unidad la linea de go_env que toca (0 si la cambio)
+  local e; e=$(go_env "$2")
+  [[ -n $e && -f $1 ]] && ! grep -qxF "$e" "$1" || return 1
+  sed -i -e '/^Environment=.*GOMEMLIMIT/d' -e "0,/^ExecStart=/s//$e\nExecStart=/" "$1" && systemctl daemon-reload
+}
+ram_new() {   # 0 si la RAM del VPS cambio mas de un 20 % (otro plan) desde que se calcularon los ajustes que dependen de ella
+  local a='' r
+  { read -r a < "$BASE/.ram"; } 2>/dev/null
+  read -r _ r _ < /proc/meminfo
+  [[ $a =~ ^[0-9]+$ && $r =~ ^[0-9]+$ ]] || { echo "$r" > "$BASE/.ram"; return 1; }
+  (( r * 10 > a * 12 || r * 10 < a * 8 ))
 }
 v2ray_tune() {
   local u=/etc/systemd/system/v2ray.service rc=1
@@ -2949,18 +6526,38 @@ v2ray_tune() {
   if grep -qx 'Restart=on-failure' "$u" 2>/dev/null && grep -q '^ExecStart=/usr/local/bin/v2ray ' "$u"; then
     sed -i 's/^Restart=on-failure$/Restart=always/' "$u" && systemctl daemon-reload && rc=0
   fi
+  if [[ -f $u ]] && grep -q '^ExecStart=/usr/local/bin/v2ray ' "$u" && ! grep -q '^RuntimeDirectory=' "$u"; then
+    sed -i 's/^NoNewPrivileges=true$/&\nRuntimeDirectory=v2ray\nRuntimeDirectoryMode=0700/' "$u" && systemctl daemon-reload && rc=0
+  fi
+  go_tune "$u" 35 && rc=0
   return $rc
 }
-openvpn_tune() {
-  local f=$OVPN_DIR/server.conf
-  grep -q '^# VPS PANEL' "$f" 2>/dev/null && grep -q '^proto tcp' "$f" && ! grep -qx tcp-nodelay "$f" || return 1
-  sed -i "s/^data-ciphers AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305:AES-128-CBC$/data-ciphers $(ovpn_ciphers)/" "$f"
-  echo tcp-nodelay >> "$f"
+ovpn_tune() {   # archivo red opciones...  ->  sin bloqueos al autenticar, mas clientes y colas mas largas
+  local f=$1 net=$2 ver a o rc=1; shift 2
+  grep -q '^# VPS PANEL' "$f" 2>/dev/null || return 1
+  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}'); ver=${ver:-2.4}
+  a=$(ovpn_auth "$ver")
+  if ! grep -q '^txqueuelen' "$f"; then
+    sed -i -e "s/^data-ciphers AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305:AES-128-CBC$/data-ciphers $(ovpn_ciphers)/" \
+      -e "s/^server 10\\.8\\.[0-9.]* 255\\.255\\.255\\.0$/server ${net%/*} $OVPN_MASK/" -e "s/^max-clients 250$/max-clients $(ovpn_max)/" "$f" && rc=0
+  fi
+  if [[ -n ${RAM_NEW:-} ]] && ! grep -qx "max-clients $(ovpn_max)" "$f"; then
+    sed -i -E "s/^max-clients (500|1500|4000)$/max-clients $(ovpn_max)/" "$f"; rc=0
+  fi
+  for o in "$@" 'txqueuelen 1000' "$a"; do
+    [[ $o == fast-io ]] && dpkg --compare-versions "$ver" ge 2.7 && continue
+    [[ -z $o ]] || grep -qx "$o" "$f" || { sed -i "0,/^plugin /s//$o\nplugin /" "$f"; rc=0; }
+  done
+  return $rc
 }
+openvpn_tune() { grep -q '^proto tcp' "$OVPN_DIR/server.conf" 2>/dev/null && ovpn_tune "$OVPN_DIR/server.conf" "$OVPN_NET" tcp-nodelay 'tcp-queue-limit 256'; }
+ovpnudp_tune() { ovpn_tune "$OVPN_DIR/server-udp.conf" "$OVPN_UDP_NET" fast-io; }
+slowdns_tune() { go_tune /etc/systemd/system/vps-slowdns.service 25; }
+psiphon_tune() { go_tune /etc/systemd/system/vps-psiphon.service 30; }
 svc_upgrade() {   # aplica los ajustes nuevos y reinicia solo los servicios que cambiaron (si estan activos)
   local k u keep=$LOG
   log_use sistema "Ajustes de los servicios"
-  for k in ssl squid v2ray openvpn; do
+  for k in ssl squid v2ray openvpn ovpnudp slowdns psiphon; do
     proto_installed "$k" || continue
     "${k}_tune" || continue
     u=$(svc_unit "$k")
@@ -2973,14 +6570,42 @@ svc_upgrade() {   # aplica los ajustes nuevos y reinicia solo los servicios que 
 
 helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps-rollback, el cron y el motor de los proxies
   [[ -f $BASE/.prep ]] || return 0
-  [[ $(cat "$BASE/.helpers" 2>/dev/null) == "$HELPERS_V" ]] && return 0
+  local k usa='' v=''
+  { read -r v < "$BASE/.helpers"; } 2>/dev/null
+  RAM_NEW=''; ram_new && RAM_NEW=1
+  # al dia; salvo que el VPS tenga ahora otra RAM, o que el sistema haya subido de version (otro OpenSSL) y el motor ya
+  # no arranque: entonces se compila de nuevo
+  [[ $v == "$HELPERS_V" && -z $RAM_NEW ]] && { [[ ! -x $MOTOR || -f $BASE/motor.off ]] || motor_ok; } && return 0
+  [[ -n ${IP:-} ]] || init_env
   install_helpers >/dev/null 2>&1
-  proxy_installed && uvloop_install              # antes de proxy_refresh: reinicia una sola vez
+  grep -q '^IPQoS none' /etc/ssh/sshd_config.d/00-vpspanel.conf 2>/dev/null || cfg_ssh >/dev/null 2>&1
+  for k in dropbear ws socks wsepro ssl badvpn; do proto_installed "$k" && usa+=" $k"; done
+  veil_installed && usa+=" veil"
+  if [[ -n $usa ]]; then
+    [[ $v == 8 ]] && rm -f "$BASE/motor.off"      # la 3.10.0 la ponia sola si su motor fallaba: se prueba el nuevo
+    if install_motor; then
+      info "Aplicando el motor nuevo a los proxies (se reconectan una vez)..."
+      for k in $usa; do
+        if [[ $k == veil ]]; then ( veil_fw_tool; veil_unit; veil_check || { touch "$BASE/motor.off.veil"; veil_unit; } ) >/dev/null 2>&1
+        else apply_proto "$k" >/dev/null 2>&1; fi
+      done
+      motor_old_rm
+    else
+      proxy_python && uvloop_install              # antes de proxy_refresh: reinicia una sola vez
+      apt_busy && rm -f "$BASE/.helpers"          # apt ocupado: se intenta la proxima vez
+    fi
+  fi
   svc_upgrade
-  proto_installed udp && udp_reserve             # solo cambia el kernel: no reinicia nada
-  health_sync
+  proto_installed udp && apply_proto udp >/dev/null 2>&1       # memoria segun la RAM del VPS
+  v2_sync
+  fw_sync
   proxy_refresh
+  read -r _ k _ < /proc/meminfo; echo "$k" > "$BASE/.ram"; RAM_NEW=''
   return 0
+}
+
+motor_old_rm() {   # el motor de la 3.10.0, cuando ya ningun servicio lo usa
+  grep -qs "^ExecStart=$MOTOR_OLD " /etc/systemd/system/vps-*.service || rm -f "$MOTOR_OLD"
 }
 
 ssh_restart() { systemctl restart ssh >> "$LOG" 2>&1 || systemctl restart sshd >> "$LOG" 2>&1; }
@@ -3032,6 +6657,20 @@ ssh_legacy() {   # algoritmos extra con "+" (solo los que esta version de OpenSS
   return 0
 }
 
+# Por cada conexion de un usuario, PAM abria una sesion completa (un systemd --user por usuario, unos 3 MB) y rehacia el
+# mensaje de bienvenida del sistema. Las cuentas de tunel (shell /bin/false) no lo necesitan; las demas siguen igual.
+ssh_pam() {
+  local f=/etc/pam.d/sshd t l='session [success=done default=ignore] pam_succeed_if.so quiet shell = /bin/false # vpspanel'
+  mkdir -p /etc/systemd/system/ssh.service.d && [[ -f /etc/systemd/system/ssh.service.d/vpspanel.conf ]] ||
+    { printf '[Service]\nTasksMax=infinity\n' > /etc/systemd/system/ssh.service.d/vpspanel.conf; systemctl daemon-reload; }
+  [[ -f $f ]] && ! grep -q '# vpspanel$' "$f" && [[ -n $(find /lib /usr/lib -name pam_succeed_if.so 2>/dev/null | head -1) ]] || return 0
+  t=$(mktemp) || return 0
+  awk -v l="$l" '!p && /^[ \t]*(session|@include[ \t]+common-session)/ { print l; p = 1 } { print } END { exit !p }' "$f" > "$t" &&
+    [[ -s $t ]] && cat "$t" > "$f"
+  rm -f "$t"
+  return 0
+}
+
 cfg_ssh() {
   local f=/etc/ssh/sshd_config.d/00-vpspanel.conf out hk lg
   rm -f "$RUN_DIR/ssh_ok"
@@ -3039,6 +6678,7 @@ cfg_ssh() {
   [[ -d /run/sshd ]] || install -d -m 0755 -o root -g root /run/sshd   # sshd -t la exige (root, 0755)
   grep -qE '^\s*Include\s+/etc/ssh/sshd_config\.d' /etc/ssh/sshd_config \
     || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+  ssh_pam
   hk=$(ssh_hostkeys)
   lg=$(ssh_legacy)
   {
@@ -3050,7 +6690,13 @@ cfg_ssh() {
     echo "ClientAliveInterval 30"
     echo "ClientAliveCountMax 3"
     echo "MaxSessions 100"
-    echo "MaxStartups 100:30:200"
+    echo "MaxStartups 300:30:1000"
+    echo "LoginGraceTime 60"
+    echo "Compression no"
+    echo "IPQoS none"                                  # OpenSSH marcaba como "trafico de fondo" las sesiones con terminal o comando
+    # OpenSSH 9.8 o mas nuevo castiga a la IP que falla la clave: SlowDNS y Squid entran a SSH desde 127.0.0.1, y un usuario
+    # con la clave mal dejaba fuera a todos los demas. Las IP de fuera siguen castigadas igual.
+    sshd -T 2>/dev/null | grep -q '^persourcepenalties' && echo "PerSourcePenaltyExemptList 127.0.0.0/8,::1/128"
     echo "Banner $(banner_path)"
     echo "# Compatibilidad con apps de tunel (librerias SSH antiguas)"
     [[ -n $hk ]] && echo "$hk"
@@ -3091,6 +6737,7 @@ mk_selfsigned() { # CN
 }
 
 inst_dropbear() {
+  local k
   log_use dropbear "Instalar Dropbear"
   ensure_base || return 1
   need_port dropbear "$PORT_DROPBEAR" || return 1
@@ -3100,7 +6747,10 @@ inst_dropbear() {
   systemctl disable --now dropbear >> "$LOG" 2>&1
   dropbear_keys || return 1
   grep -qx /bin/false /etc/shells || echo /bin/false >> /etc/shells
-  unit_dropbear
+  install_motor
+  unit_dropbear || return 1
+  # si ya habia proxys instalados, pasan a contar con Dropbear (WS-ePro lo usa como destino; los demas, con poca RAM libre)
+  for k in wsepro ws socks ssl squid; do apply_proto "$k" >/dev/null 2>&1; done
 }
 
 dropbear_keys() {   # llaves del servidor (Dropbear no las crea solo con dropbear-bin)
@@ -3118,12 +6768,21 @@ dropbear_keys() {   # llaves del servidor (Dropbear no las crea solo con dropbea
 }
 
 unit_dropbear() {   # servicio con el puerto y el banner actuales
-  # KillMode=process: reiniciar Dropbear (puerto, banner) no corta a los usuarios conectados
-  mkunit vps-dropbear "Dropbear SSH" \
-    "$(command -v dropbear || echo /usr/sbin/dropbear) -F -E -R -p $PORT_DROPBEAR -W $(dropbear_win) -K 30 $(banner_opt)" \
-    "KillMode=process"
+  # KillMode=process: reiniciar Dropbear (puerto, banner) no corta a los usuarios conectados.
+  # Dropbear solo admite 5 inicios de sesion a la vez por IP y 30 en total, y miles de moviles comparten la IP de su
+  # operador: el motor atiende el puerto y le pasa cada conexion a un Dropbear propio, sin ese limite.
+  local db; db=$(command -v dropbear || echo /usr/sbin/dropbear)
+  if motor_use dropbear; then
+    mkunit vps-dropbear "Dropbear SSH" \
+      "$MOTOR proxy -n vps-dropbear -l $PORT_DROPBEAR -t $PORT_DROPBEAR -a $PORT_DROPBEAR -s 101 --directo$([[ -s $MOTOR_LIB ]] && echo " --vivero $MOTOR_LIB") --entrega $PORT_DROPBEAR:$(dropbear_inetd "$db")" \
+      "KillMode=process"
+  else
+    mkunit vps-dropbear "Dropbear SSH" \
+      "$db -F -E -R -p $PORT_DROPBEAR -W $(dropbear_win) -K 30 $(banner_opt)" \
+      "KillMode=process"
+  fi
   fw_sync
-  verify dropbear Dropbear
+  motor_verify dropbear Dropbear unit_dropbear
 }
 
 inst_ssl() {
@@ -3131,10 +6790,8 @@ inst_ssl() {
   ensure_base || return 1
   need_port ssl "$PORT_SSL" || return 1
   info "Instalando SSL (stunnel)..."
-  apt_i stunnel4 || return 1
-  systemctl disable --now stunnel4 >> "$LOG" 2>&1
   install_tools
-  uvloop_install
+  install_motor || uvloop_install
   [[ -s $CERT ]] || mk_selfsigned "$(get_host)"
   conf_ssl
 }
@@ -3143,7 +6800,21 @@ ssl_opts() {   # sesiones TLS reutilizables (reconectar es mas rapido) y detecci
   printf '%s\n' 'sessionCacheTimeout = 3600' 'socket = l:SO_KEEPALIVE=1' 'socket = l:TCP_KEEPIDLE=60' \
     'socket = l:TCP_KEEPINTVL=30' 'socket = l:TCP_KEEPCNT=8'
 }
-conf_ssl() {   # stunnel + proxy interno: SSH directo, payload o WebSocket dentro de TLS
+conf_ssl() {   # SSH directo, payload o WebSocket dentro de TLS: el motor nativo o, si no lo hay, stunnel + proxy interno
+  local MOTOR_UNIT=vps-stunnel PROXY_KEY=ssl
+  if motor_tls; then
+    mkunit vps-stunnel "SSL a SSH" "$(motor_exec "$PORT_SSL" "$SSH_PORT" 101 --tls "$CERT")" "$(proxy_opts ssl)"
+    if [[ -f /etc/systemd/system/vps-sslws.service ]]; then
+      systemctl stop vps-sslws >/dev/null 2>&1; rm -f /etc/systemd/system/vps-sslws.service; systemctl daemon-reload
+    fi
+    fw_sync
+    motor_verify ssl "SSL (stunnel)" conf_ssl
+    return
+  fi
+  if ! command -v stunnel4 >/dev/null 2>&1; then      # solo hace falta si el motor nativo no puede con TLS
+    apt_i stunnel4 || return 1
+    systemctl disable --now stunnel4 >> "$LOG" 2>&1
+  fi
   cat > "$BASE/stunnel.conf" <<EOF
 foreground = yes
 pid =
@@ -3185,31 +6856,38 @@ inst_badvpn() {
   log_use badvpn "Instalar BadVPN-UDPGW"
   ensure_base || return 1
   need_port badvpn "$PORT_BADVPN" || return 1
-  if [[ -n ${FORCE:-} ]] || ! /usr/local/bin/badvpn-udpgw --help >/dev/null 2>&1; then
-    info "Compilando BadVPN-UDPGW..."
-    apt_i gcc make cmake git libc6-dev || return 1
-    run "Compilando badvpn-udpgw (1-2 minutos)" build_badvpn || return 1
-  fi
+  install_motor
   unit_badvpn
 }
+badvpn_bin() {   # el programa original solo se compila si el motor nativo no sirve en este VPS
+  /usr/local/bin/badvpn-udpgw --help >/dev/null 2>&1 && return 0
+  info "Compilando BadVPN-UDPGW..."
+  apt_i gcc make cmake git libc6-dev || return 1
+  run "Compilando badvpn-udpgw (1-2 minutos)" build_badvpn
+}
 
+# En estas funciones cada paso comprueba el anterior a mano: "set -e" no sirve, bash lo ignora cuando la llamada lleva
+# "|| return" (un Go con la suma SHA256 equivocada se instalaba igual, y una compilacion fallida pasaba por buena).
 build_badvpn() (   # subshell: la salida va al registro
-  set -e
-  t=$(mktemp -d)
+  t=$(mktemp -d) || exit 1
   trap 'rm -rf "$t"' EXIT
-  git clone --depth 1 "$BADVPN_REPO" "$t/src"
-  mkdir "$t/build"
-  cd "$t/build"
+  git clone --depth 1 "$BADVPN_REPO" "$t/src" && mkdir "$t/build" && cd "$t/build" || exit 1
   cmake ../src -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-  make -j"$(nproc)"
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 || exit 1
+  make -j"$(nproc)" || exit 1
   install -m755 udpgw/badvpn-udpgw /usr/local/bin/badvpn-udpgw
 )
 
 unit_badvpn() {
-  mkunit vps-badvpn "BadVPN UDPGW" \
-    "/usr/local/bin/badvpn-udpgw --listen-addr 127.0.0.1:$PORT_BADVPN --max-clients 1000 $(badvpn_opts)" "$(badvpn_mem)"
-  verify badvpn BadVPN-UDPGW
+  if motor_use badvpn; then
+    mkunit vps-badvpn "BadVPN UDPGW" "$MOTOR udpgw -n vps-badvpn -l 127.0.0.1:$PORT_BADVPN --flujos $(badvpn_flows)" \
+      "KillMode=process$(m=$(badvpn_mem); echo "${m:+$'\n'$m}")"
+  else
+    badvpn_bin || return 1
+    mkunit vps-badvpn "BadVPN UDPGW" \
+      "/usr/local/bin/badvpn-udpgw --listen-addr 127.0.0.1:$PORT_BADVPN --max-clients 1000 $(badvpn_opts)" "$(badvpn_mem)"
+  fi
+  motor_verify badvpn BadVPN-UDPGW unit_badvpn
 }
 
 # ---- Proxys en Python (WebSocket, SOCKS Python, WS-ePro y el interno de SSL) ----
@@ -3219,6 +6897,7 @@ proxy_allow() { printf '%s,%s,%s' "$SSH_PORT" "$PORT_DROPBEAR" "$(ovpn_port)"; }
 # shellcheck disable=SC2046   # hostname -I: una IP por palabra, a proposito
 proxy_self()  { local a; a=$(printf '%s\n' "$IP" $(hostname -I 2>/dev/null) | awk 'NF && !s[$0]++' | paste -sd, -); printf '%s' "${a:-127.0.0.1}"; }
 proxy_exec() { # escucha destino respuesta(101|200) [--socks]
+  if [[ $1 != unix:* ]] && motor_use "$PROXY_KEY"; then motor_exec "$@"; return; fi
   printf '%s /usr/local/bin/vps-proxy.py -l %s -t %s -a %s -s %s --self %s%s' \
     "$(command -v python3 || echo /usr/bin/python3)" "$1" "$2" "$(proxy_allow)" "$3" "$(proxy_self)" "${4:+ $4}"
 }
@@ -3229,14 +6908,15 @@ inst_ws() {
   need_port ws "$PORT_WS" || return 1
   info "Instalando proxy WebSocket..."
   install_tools
-  uvloop_install
+  install_motor || uvloop_install
   unit_ws
 }
 
 unit_ws() {
-  mkunit vps-ws "Proxy WebSocket a SSH" "$(proxy_exec "$PORT_WS" "$SSH_PORT" 101)"
+  local MOTOR_UNIT=vps-ws PROXY_KEY=ws
+  mkunit vps-ws "Proxy WebSocket a SSH" "$(proxy_exec "$PORT_WS" "$SSH_PORT" 101)" "$(proxy_opts "$PROXY_KEY")"
   fw_sync
-  verify ws "WebSocket"
+  motor_verify ws "WebSocket" unit_ws
 }
 
 inst_socks() {
@@ -3245,14 +6925,15 @@ inst_socks() {
   need_port socks "$PORT_SOCKS" || return 1
   info "Instalando SOCKS Python..."
   install_tools
-  uvloop_install
+  install_motor || uvloop_install
   unit_socks
 }
 
 unit_socks() {   # proxy HTTP (payload/CONNECT, responde 200) y SOCKS5 hacia SSH
-  mkunit vps-socks "SOCKS Python (proxy HTTP y SOCKS5 a SSH)" "$(proxy_exec "$PORT_SOCKS" "$SSH_PORT" 200 --socks)"
+  local MOTOR_UNIT=vps-socks PROXY_KEY=socks
+  mkunit vps-socks "SOCKS Python (proxy HTTP y SOCKS5 a SSH)" "$(proxy_exec "$PORT_SOCKS" "$SSH_PORT" 200 --socks)" "$(proxy_opts "$PROXY_KEY")"
   fw_sync
-  verify socks "SOCKS Python"
+  motor_verify socks "SOCKS Python" unit_socks
 }
 
 wsepro_target() { if proto_installed dropbear; then echo "$PORT_DROPBEAR"; else echo "$SSH_PORT"; fi; }
@@ -3263,14 +6944,15 @@ inst_wsepro() {
   need_port wsepro "$PORT_WSEPRO" || return 1
   info "Instalando WS-ePro..."
   install_tools
-  uvloop_install
+  install_motor || uvloop_install
   unit_wsepro
 }
 
 unit_wsepro() {   # WebSocket hacia Dropbear (o SSH si Dropbear no esta instalado)
-  mkunit vps-wsepro "WS-ePro (WebSocket a Dropbear/SSH)" "$(proxy_exec "$PORT_WSEPRO" "$(wsepro_target)" 101)"
+  local MOTOR_UNIT=vps-wsepro PROXY_KEY=wsepro
+  mkunit vps-wsepro "WS-ePro (WebSocket a Dropbear/SSH)" "$(proxy_exec "$PORT_WSEPRO" "$(wsepro_target)" 101)" "$(proxy_opts "$PROXY_KEY")"
   fw_sync
-  verify wsepro "WS-ePro"
+  motor_verify wsepro "WS-ePro" unit_wsepro
 }
 
 inst_squid() {
@@ -3278,6 +6960,9 @@ inst_squid() {
   ensure_base || return 1
   need_port squid "$PORT_SQUID" || return 1
   info "Instalando Squid..."
+  # la configuracion va antes que el paquete: asi arranca una sola vez y ya con ella. Con la de fabrica busca su propio
+  # nombre en el DNS y, si no lo encuentra, la instalacion se queda esperando varios minutos.
+  [[ -f /etc/squid/squid.conf ]] || { mkdir -p /etc/squid; squid_conf; }
   apt_i squid || return 1
   conf_squid
 }
@@ -3288,8 +6973,8 @@ squid_dropin() {   # mas conexiones a la vez y reinicio automatico si Squid se c
     > /etc/systemd/system/squid.service.d/vpspanel.conf
   systemctl daemon-reload
 }
-conf_squid() {
-  local ips out
+squid_conf() {
+  local ips
   # shellcheck disable=SC2046
   ips=$(printf '%s\n' 127.0.0.1 ::1 "$IP" $(hostname -I 2>/dev/null) | awk 'NF && !s[$0]++' | paste -sd' ' -)
   cat > /etc/squid/squid.conf <<EOF
@@ -3307,7 +6992,15 @@ acl self_dst dst $ips
 acl tunnel_ports port $SSH_PORT $PORT_DROPBEAR $PORT_WS $PORT_SOCKS $PORT_WSEPRO $(ovpn_port)
 http_access allow self_dst tunnel_ports
 http_access deny all
+$(squid_ligero)
 EOF
+}
+squid_ligero() {   # lo que un tunel no usa: ping a otros proxys, cache en RAM, estadisticas por IP
+  printf '%s\n' 'pinger_enable off' 'cache_mem 0' 'client_db off' 'digest_generation off' 'netdb_filename none' 'logfile_rotate 0'
+}
+conf_squid() {
+  local out
+  squid_conf
   if ! out=$(squid -k parse -f /etc/squid/squid.conf 2>&1); then
     printf '%s\n' "$out" >> "$LOG"
     err "squid.conf no es valido:"
@@ -3326,23 +7019,21 @@ v2_cmd() {   # subcomando de V2Ray segun la version (v5: "run -config"; v4: "-co
 }
 
 v2_download() (   # ultimo release oficial, verificado con SHA256
-  set -e
   case $(uname -m) in
     x86_64|amd64)  a=64 ;;
     aarch64|arm64) a=arm64-v8a ;;
     *) echo "Arquitectura no soportada: $(uname -m)"; exit 1 ;;
   esac
-  t=$(mktemp -d)
+  t=$(mktemp -d) || exit 1
   trap 'rm -rf "$t"' EXIT
-  curl -fsSL --retry 3 --connect-timeout 15 -o "$t/v2.zip" "$V2_RELEASE/v2ray-linux-$a.zip"
-  curl -fsSL --retry 3 --connect-timeout 15 -o "$t/v2.dgst" "$V2_RELEASE/v2ray-linux-$a.zip.dgst"
+  curl -fsSL --retry 3 --connect-timeout 15 -o "$t/v2.zip" "$V2_RELEASE/v2ray-linux-$a.zip" || exit 1
+  curl -fsSL --retry 3 --connect-timeout 15 -o "$t/v2.dgst" "$V2_RELEASE/v2ray-linux-$a.zip.dgst" || exit 1
   want=$(awk -F'= *' 'toupper($1) ~ /SHA2-256|SHA256/ {print $2; exit}' "$t/v2.dgst" | tr -d '[:space:]')
   got=$(sha256sum "$t/v2.zip" | awk '{print $1}')
   echo "SHA256 esperado: $want"
   echo "SHA256 obtenido: $got"
   [ -n "$want" ] && [ "$want" = "$got" ] || { echo "La verificacion SHA256 de V2Ray fallo"; exit 1; }
-  unzip -oq "$t/v2.zip" -d "$t/x"
-  install -m755 "$t/x/v2ray" /usr/local/bin/v2ray
+  unzip -oq "$t/v2.zip" -d "$t/x" && install -m755 "$t/x/v2ray" /usr/local/bin/v2ray || exit 1
   mkdir -p /usr/local/share/v2ray
   for f in geoip.dat geosite.dat; do [ -f "$t/x/$f" ] && install -m644 "$t/x/$f" /usr/local/share/v2ray/; done
   /usr/local/bin/v2ray version | head -1
@@ -3351,21 +7042,30 @@ v2_download() (   # ultimo release oficial, verificado con SHA256
 v2_tls_on() { [[ -f $V2TLS_ON ]]; }
 v2_tls_active() { v2_tls_on && [[ -s $V2TLS_DIR/fullchain.pem && -s $V2TLS_DIR/privkey.pem ]]; }
 
+v2_buf() {   # KB que V2Ray guarda por conexion y sentido. Por defecto 512: medido, 833 KB por cada movil lento que
+             # descarga; con 64 son 350 y la velocidad es la misma (1,4 Gbps con 100 ms de latencia)
+  local r; r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
+  if (( r < 900 )); then echo 32; elif (( r < 3500 )); then echo 64; elif (( r < 8000 )); then echo 128; else echo 256; fi
+}
+
 v2_write_config() {   # config con las cuentas de v2ray.db (asi una reinstalacion no las pierde)
   local clients tls=''
   if v2_tls_active; then   # TLS en el propio V2Ray, con el certificado del dominio
     printf -v tls '\n        "security": "tls",\n        "tlsSettings": { "alpn": ["http/1.1"], "certificates": [ { "certificateFile": "%s", "keyFile": "%s" } ] },' \
       "$V2TLS_DIR/fullchain.pem" "$V2TLS_DIR/privkey.pem"
   fi
-  clients=$(awk -F'|' 'NF >= 2 && $1 != "" && $2 != "" {
+  clients=$(/usr/local/bin/vps-v2user clientes 2>> "$LOG") || clients=$(awk -F'|' 'NF >= 2 && $1 != "" && $2 != "" {
               printf "%s{\"id\":\"%s\",\"alterId\":0,\"email\":\"%s\"}", (n++ ? "," : ""), $2, $1 }' "$V2DB")
   mkdir -p "$(dirname "$V2CFG")"
   cat > "$V2CFG" <<EOF
 {
   "log": { "loglevel": "warning", "access": "none" },
-  "policy": { "levels": { "0": { "connIdle": 900, "uplinkOnly": 5, "downlinkOnly": 10 } } },
+  "policy": { "levels": { "0": { "connIdle": 900, "uplinkOnly": 5, "downlinkOnly": 10, "bufferSize": $(v2_buf) } } },
+  "api": { "tag": "api", "services": [ "HandlerService" ] },
+  "routing": { "rules": [ { "type": "field", "inboundTag": [ "api" ], "outboundTag": "api" } ] },
   "inbounds": [
     {
+      "tag": "vmess",
       "port": $PORT_V2RAY,
       "listen": "0.0.0.0",
       "protocol": "vmess",
@@ -3374,7 +7074,8 @@ v2_write_config() {   # config con las cuentas de v2ray.db (asi una reinstalacio
         "network": "ws",$tls
         "wsSettings": { "path": "$V2PATH" }
       }
-    }
+    },
+    { "tag": "api", "listen": "$V2API", "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1", "network": "unix" } }
   ],
   "outbounds": [ { "protocol": "freedom" } ]
 }
@@ -3395,7 +7096,10 @@ User=nobody
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
+RuntimeDirectory=v2ray
+RuntimeDirectoryMode=0700
 Environment=V2RAY_LOCATION_ASSET=/usr/local/share/v2ray
+$(go_env 35)
 ExecStart=/usr/local/bin/v2ray $(v2_cmd) $V2CFG
 Restart=always
 RestartSec=2
@@ -3430,6 +7134,7 @@ inst_v2ray() {
   if [[ -n ${FORCE:-} || ! -x /usr/local/bin/v2ray ]]; then
     run "Descargando V2Ray (release oficial)" v2_download || return 1
   fi
+  v2_sync                                        # las cuentas creadas fuera del panel entran antes en v2ray.db
   v2_write_config
   v2_unit
   v2_test || return 1
@@ -3450,27 +7155,24 @@ mem_check() {   # compilar con Go necesita ~1 GB entre RAM libre y swap
 }
 
 go_install() (   # Go oficial, verificado con SHA256
-  set -e
   case $(uname -m) in x86_64|amd64) ga=amd64 ;; aarch64|arm64) ga=arm64 ;; *) echo "Arquitectura no soportada"; exit 1 ;; esac
   if [ -x /usr/local/go/bin/go ] && /usr/local/go/bin/go version | grep -q "go$GO_VERSION "; then exit 0; fi
-  curl -fsSL --retry 3 --connect-timeout 15 -o /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-${ga}.tar.gz"
-  echo "${GO_SHA256[$ga]}  /tmp/go.tgz" | sha256sum -c -
+  curl -fsSL --retry 3 --connect-timeout 15 -o /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-${ga}.tar.gz" || exit 1
+  echo "${GO_SHA256[$ga]}  /tmp/go.tgz" | sha256sum -c - || { rm -f /tmp/go.tgz; exit 1; }
   rm -rf /usr/local/go
-  tar -C /usr/local -xzf /tmp/go.tgz
+  tar -C /usr/local -xzf /tmp/go.tgz || exit 1
   rm -f /tmp/go.tgz
   /usr/local/go/bin/go version
 )
 
 build_dnstt() (
-  set -e
-  t=$(mktemp -d)
+  t=$(mktemp -d) || exit 1
   trap 'rm -rf "$t"' EXIT
-  git clone "$DNSTT_REPO" "$t/dnstt"
-  cd "$t/dnstt"
+  git clone "$DNSTT_REPO" "$t/dnstt" && cd "$t/dnstt" || exit 1
   git checkout -q "$DNSTT_COMMIT" || echo "aviso: no existe el commit $DNSTT_COMMIT, se usa el ultimo"
-  cd dnstt-server
+  cd dnstt-server || exit 1
   export GOPATH=$t/gopath GOCACHE=$t/gocache GOFLAGS=-mod=mod CGO_ENABLED=0 GOTOOLCHAIN=local
-  /usr/local/go/bin/go build -o /usr/local/bin/dnstt-server .
+  /usr/local/go/bin/go build -o /usr/local/bin/dnstt-server . || exit 1
   /usr/local/bin/dnstt-server -h 2>&1 | head -2 || true
 )
 
@@ -3508,7 +7210,8 @@ unit_slowdns() {   # usa el NameServer guardado
   ipt=$(command -v iptables || echo /usr/sbin/iptables)
   mkunit vps-slowdns "SlowDNS (dnstt)" \
     "/usr/local/bin/dnstt-server -udp :$PORT_SLOWDNS -privkey-file $BASE/slowdns/server.key $ns 127.0.0.1:$SSH_PORT" \
-    "ExecStartPre=-$ipt -w -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-ports $PORT_SLOWDNS
+    "$(go_env 25)
+ExecStartPre=-$ipt -w -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-ports $PORT_SLOWDNS
 ExecStartPre=$ipt -w -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports $PORT_SLOWDNS
 ExecStopPost=-$ipt -w -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-ports $PORT_SLOWDNS"
   fw_sync
@@ -3523,9 +7226,8 @@ ExecStopPost=-$ipt -w -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-po
 # OpenVPN propio del panel: TCP (funciona por Squid, SOCKS Python o payload), sin certificado
 # de cliente: usuario y contrasena son los de las cuentas SSH (vencimiento incluido).
 ovpn_mkpki() (   # CA y certificado del servidor con openssl
-  set -e
   umask 077
-  cd "$OVPN_DIR"
+  cd "$OVPN_DIR" || exit 1
   cat > pki.cnf <<'EOF'
 [req]
 distinguished_name = dn
@@ -3544,11 +7246,11 @@ subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid,issuer
 EOF
   openssl req -x509 -config pki.cnf -extensions v3_ca -newkey rsa:2048 -nodes -sha256 -days 3650 \
-    -keyout ca.key -out ca.crt
+    -keyout ca.key -out ca.crt || exit 1
   openssl req -new -config pki.cnf -newkey rsa:2048 -nodes -sha256 -subj /CN=vps-panel-server \
-    -keyout server.key -out server.csr
+    -keyout server.key -out server.csr || exit 1
   openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -sha256 \
-    -extfile pki.cnf -extensions v3_srv -out server.crt
+    -extfile pki.cnf -extensions v3_srv -out server.crt || exit 1
   rm -f server.csr pki.cnf
   chmod 644 ca.crt server.crt
 )
@@ -3576,12 +7278,26 @@ ovpn_ciphers() {   # sin AES en el procesador, ChaCha20 es varias veces mas rapi
   if grep -qw aes /proc/cpuinfo 2>/dev/null; then echo AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305:AES-128-CBC
   else echo CHACHA20-POLY1305:AES-128-GCM:AES-256-GCM:AES-128-CBC; fi
 }
+ovpn_auth() {   # version de OpenVPN  ->  linea para el servidor; deja lista la regla de PAM
+  # El plugin de contrasenas comprobaba cada cuenta con el servidor detenido, y PAM espera 2 segundos cuando la clave esta
+  # mal: un solo usuario vencido reintentando congelaba la conexion de TODOS. Desde la 2.5 se comprueba aparte (y la espera
+  # contra quien prueba claves se conserva); en las anteriores se quita la espera.
+  local nd='' pam
+  dpkg --compare-versions "$1" ge 2.5 || nd=' nodelay'
+  pam="auth     required pam_unix.so$nd"$'\n''account  required pam_unix.so'
+  [[ $(cat /etc/pam.d/openvpn-vpspanel 2>/dev/null) == "$pam" ]] || printf '%s\n' "$pam" > /etc/pam.d/openvpn-vpspanel
+  [[ -n $nd ]] || echo 'setenv deferred_auth_pam 1'
+}
+ovpn_max() {   # clientes a la vez segun la RAM (el tope anterior era 250)
+  local r; r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
+  if (( r < 900 )); then echo 500; elif (( r < 3500 )); then echo 1500; else echo 4000; fi
+}
 ovpn_conf() {
-  local plugin ver ciph proto
+  local plugin ver ciph proto auth
   plugin=$(find /usr/lib -name openvpn-plugin-auth-pam.so 2>/dev/null | head -1)
   [[ -n $plugin ]] || { err "No se encontro openvpn-plugin-auth-pam.so (paquete openvpn incompleto)"; return 1; }
-  printf 'auth     required pam_unix.so\naccount  required pam_unix.so\n' > /etc/pam.d/openvpn-vpspanel
-  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}')
+  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}'); ver=${ver:-2.4}
+  auth=$(ovpn_auth "$ver")
   if dpkg --compare-versions "${ver:-2.4}" ge 2.5; then
     ciph="data-ciphers $(ovpn_ciphers)"$'\ndata-ciphers-fallback AES-128-CBC'
   else
@@ -3599,12 +7315,14 @@ key server.key
 dh none
 ecdh-curve prime256v1
 topology subnet
-server ${OVPN_NET%/*} 255.255.255.0
+server ${OVPN_NET%/*} $OVPN_MASK
 push "redirect-gateway def1 bypass-dhcp"
 push "dhcp-option DNS 1.1.1.1"
 push "dhcp-option DNS 8.8.8.8"
 keepalive 10 120
 tcp-nodelay
+tcp-queue-limit 256
+txqueuelen 1000
 $ciph
 auth SHA256
 tls-version-min 1.2
@@ -3613,8 +7331,9 @@ persist-tun
 verify-client-cert none
 username-as-common-name
 duplicate-cn
+$auth
 plugin $plugin openvpn-vpspanel
-max-clients 250
+max-clients $(ovpn_max)
 verb 3
 EOF
   ovpn_client
@@ -3668,7 +7387,7 @@ ovpn_show() {
 # ----------------------------- OpenVPN UDP ----------------------------
 # Segunda instancia de OpenVPN del panel, en UDP: usa la misma CA, el mismo certificado del servidor y las
 # mismas cuentas SSH (PAM) que el TCP, pero tiene su propio servicio (openvpn-server@server-udp), su
-# configuracion (server-udp.conf), su red (10.8.1.0/24) y su archivo de cliente (cliente-udp.ovpn).
+# configuracion (server-udp.conf), su red (10.8.16.0/20) y su archivo de cliente (cliente-udp.ovpn).
 # Instalarla, cambiarle el puerto o quitarla no toca el OpenVPN TCP ni ningun otro servicio.
 ovpnudp_excl_ok() {   # 0 si UDP Custom (si esta instalado) ya deja libre el puerto de OpenVPN UDP; si no, hay que reaplicarlo
   local l
@@ -3696,19 +7415,19 @@ inst_ovpnudp() {
 }
 
 ovpnudp_conf() {
-  local plugin ver ciph proto pam
+  local plugin ver ciph proto auth rapido
   plugin=$(find /usr/lib -name openvpn-plugin-auth-pam.so 2>/dev/null | head -1)
   [[ -n $plugin ]] || { err "No se encontro openvpn-plugin-auth-pam.so (paquete openvpn incompleto)"; return 1; }
-  # la misma regla de PAM que usa OpenVPN TCP: solo se escribe si falta o es distinta (el TCP no se entera)
-  pam=$'auth     required pam_unix.so\naccount  required pam_unix.so'
-  [[ $(cat /etc/pam.d/openvpn-vpspanel 2>/dev/null) == "$pam" ]] || printf '%s\n' "$pam" > /etc/pam.d/openvpn-vpspanel
-  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}')
+  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}'); ver=${ver:-2.4}
+  auth=$(ovpn_auth "$ver")                       # la misma regla de PAM que usa OpenVPN TCP (solo se escribe si cambia)
   if dpkg --compare-versions "${ver:-2.4}" ge 2.5; then
     ciph="data-ciphers $(ovpn_ciphers)"$'\ndata-ciphers-fallback AES-128-CBC'
   else
     ciph=$'cipher AES-128-CBC\nncp-ciphers AES-128-GCM:AES-256-GCM'
   fi
   proto=udp; [[ -e /proc/net/if_inet6 ]] || proto=udp4
+  # escribe sin preguntar antes si se puede (medido: 30 % menos CPU por MB); la 2.7 ya no tiene esa opcion
+  rapido=fast-io; dpkg --compare-versions "$ver" ge 2.7 && rapido='# fast-io: no existe desde la 2.7'
   cat > "$OVPN_DIR/server-udp.conf" <<EOF
 # VPS PANEL: OpenVPN UDP; usuario y contrasena = cuentas SSH del panel
 port $PORT_OVPNUDP
@@ -3720,11 +7439,13 @@ key server.key
 dh none
 ecdh-curve prime256v1
 topology subnet
-server ${OVPN_UDP_NET%/*} 255.255.255.0
+server ${OVPN_UDP_NET%/*} $OVPN_MASK
 push "redirect-gateway def1 bypass-dhcp"
 push "dhcp-option DNS 1.1.1.1"
 push "dhcp-option DNS 8.8.8.8"
 keepalive 10 60
+$rapido
+txqueuelen 1000
 $ciph
 auth SHA256
 tls-version-min 1.2
@@ -3733,8 +7454,9 @@ persist-tun
 verify-client-cert none
 username-as-common-name
 duplicate-cn
+$auth
 plugin $plugin openvpn-vpspanel
-max-clients 250
+max-clients $(ovpn_max)
 verb 3
 EOF
   ovpnudp_client
@@ -4437,6 +8159,16 @@ veil_check() {   # espera a que el rele quede activo y lo prueba de verdad: salu
   return 1
 }
 
+veil_unit() {   # el rele nativo (vps-motor veil) o, si no se puede, vps-veil.py: el mismo formato y el mismo veil.conf
+  local cmd
+  if motor_use veil; then cmd="$MOTOR veil --conf $VEIL_DIR/veil.conf"
+  else cmd="$(command -v python3 || echo /usr/bin/python3) /usr/local/bin/vps-veil.py --conf $VEIL_DIR/veil.conf"; fi
+  mkunit "$VEIL_UNIT" "VEIL - rele UDP cifrado para OpenVPN" "$cmd" \
+    "ExecStartPre=-/usr/local/bin/vps-veil-fw up
+ExecStopPost=-/usr/local/bin/vps-veil-fw down" \
+    "After=vps-firewall.service ufw.service firewalld.service netfilter-persistent.service nftables.service"
+}
+
 inst_veil() {   # activa el disfraz VEIL (opcional); repetirlo conserva la clave y los perfiles ya entregados
   local w key up busy fb
   log_use veil "Activar disfraz VEIL"
@@ -4475,12 +8207,15 @@ EOF
   )
   veil_fw_open "$w"
   veil_client
-  mkunit "$VEIL_UNIT" "VEIL - rele UDP cifrado para OpenVPN" \
-    "$(command -v python3 || echo /usr/bin/python3) /usr/local/bin/vps-veil.py --conf $VEIL_DIR/veil.conf" \
-    "ExecStartPre=-/usr/local/bin/vps-veil-fw up
-ExecStopPost=-/usr/local/bin/vps-veil-fw down" \
-    "After=vps-firewall.service ufw.service firewalld.service netfilter-persistent.service nftables.service"
-  veil_check || return 1
+  install_motor
+  veil_unit
+  if ! veil_check; then
+    motor_use veil || return 1
+    warn "El motor nativo no funciona en este VPS: se usa el rele en Python."
+    touch "$BASE/motor.off.veil"
+    veil_unit
+    veil_check || return 1
+  fi
   [[ -n ${NOSTART:-} ]] && return 0
   info "Archivo para Tunelo 1.5 o mas nuevo: $BASE/openvpn/cliente-udp-veil.ovpn (usuario y contrasena = cuenta SSH)"
   info "Si tu proveedor tiene firewall propio (Security List / Security Group), abre tambien $w/udp alli."
@@ -4570,14 +8305,12 @@ inst_wireguard() {
 }
 
 build_wggo() (
-  set -e
-  t=$(mktemp -d)
+  t=$(mktemp -d) || exit 1
   trap 'rm -rf "$t"' EXIT
-  git clone "$WGGO_REPO" "$t/wg" || git clone https://github.com/WireGuard/wireguard-go "$t/wg"
-  cd "$t/wg"
-  git checkout -q "$WGGO_TAG"
+  git clone "$WGGO_REPO" "$t/wg" || git clone https://github.com/WireGuard/wireguard-go "$t/wg" || exit 1
+  cd "$t/wg" && git checkout -q "$WGGO_TAG" || exit 1
   export GOPATH=$t/gopath GOCACHE=$t/gocache GOFLAGS=-mod=mod CGO_ENABLED=0 GOTOOLCHAIN=local
-  /usr/local/go/bin/go build -o /usr/local/bin/wireguard-go .
+  /usr/local/go/bin/go build -o /usr/local/bin/wireguard-go . || exit 1
   /usr/local/bin/wireguard-go --version
 )
 
@@ -4596,9 +8329,21 @@ wg_apply() {   # puerto actual en wg0.conf y en los archivos de los clientes
 
 wg_clients() { awk '/^### Client /{print $3}' "$WG_CONF" 2>/dev/null; }
 
+wg_table() {   # clientes: nombre y direccion
+  local n
+  while read -r n; do
+    printf ' %s%-16s%s %s\n' "$WHT" "$n" "$RST" \
+      "$(awk -v n="$n" '/^### Client /{c = ($3 == n)} c && /^AllowedIPs/{print $3; exit}' "$WG_CONF")"
+  done < <(wg_clients)
+}
+
 wg_add() {
   local n ip i used spub cpriv psk f
   [[ -f $WG_CONF ]] || { err "WireGuard no esta instalado."; return 1; }
+  if wg_clients | grep -q .; then                 # los clientes que ya existen
+    wg_table
+    line_dash
+  fi
   rd0 "NOMBRE DEL CLIENTE: " n || return 3
   [[ $n =~ ^[A-Za-z0-9_-]{1,15}$ ]] || { err "Nombre invalido (1-15 caracteres: letras, numeros, _ -)"; return 1; }
   wg_clients | grep -qx "$n" && { err "El cliente ya existe"; return 1; }
@@ -4655,13 +8400,10 @@ wg_del() {
 }
 
 wg_list() {
-  local n sel
+  local sel
   [[ -f $WG_CONF ]] || { err "WireGuard no esta instalado."; return 1; }
   wg_clients | grep -q . || { warn "No hay clientes"; return 0; }
-  while read -r n; do
-    printf ' %s%-16s%s %s\n' "$WHT" "$n" "$RST" \
-      "$(awk -v n="$n" '/^### Client /{c = ($3 == n)} c && /^AllowedIPs/{print $3; exit}' "$WG_CONF")"
-  done < <(wg_clients)
+  wg_table
   rd "VER LA CONFIGURACION DE (ENTER = ninguno, 0 = volver): " sel
   [[ $sel == 0 ]] && return 3
   [[ -n $sel ]] && wg_print "$sel"
@@ -4670,10 +8412,9 @@ wg_list() {
 
 # ------------------------------ Psiphon -------------------------------
 psi_download() (
-  set -e
-  t=$(mktemp)
+  t=$(mktemp) || exit 1
   trap 'rm -f "$t"' EXIT
-  curl -fsSL --retry 3 --connect-timeout 15 --max-time 600 -o "$t" "$PSIPHON_URL"
+  curl -fsSL --retry 3 --connect-timeout 15 --max-time 600 -o "$t" "$PSIPHON_URL" || exit 1
   got=$(sha256sum "$t" | awk '{print $1}')
   echo "SHA256 esperado: $PSIPHON_SHA256"
   echo "SHA256 obtenido: $got"
@@ -4682,16 +8423,13 @@ psi_download() (
 )
 
 psi_generate() (   # configuracion y server entry nuevos para la IP y los puertos actuales
-  set -e
-  mkdir -p "$PSI_DIR"
-  cd "$PSI_DIR"
+  mkdir -p "$PSI_DIR" && cd "$PSI_DIR" || exit 1
   rm -f psiphond.config psiphond-traffic-rules.config psiphond-osl.config psiphond-tactics.config server-entry.dat
   /usr/local/bin/psiphond -ipaddress "$IP" -web 0 \
-    -protocol "OSSH:$PORT_PSIPHON" -protocol "UNFRONTED-MEEK-OSSH:$(( PORT_PSIPHON + 1 ))" generate
+    -protocol "OSSH:$PORT_PSIPHON" -protocol "UNFRONTED-MEEK-OSSH:$(( PORT_PSIPHON + 1 ))" generate || exit 1
   # escucha en todas las interfaces: en VPS con NAT (Oracle, AWS, GCP) la IP publica no esta en la interfaz
   jq --arg u "127.0.0.1:$PORT_BADVPN" '.ServerIPAddress = "0.0.0.0" | .UDPInterceptUdpgwServerAddress = $u' \
-    psiphond.config > psiphond.config.tmp
-  mv psiphond.config.tmp psiphond.config
+    psiphond.config > psiphond.config.tmp && mv psiphond.config.tmp psiphond.config || exit 1
   chmod 600 psiphond.config
   echo "$IP $PORT_PSIPHON" > generated.for
 )
@@ -4715,7 +8453,8 @@ psi_apply() {   # regenera la configuracion si cambiaron la IP o el puerto (nuev
     warn "Server entry nuevo: vuelve a copiarlo en las apps (PSIPHON > VER SERVER ENTRY)."
   fi
   mkunit vps-psiphon "Psiphon (psiphond)" "/usr/local/bin/psiphond -config $PSI_DIR/psiphond.config run" \
-    "WorkingDirectory=$PSI_DIR"
+    "WorkingDirectory=$PSI_DIR
+$(go_env 30)"
   fw_sync
   VERIFY_WAIT=30 verify psiphon Psiphon
 }
@@ -4747,7 +8486,7 @@ ssh_create() {
   [[ $l =~ ^[0-9]+$ ]] || { err "Limite invalido"; return 1; }
   exp=$(date -d "+$d days" +%F)
   useradd -M -s /bin/false -e "$exp" "$u" || { err "No se pudo crear el usuario"; return 1; }
-  echo "$u:$p" | chpasswd
+  set_pass "$u" "$p"
   px_del "$u"                                     # una cuenta normal no tiene hora exacta de vencimiento
   if ! db_add "$USERDB" "$u|$p|$exp|$l"; then
     userdel -f "$u" 2>/dev/null
@@ -4774,7 +8513,7 @@ seq_make() {   # prefijo clave limite archivo.seq fecha [hasta]  (con el candado
     n=$(( n + 1 ))
   done
   useradd -M -s /bin/false -e "$exp" "$u" || { err "No se pudo crear el usuario $u"; return 1; }
-  if ! echo "$u:$pass" | chpasswd; then
+  if ! set_pass "$u" "$pass"; then
     userdel -f "$u" 2>/dev/null
     err "No se pudo asignar la contrasena de $u"; return 1
   fi
@@ -4834,6 +8573,7 @@ test_user() {
 days_left() {   # fecha ahora_en_segundos  ->  DL = dias que faltan (hacia abajo); calculo sin lanzar date
   local s r y m d e yoe
   DL=0
+  [[ $1 == *[0-9]* ]] || return 0
   if [[ $1 =~ ^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]]; then
     y=${BASH_REMATCH[1]}; m=$(( 10#${BASH_REMATCH[2]} )); d=$(( 10#${BASH_REMATCH[3]} ))
     y=$(( 10#$y )); r=31
@@ -4879,8 +8619,9 @@ acct_table() {   # archivo
     printf '%s  %s %-28s%-9s%s%s\n' "$LYE" "$num" Cuenta Fecha Dia "$RST"
   fi
   line_dash
-  while IFS='|' read -r n p e l; do
+  while IFS='|' read -r n p e l || [[ -n $n ]]; do
     [[ -n $n ]] || continue
+    [[ $kind == v2 ]] && e=${e%$'\r'}
     ACCT+=("$n")
     if [[ -n ${PXT[$n]:-} ]]; then   # prueba: fecha de su hora de vencimiento y horas que faltan (24h, 5h...)
       r=$(( PXT[$n] - now ))
@@ -4889,6 +8630,7 @@ acct_table() {   # archivo
     else
       days_left "$e" "$now"; d=$DL; fdate "$e"
       if (( d < 0 )); then c=$RED; else c=$GRN; fi
+      [[ $e == *[0-9]* ]] || d='-'               # cuenta sin vencimiento conocido (creada fuera del panel)
     fi
     if [[ $kind == ssh ]]; then
       if [[ -n ${LK[$n]:-} ]]; then sta="${RED}LOK"; else sta="${GRN}ULK"; fi
@@ -4949,7 +8691,7 @@ names_grid() {   # max nombre...
   shift; total=$#
   for u in "$@"; do
     (( n < max )) || break
-    row+=$(printf '%s%-17.17s%s' "$WHT" "$u" "$RST")
+    printf -v u '%s%-17.17s%s' "$WHT" "$u" "$RST"; row+=$u
     n=$(( n + 1 ))
     if (( n % 3 == 0 )); then printf ' %s\n' "$row"; row=''; fi
   done
@@ -4992,8 +8734,9 @@ ssh_confirm_delete() {   # all|sel  nombres...
 # Una cuenta solo sale de users.db si de verdad dejo de existir en el sistema; si no se pudo
 # borrar, queda en la lista para poder reintentarlo.
 ssh_remove() {   # nombres...
-  local u list
+  local u list ses
   local -a gone=() failed=()
+  ses=$(/usr/local/bin/vps-sessions 2>/dev/null)             # las sesiones de Dropbear corren como root: pkill no las ve
   (( $# > 20 )) && info "Eliminando $# cuentas..."
   for u in "$@"; do
     valid_name "$u" || { failed+=("$u"); continue; }
@@ -5002,6 +8745,7 @@ ssh_remove() {   # nombres...
       gone+=("$u"); continue
     fi
     pkill -KILL -u "$u" 2>/dev/null
+    awk -v u="$u" '$1 == u {print $2}' <<< "$ses" | xargs -r kill -9 2>/dev/null
     userdel -f "$u" 2>/dev/null
     if id "$u" >/dev/null 2>&1; then failed+=("$u"); else gone+=("$u"); fi
   done
@@ -5058,7 +8802,7 @@ ssh_delete() {
 ssh_delete_all() {
   local u
   local -a all=()
-  while IFS='|' read -r u _; do [[ -n $u ]] && all+=("$u"); done < "$USERDB"
+  while IFS='|' read -r u _ || [[ -n $u ]]; do [[ -n $u ]] && all+=("$u"); done < "$USERDB"
   (( ${#all[@]} )) || { warn "No hay cuentas creadas"; return 1; }
   ssh_confirm_delete all "${all[@]}" || return $?
   ssh_remove "${all[@]}"
@@ -5084,25 +8828,40 @@ ssh_passwd() {
   valid_name "$u" && grep -q "^${u}|" "$USERDB" || { err "Usuario no encontrado"; return 1; }
   rd_pass0 "NUEVA CONTRASENA:" p || return 3
   [[ $p != *"|"* && -n $p ]] || { err "La contrasena no puede contener '|'"; return 1; }
-  echo "$u:$p" | chpasswd && db_set "$u" 2 "$p" && ok "Nueva contrasena de $u: $p"
+  set_pass "$u" "$p" && db_set "$u" 2 "$p" && ok "Nueva contrasena de $u: $p"
 }
 
 # ------------------------- Cuentas V2Ray (originales) -----------------
 v2_edit() {
   local t; t=$(mktemp)
-  if jq "$@" "$V2CFG" > "$t"; then cat "$t" > "$V2CFG"; rm -f "$t"
+  if jq "$@" "$V2CFG" > "$t" && [[ -s $t ]]; then cat "$t" > "$V2CFG"; rm -f "$t"
   else rm -f "$t"; err "No se pudo editar $V2CFG"; return 1; fi
 }
 
-v2_link() { # nombre uuid
-  local j tls='' sni=''
-  v2_tls_active && { tls=tls; sni=$(get_host); }   # con TLS: host y SNI = el dominio del certificado
-  j=$(jq -nc --arg ps "$1" --arg add "$(get_host)" --arg id "$2" --arg port "$PORT_V2RAY" --arg path "$V2PATH" \
-    --arg tls "$tls" --arg sni "$sni" \
-    '{v:"2",ps:$ps,add:$add,port:$port,id:$id,aid:"0",net:"ws",type:"none",host:$sni,path:$path,tls:$tls}
-     + (if $tls == "tls" then {sni:$sni} else {} end)')
-  echo "vmess://$(printf '%s' "$j" | base64 -w0)"
+# Las cuentas de V2Ray estan en dos sitios: v2ray.db (nombre|uuid|vencimiento, lo que muestra el panel) y config.json (lo
+# que V2Ray acepta de verdad). El panel solo miraba v2ray.db: las cuentas creadas por otra via (una web, un bot, otro script,
+# una edicion a mano) funcionaban sin aparecer en la lista. v2_sync se ejecuta antes de mostrar, crear, renovar o eliminar, y
+# vps-cleanup lo hace cada minuto:
+#   - esta en V2Ray y no en el panel  ->  entra en la lista (sin fecha, porque no se conoce: no vence hasta que la renueves)
+#   - vencida                         ->  V2Ray deja de aceptarla, aunque la eliminacion automatica este apagada
+# Nunca da de alta por su cuenta algo que se quito de V2Ray. No hace nada (ni lanza un solo programa) si ninguno de los dos
+# archivos cambio desde la ultima vez.
+v2_sync() {
+  local m=$RUN_DIR/v2.sync
+  [[ -f $V2CFG && -x /usr/local/bin/vps-v2user ]] || return 0
+  [[ -f $m && ! $V2CFG -nt $m && ! $V2DB -nt $m ]] && return 0
+  /usr/local/bin/vps-v2user iguala >> "$LOG" 2>&1
 }
+
+v2_links() {   # lineas "nombre|uuid" por la entrada  ->  un enlace por linea (un solo jq para todas)
+  local h tls='' sni=''
+  h=$(get_host)
+  v2_tls_active && { tls=tls; sni=$h; }            # con TLS: host y SNI = el dominio del certificado
+  jq -rR --arg add "$h" --arg port "$PORT_V2RAY" --arg path "$V2PATH" --arg tls "$tls" --arg sni "$sni" \
+    'split("|") as $c | {v:"2",ps:$c[0],add:$add,port:$port,id:$c[1],aid:"0",net:"ws",type:"none",host:$sni,path:$path,tls:$tls}
+     + (if $tls == "tls" then {sni:$sni} else {} end) | "vmess://" + (tojson | @base64)'
+}
+v2_link() { v2_links <<< "$1|$2"; }   # nombre uuid
 
 v2_need() { [[ -f $V2CFG ]] || { err "V2Ray no esta instalado (Protocolos > V2RAY)."; return 1; }; }
 
@@ -5137,6 +8896,7 @@ EOF
 }
 
 v2_tls_apply() {   # reescribe la config segun el estado de TLS y reinicia V2Ray solo si cambio algo
+  v2_sync
   v2_write_config
   v2_test || return 1
   svc_restart v2ray
@@ -5211,27 +8971,27 @@ v2_tls_menu() {
 v2_delete() {
   v2_need || return 1
   local n c
+  v2_sync
   pick_account "$V2DB" || return $?
   n=$PICK
-  valid_name "$n" && grep -q "^${n}|" "$V2DB" || { err "Cuenta no encontrada"; return 1; }
+  grep -qF "$n|" "$V2DB" || { err "Cuenta no encontrada"; return 1; }
   rd "ELIMINAR LA CUENTA $n? (s/N): " c
   [[ $c == [sS]* ]] || return 3
-  v2_edit --arg em "$n" '.inbounds[0].settings.clients |= map(select(.email != $em))' || return 1
-  db_filter "$V2DB" awk -F'|' -v n="$n" '$1 != n' || { err "No se pudo actualizar v2ray.db"; return 1; }
-  systemctl restart v2ray
+  # base, configuracion y V2Ray en marcha en un solo paso (con el candado de las cuentas): ninguna queda a medias
+  /usr/local/bin/vps-v2user borra "$n" >> "$LOG" 2>&1 || { err "No se pudo actualizar v2ray.db"; return 1; }
   ok "Cuenta $n eliminada"
 }
 
 v2_renew() {
   local n d exp
+  v2_sync
   pick_account "$V2DB" || return $?
   n=$PICK
-  valid_name "$n" && grep -q "^${n}|" "$V2DB" || { err "Cuenta no encontrada"; return 1; }
+  grep -qF "$n|" "$V2DB" || { err "Cuenta no encontrada"; return 1; }
   rd_def0 "DIAS DESDE HOY PARA $n [30]:" d 30 || return 3
   [[ $d =~ ^[0-9]+$ ]] || { err "Dias invalidos"; return 1; }
   exp=$(date -d "+$d days" +%F)
-  db_filter "$V2DB" env U="$n" V="$exp" awk -F'|' -v OFS='|' '$1==ENVIRON["U"]{$3=ENVIRON["V"]}1' \
-    || { err "No se pudo actualizar v2ray.db"; return 1; }
+  /usr/local/bin/vps-v2user renueva "$n" "$exp" >> "$LOG" 2>&1 || { err "No se pudo actualizar v2ray.db"; return 1; }
   ok "$n vence el $exp"
 }
 
@@ -5252,6 +9012,7 @@ proto_action() {   # no instalado: lo instala; instalado: lo inicia o lo detiene
   u=$(svc_unit "$k")
   if is_on "$k"; then
     systemctl disable --now "$u" >/dev/null 2>&1
+    svc_cut "$u"
     ok "${k^^} detenido"
   else
     log_use "$k" "Iniciar $nm"
@@ -5277,6 +9038,7 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
   log_use "$k" "Desinstalar $nm"
   u=$(svc_unit "$k")
   systemctl disable --now "$u" >> "$LOG" 2>&1
+  svc_cut "$u"
   [[ $k == ovpnudp ]] && veil_installed && veil_remove      # el disfraz VEIL no sirve sin OpenVPN UDP
   case $k in
     ssl)       systemctl stop vps-sslws >/dev/null 2>&1
@@ -5287,7 +9049,7 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
     v2ray)     rm -f /usr/local/bin/v2ray "$V2CFG" /etc/systemd/system/v2ray.service       # las cuentas quedan en v2ray.db
                rm -rf "$V2TLS_DIR"; rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
                rm -rf /usr/local/share/v2ray /etc/systemd/system/v2ray.service.d ;;
-    udp)       /usr/local/bin/vps-fw udpclean "$PORT_UDP"; rm -rf /etc/udp-custom "$UDP_RESERVA" ;;
+    udp)       /usr/local/bin/vps-fw udpclean "$PORT_UDP"; rm -rf /etc/udp-custom ;;
     slowdns)   rm -f /usr/local/bin/dnstt-server ;;                                        # las llaves quedan en $BASE/slowdns
     openvpn)   rm -f "$OVPN_DIR/server.conf"                                               # la CA queda: el .ovpn sigue valido
                [[ -f $OVPN_DIR/server-udp.conf ]] || rm -f /etc/pam.d/openvpn-vpspanel ;;  # la regla de PAM la sigue usando OpenVPN UDP
@@ -5351,8 +9113,10 @@ banner_path() { if banner_on; then printf '%s' "$BANNER"; else printf 'none'; fi
 banner_opt()  { banner_on && printf -- '-b %s' "$BANNER"; return 0; }
 
 banner_apply() {   # aplica el estado actual a OpenSSH y a Dropbear
+  local k
   cfg_ssh
   apply_proto dropbear
+  motor_ok && for k in ws socks wsepro ssl; do apply_proto "$k" >/dev/null 2>&1; done
   return 0
 }
 
@@ -5423,6 +9187,10 @@ cfg_banner() {
 #     menos datos esperando en el socket (menos latencia) y keepalive de 5 minutos (mantiene las
 #     conexiones a traves del NAT de las operadoras y libera las muertas).
 #  8. Archivos abiertos: 65535 por servicio; con muchos usuarios UDP Custom y BadVPN se quedan cortos.
+#  9. Puertos de salida: cada conversacion UDP de BadVPN ocupa uno de los 28232 que el kernel reparte; al acabarse, nadie
+#     abre ninguna mas. Pasan a ser 48617. Los puertos del panel quedan apartados (udp_reserve).
+# 10. Conexiones cuyo cliente desaparecio (movil sin cobertura): el kernel insistia 15 minutos, reservando memoria; ahora
+#     algo menos de 2, lo mismo que tarda SSH en dar por muerta la sesion.
 # Nunca baja un valor que ya este mas alto, guarda los originales y se puede deshacer.
 ram_mb()    { awk '/^MemTotal:/ {print int($2 / 1024); exit}' /proc/meminfo 2>/dev/null; }
 net_dev()   { awk 'NR > 1 && $2 == "00000000" && $8 == "00000000" {print $1; exit}' /proc/net/route 2>/dev/null; }
@@ -5446,6 +9214,11 @@ badvpn_opts() {   # con la optimizacion: 64 conexiones por usuario (40 con poca 
   else echo "--max-connections-for-client 20"; fi
 }
 
+badvpn_flows() {   # conversaciones UDP por usuario en el motor nativo: cada una ocupa unos 5 KB, no 78
+  local r; r=$(ram_mb)
+  if [[ $r =~ ^[0-9]+$ ]] && (( r < 900 )); then echo 128; else echo 256; fi
+}
+
 badvpn_mem() {   # tope de memoria de BadVPN (40% de la RAM): si lo pasa, se reinicia solo BadVPN
   local r
   netopt_on || return 0
@@ -5462,6 +9235,7 @@ dropbear_win() {   # ventana de recepcion por conexion de Dropbear (limita la su
 }
 
 netopt_list() {   # clave|valor|modo   max: solo sube  min: solo baja  set: fija  top: sube el maximo (3 numeros)
+                  # puertos: amplia el rango de salida si es el de fabrica
   local ct r d=1048576
   r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
   (( r < 900 )) && d=524288                        # buffer inicial de los sockets UDP (rafagas sin perdidas)
@@ -5477,7 +9251,8 @@ netopt_list() {   # clave|valor|modo   max: solo sube  min: solo baja  set: fija
     'net.ipv4.tcp_mtu_probing|1|set' 'net.ipv4.tcp_slow_start_after_idle|0|set' \
     'net.ipv4.tcp_notsent_lowat|131072|min' 'net.ipv4.tcp_tw_reuse|1|set' \
     'net.ipv4.tcp_keepalive_time|300|min' 'net.ipv4.tcp_keepalive_intvl|30|min' \
-    'net.ipv4.tcp_keepalive_probes|5|min'
+    'net.ipv4.tcp_keepalive_probes|5|min' 'net.ipv4.tcp_retries2|8|min' \
+    'net.ipv4.ip_local_port_range|16384 65000|puertos'
   modprobe tcp_bbr 2>/dev/null
   grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null &&
     echo 'net.ipv4.tcp_congestion_control|bbr|set'
@@ -5485,6 +9260,7 @@ netopt_list() {   # clave|valor|modo   max: solo sube  min: solo baja  set: fija
     ct=$(( r * 128 )); (( ct < 65536 )) && ct=65536; (( ct > 1048576 )) && ct=1048576
     printf '%s\n' "net.netfilter.nf_conntrack_max|$ct|max" \
       'net.netfilter.nf_conntrack_tcp_timeout_established|7440|min' \
+      'net.netfilter.nf_conntrack_tcp_timeout_time_wait|30|min' \
       'net.netfilter.nf_conntrack_udp_timeout_stream|180|max'
   fi
   return 0
@@ -5498,6 +9274,7 @@ netopt_target() {   # actual valor modo  ->  valor final (nunca empeora lo que y
     top) read -r a b c <<< "$cur"
          [[ $c =~ ^[0-9]+$ ]] && (( c >= val )) && { echo "$cur"; return; }
          echo "${a:-4096} ${b:-131072} $val"; return ;;
+    puertos) [[ $cur == '32768 60999' ]] || { echo "$cur"; return; } ;;   # solo si es el de fabrica
   esac
   echo "$val"
 }
@@ -5569,6 +9346,7 @@ netopt_apply() {   # [quiet]
   # la opcion BBR anterior queda dentro de esta (se guarda para poder deshacer)
   [[ -f /etc/sysctl.d/99-vpspanel.conf && ! -f $BASE/netopt.99 ]] && cp /etc/sysctl.d/99-vpspanel.conf "$BASE/netopt.99"
   [[ -z $quiet ]] && info "Ajustando el kernel (UDP, TCP y conntrack)..."
+  udp_reserve                      # antes de ampliar el rango de puertos de salida
   while IFS='|' read -r k v m; do
     cur=$(sysv "$k")
     if [[ -z $cur ]]; then badk+=("$k"); continue; fi             # no existe en este kernel
@@ -5618,7 +9396,7 @@ netopt_apply() {   # [quiet]
   fi
   netopt_services "$quiet"
   # si aun falta uvloop (apt estaba ocupado), se instala y los proxies activos lo toman
-  if proxy_installed && ! uvloop_ok && uvloop_install; then
+  if proxy_python && ! uvloop_ok && uvloop_install; then
     systemctl try-restart vps-ws vps-socks vps-wsepro vps-stunnel >> "$LOG" 2>&1
   fi
   # las perdidas se cuentan desde aqui: sin los paquetes caidos mientras se reiniciaban los servicios
@@ -5792,7 +9570,7 @@ netopt_diag() {
     nline "CONNTRACK:" "$cnt de $max ($pct%)" "$st2"
   else nline "CONNTRACK:" "sin NAT (no hace falta)" na; fi
   if proto_installed badvpn; then
-    w=$(sed -n 's/.*--max-connections-for-client \([0-9]*\).*/\1/p' /etc/systemd/system/vps-badvpn.service 2>/dev/null | head -1)
+    w=$(sed -n 's/^ExecStart=.*--\(flujos\|max-connections-for-client\) \([0-9]*\).*/\2/p' /etc/systemd/system/vps-badvpn.service 2>/dev/null | head -1)
     if (( ${w:-0} >= 40 )); then st2=ok; else st2=warn; fi
     nline "BADVPN:" "${w:--} conexiones UDP/usuario" "$st2"
   else nline "BADVPN:" "no instalado" na; fi
@@ -5808,7 +9586,7 @@ netopt_diag() {
   if [[ $(sysv net.ipv4.tcp_slow_start_after_idle) == 0 ]]; then nline "TRAS PAUSAS:" "sigue a toda velocidad" ok
   else nline "TRAS PAUSAS:" "vuelve a arranque lento" warn; fi
   if proto_installed dropbear; then
-    w=$(sed -n 's/.* -W \([0-9]*\) .*/\1/p' /etc/systemd/system/vps-dropbear.service 2>/dev/null | head -1)
+    w=$(sed -n 's/^ExecStart=.*-W[ ,]\([0-9]*\).*/\1/p' /etc/systemd/system/vps-dropbear.service 2>/dev/null | head -1)
     if (( ${w:-0} >= 131072 )); then st2=ok; else st2=warn; fi
     nline "DROPBEAR:" "ventana $(hsize "${w:-0}")" "$st2"
   fi
@@ -5925,6 +9703,7 @@ cfg_domain() {
   ensure_base || return 1
   log_use dominio "Dominio y certificado"
   local d rc
+  local -a kt=()
   menu_end1
   rd0 "Dominio (vacio = certificado autofirmado con la IP): " d || return 3
   if [[ -z $d ]]; then
@@ -5972,7 +9751,9 @@ EOF
   chmod 755 /etc/letsencrypt/renewal-hooks/{pre,post,deploy}/vpspanel.sh
 
   /etc/letsencrypt/renewal-hooks/pre/vpspanel.sh
-  certbot certonly --standalone -d "$d" --non-interactive --agree-tos --register-unsafely-without-email 2>&1 | tee -a "$LOG"
+  # clave ECDSA: firmar cada conexion TLS nueva cuesta 28 veces menos CPU que con RSA (certbot anterior a la 1.10 no la ofrece)
+  certbot --help all 2>/dev/null | grep -q -- '--key-type' && kt=(--key-type ecdsa)
+  certbot certonly --standalone -d "$d" "${kt[@]}" --non-interactive --agree-tos --register-unsafely-without-email 2>&1 | tee -a "$LOG"
   rc=${PIPESTATUS[0]}
   /etc/letsencrypt/renewal-hooks/post/vpspanel.sh
   (( rc == 0 )) || { err "certbot fallo: verifica que $d apunte a $IP y que el puerto 80 este abierto en el proveedor."; return 1; }
@@ -6012,7 +9793,7 @@ restart_services() {   # reinicia lo que esta activo (todo a la vez) y comprueba
   ok "Servicios reiniciados"
 }
 
-autostart_on() { grep -q 'vpspanel-autostart' /root/.bashrc 2>/dev/null; }
+autostart_on() { [[ -r /root/.bashrc && $(< /root/.bashrc) == *vpspanel-autostart* ]]; }
 
 autostart_enable() {
   autostart_on || echo '[[ $- == *i* && -z "${VPSPANEL_ACTIVE:-}" ]] && vpspanel # vpspanel-autostart' >> /root/.bashrc
@@ -6077,7 +9858,7 @@ uninstall_all() {
   rd0 "CONSERVAR LAS COPIAS DE SEGURIDAD? (S/n): " keep || return 3
   NO_AUTOBK=1                                    # desde aqui no se crean mas copias automaticas
   netopt_on && netopt_revert >/dev/null 2>&1     # el kernel y la red vuelven a los valores que tenian
-  while IFS='|' read -r u p _; do
+  while IFS='|' read -r u p _ || [[ -n $u ]]; do
     [[ -n $u ]] || continue
     if id "$u" >/dev/null 2>&1 && ! panel_uid "$u"; then continue; fi   # nunca root ni cuentas del sistema
     pkill -KILL -u "$u" 2>/dev/null; userdel -f "$u" 2>/dev/null
@@ -6085,6 +9866,7 @@ uninstall_all() {
   for s in vps-dropbear vps-stunnel vps-sslws vps-badvpn vps-ws vps-socks vps-wsepro vps-slowdns \
            udp-custom vps-psiphon vps-firewall vps-netopt; do
     systemctl disable --now "$s" >/dev/null 2>&1
+    svc_cut "$s"
     rm -f "/etc/systemd/system/$s.service"
   done
   systemctl disable --now squid v2ray >/dev/null 2>&1
@@ -6110,6 +9892,9 @@ uninstall_all() {
   rm -f /etc/systemd/system/squid.service.d/vpspanel.conf
   rm -f /etc/cron.d/vpspanel /etc/sysctl.d/99-vpspanel.conf /etc/sysctl.d/99-vpspanel-forward.conf
   rm -f /etc/ssh/sshd_config.d/00-vpspanel.conf /etc/ssh/sshd_config.d/01-vpspanel-root.conf
+  sed -i '/# vpspanel$/d' /etc/pam.d/sshd 2>/dev/null
+  rm -rf /etc/systemd/system/ssh.service.d/vpspanel.conf "${MOTOR%/*}" "$MOTOR_OLD" "${MOTOR_SRC%/*}" /usr/local/bin/vps-v2user
+  userdel vpsmotor >/dev/null 2>&1; systemctl daemon-reload
   rm -f /etc/letsencrypt/renewal-hooks/{pre,post,deploy}/vpspanel.sh /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
   rm -rf "$V2TLS_DIR"
   systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
@@ -6152,7 +9937,7 @@ self_install() {
 #   por evento: antes de actualizar, restaurar o desinstalar, y a mano (COPIAS DE SEGURIDAD)
 # Restaurar UNE las cuentas (las de la copia + las actuales que no estan en ella): no borra ninguna.
 # Lo que nunca se copia ni se restaura (temporales, candados y marcas propias de este servidor):
-BK_SKIP='^(\.prep|\.helpers|\.netopt(\.base)?|netopt\.(orig|99)|[^/]*\.lock|fw\.(ports|nat)|health\.list|.*\.tmp|(.*/)?\.tmp-.*)$'
+BK_SKIP='^(\.prep|\.helpers|\.ram|\.netopt(\.base)?|netopt\.(orig|99)|[^/]*\.lock|fw\.(ports|nat)|health\.list|motor\.off.*|.*\.tmp|(.*/)?\.tmp-.*)$'
 BK_DBS='^(users\.db|v2ray\.db|users\.exp|quick\.seq|test\.seq)$'   # se unen aparte al restaurar
 
 bk_files() { ls -1 "$BK_DIR"/vpspanel-*.tar.gz 2>/dev/null | LC_ALL=C sort -r; }   # la mas reciente primero
@@ -6164,7 +9949,7 @@ mf_get() {   # clave MANIFEST  ->  valor (solo caracteres seguros: la copia pued
 bk_fingerprint() {   # huella rapida (nombres, tamanos, fechas): si no cambio, no hace falta copiar
   {                    # sin candados ni temporales (el cron abre cleanup.lock cada minuto)
     find "$BASE" -type f ! -name '*.lock' ! -name '*.tmp' ! -name '.tmp-*' ! -name 'fw.ports' ! -name 'fw.nat' \
-      ! -name 'health.list' ! -name '.prep' ! -name '.helpers' ! -name '.netopt*' -printf '%P %s %T@\n' 2>/dev/null
+      ! -name 'health.list' ! -name 'motor.off*' ! -name '.ram' ! -name '.prep' ! -name '.helpers' ! -name '.netopt*' -printf '%P %s %T@\n' 2>/dev/null
     stat -c '%n %s %Y' "$OVPN_DIR/ca.crt" "$OVPN_DIR/server.key" "$WG_CONF" /etc/shadow 2>/dev/null
   } | LC_ALL=C sort | sha256sum | cut -d' ' -f1
 }
@@ -6218,8 +10003,9 @@ bk_manifest() {   # carpeta motivo hash
 
 _bk_snap() {   # motivo  ->  (con el candado de las copias) imprime la ruta de la copia; 3 = sin cambios
   local why=$1 fp h tmp name='' free i
+  : > "$BK_DIR/.t0"                              # hora de esta revision: lo que cambie desde ya se vuelve a mirar
   fp=$(bk_fingerprint)
-  [[ $why == auto && $fp == "$(cat "$BK_DIR/.fp" 2>/dev/null)" ]] && return 3
+  [[ $why == auto && $fp == "$(cat "$BK_DIR/.fp" 2>/dev/null)" ]] && { touch -r "$BK_DIR/.t0" "$BK_DIR/.fp"; return 3; }
   free=$(df -Pk "$BK_DIR" 2>/dev/null | awk 'NR == 2 {print $4}')
   if [[ $free =~ ^[0-9]+$ ]] && (( free < 10240 )); then
     err "Disco casi lleno (menos de 10 MB): no se crea la copia."; return 1
@@ -6228,7 +10014,7 @@ _bk_snap() {   # motivo  ->  (con el candado de las copias) imprime la ruta de l
   if ! bk_collect "$tmp"; then rm -rf "$tmp"; err "No se pudieron reunir los datos para la copia."; return 1; fi
   h=$(bk_datahash "$tmp")
   if [[ $why == auto && $h == "$(cat "$BK_DIR/.hash" 2>/dev/null)" ]]; then   # solo cambiaron fechas
-    echo "$fp" > "$BK_DIR/.fp"; rm -rf "$tmp"; return 3
+    echo "$fp" > "$BK_DIR/.fp"; touch -r "$BK_DIR/.t0" "$BK_DIR/.fp"; rm -rf "$tmp"; return 3
   fi
   bk_manifest "$tmp" "$why" "$h"
   for i in 1 2 3; do
@@ -6245,7 +10031,7 @@ _bk_snap() {   # motivo  ->  (con el candado de las copias) imprime la ruta de l
     rm -f "$name.part"; rm -rf "$tmp"; err "No se pudo escribir la copia (disco lleno?)."; return 1
   fi
   rm -rf "$tmp"
-  echo "$h" > "$BK_DIR/.hash"; echo "$fp" > "$BK_DIR/.fp"
+  echo "$h" > "$BK_DIR/.hash"; echo "$fp" > "$BK_DIR/.fp"; touch -r "$BK_DIR/.t0" "$BK_DIR/.fp"
   bk_prune
   printf '%s\n' "$name"
 }
@@ -6276,8 +10062,18 @@ bk_prune() {   # quedan las BK_KEEP automaticas y las BK_KEEP_EV de otros motivo
   return 0
 }
 
+bk_changed() {   # 0 si algun dato del panel cambio despues de la ultima revision (.fp): un solo find, sin leer nada
+  local f
+  local -a x=()
+  [[ -s $BK_DIR/.fp ]] || return 0
+  for f in "$OVPN_DIR/ca.crt" "$OVPN_DIR/server.key" "$WG_CONF" /etc/shadow; do [[ -e $f ]] && x+=("$f"); done
+  # -cnewer: tambien ve lo que se movio, se restauro con su fecha antigua o se borro (cambia su carpeta)
+  [[ -n $(find "$BASE" "${x[@]}" ! -name '*.lock' ! -name 'fw.ports' ! -name 'fw.nat' ! -name 'health.list' \
+            ! -name 'motor.off*' ! -name '.ram' ! -name '.prep' ! -name '.helpers' ! -name '.netopt*' -cnewer "$BK_DIR/.fp" -print -quit 2>/dev/null) ]]
+}
 bk_auto() {   # copia automatica silenciosa (solo si algo cambio)
   [[ -z ${NO_AUTOBK:-} && $EUID -eq 0 && -d $BASE ]] || return 0
+  bk_changed || return 0
   bk_snap auto >/dev/null 2>&1
   return 0
 }
@@ -6349,10 +10145,14 @@ bk_cfg_fp() {   # huella de la configuracion (sin las bases de cuentas): si camb
 # que faltan, con su contrasena, vencimiento y limite) + las actuales que no estan en ella. Nunca
 # toca cuentas del sistema ni root. Luego aplica puertos, llaves y cuentas a lo que este instalado.
 bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD (no restauradas)
-  local w=$1 s=$1/vpspanel-backup f u p e l h a b k fp0 fp1 ban0 ban1
+  local w=$1 s=$1/vpspanel-backup f u p e l h a b k fp0 fp1 ban0 ban1 vw=''
   local -A BH=()
   RST_N=0; RST_BAD=0
   fp0=$(bk_cfg_fp); ban0=$(cat "$BANNER" 2>/dev/null | sha256sum)
+  if veil_installed; then                        # la copia trae otra ventana VEIL: se cierra la de ahora
+    vw=$(veil_win); a=$(sed -n 's/^PORTS=//p' "$s/base/veil/veil.conf" 2>/dev/null | head -n1)
+    if [[ -n $a && $a != "$vw" ]]; then /usr/local/bin/vps-veil-fw down; veil_fw_close "$vw"; fi
+  fi
   # 1) configuracion de $BASE (las bases de cuentas y las secuencias se unen despues)
   while IFS= read -r -d '' f; do
     f=${f#./}
@@ -6366,7 +10166,7 @@ bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD
     while IFS=: read -r u h; do [[ $u =~ ^[a-z_][a-z0-9_-]*$ && -n $h ]] && BH[$u]=$h; done < "$s/extra/shadow"
   fi
   : > "$w/acc.ssh"
-  while IFS='|' read -r u p e l; do
+  while IFS='|' read -r u p e l || [[ -n $u ]]; do
     [[ -n $u ]] || continue
     if ! [[ $u =~ ^[a-z_][a-z0-9_-]{0,31}$ && $e =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && ${l:-1} =~ ^[0-9]+$ ]]; then
       RST_BAD=$(( RST_BAD + 1 )); continue
@@ -6378,13 +10178,14 @@ bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD
       *) warn "No se pudo crear la cuenta $u."; RST_BAD=$(( RST_BAD + 1 )) ;;
     esac
   done < "$s/base/users.db"
+  v2_sync                                        # cuentas V2Ray creadas fuera del panel: tambien son "las actuales"
   # 3) bases de cuentas: las de la copia + las actuales que no estan en ella
   db_filter "$USERDB" awk -F'|' 'FILENAME == ARGV[1] { a[$1]; print; next } !($1 in a)' "$w/acc.ssh" - \
     || { err "No se pudo escribir users.db"; return 1; }
   awk -F'|' 'FILENAME == ARGV[1] { a[$1]; next } ($1 in a) && $2 ~ /^[0-9]+$/' "$w/acc.ssh" "$s/base/users.exp" > "$w/acc.px"
   db_filter "$PX_DB" awk -F'|' 'FILENAME == ARGV[1] { a[$1]; next } FILENAME == ARGV[2] { print; next } !($1 in a)' \
     "$w/acc.ssh" "$w/acc.px" -
-  awk -F'|' 'NF >= 3 && $1 ~ /^[a-z_][a-z0-9_-]*$/ && $2 ~ /^[0-9a-fA-F-]+$/ && $3 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/' \
+  awk -F'|' 'NF >= 3 && $1 ~ /^[a-z_][a-z0-9_-]*$/ && $2 ~ /^[0-9a-fA-F-]+$/ && $3 ~ /^([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|-)$/' \
     "$s/base/v2ray.db" > "$w/acc.v2"
   db_filter "$V2DB" awk -F'|' 'FILENAME == ARGV[1] { a[$1]; print; next } !($1 in a)' "$w/acc.v2" - \
     || { err "No se pudo escribir v2ray.db"; return 1; }
@@ -6418,6 +10219,10 @@ bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD
       info "Aplicando la configuracion a los servicios..."
       [[ $ban0 != "$ban1" ]] && cfg_ssh
       for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon; do apply_proto "$k"; done
+      if veil_installed; then                    # el disfraz VEIL toma la clave y la ventana de la copia
+        [[ $(veil_win) == "$vw" ]] || veil_fw_open "$(veil_win)"
+        veil_fallback_sync; veil_client; svc_restart "$VEIL_UNIT"
+      fi
     elif [[ -f $V2CFG ]] && v2_test; then
       systemctl try-restart v2ray >/dev/null 2>&1
     fi
@@ -6597,7 +10402,7 @@ data_check() {   # base de cuentas y cuentas del sistema en orden; si no, ofrece
   fi
   # b) cuentas vigentes de users.db que no existen en el sistema (sistema reinstalado o borradas a mano)
   if [[ -s $PX_DB ]]; then while IFS='|' read -r u t; do PXT[$u]=$t; done < "$PX_DB"; fi
-  while IFS='|' read -r u p e l; do
+  while IFS='|' read -r u p e l || [[ -n $u ]]; do
     [[ $u =~ ^[a-z_][a-z0-9_-]{0,31}$ && $e =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && -z ${SYS[$u]:-} ]] || continue
     [[ $e > $today ]] || continue                                  # vencida: vps-cleanup la quita sola
     t=${PXT[$u]:-}; [[ $t =~ ^[0-9]+$ ]] && (( t <= now )) && continue   # prueba ya vencida
@@ -6797,12 +10602,18 @@ upd_refresh() {   # [wait]  ->  si toca, revisa GitHub en segundo plano; "wait" 
 }
 
 upd_pending() {   # 0 si lo publicado en GitHub es distinto de lo instalado (lee lo guardado: sin red)
-  local rsum='' rver='' csum cur
+  local rsum='' rver='' csum='' cur='' f=$RUN_DIR/bin.sum
   [[ -s $UPD_AVAIL ]] && read -r rsum rver < "$UPD_AVAIL"
   [[ $rsum =~ ^[0-9a-f]{64}$ ]] || return 1
-  csum=$(sha256sum "$PANEL_BIN" 2>/dev/null | cut -d' ' -f1)
+  # huella y version de lo instalado: se calculan una vez y se guardan con la misma fecha que el archivo
+  if [[ -s $f && ! $f -nt $PANEL_BIN && ! $f -ot $PANEL_BIN ]]; then read -r csum cur < "$f"
+  elif [[ -f $PANEL_BIN ]] && run_dir; then
+    touch -r "$PANEL_BIN" "$f.$$" 2>/dev/null
+    csum=$(sha256sum "$PANEL_BIN" 2>/dev/null | cut -d' ' -f1); cur=$(ver_of "$PANEL_BIN")
+    { printf '%s %s\n' "$csum" "$cur" > "$f.tmp$$" && touch -r "$f.$$" "$f.tmp$$" && mv -f "$f.tmp$$" "$f"; } 2>/dev/null
+    rm -f "$f.$$" "$f.tmp$$"
+  fi
   [[ -n $csum && $csum != "$rsum" ]] || return 1               # igual a lo instalado (o no hay panel instalado)
-  cur=$(ver_of "$PANEL_BIN")
   if [[ $rver =~ ^[0-9][0-9.]*$ && $cur =~ ^[0-9][0-9.]*$ ]] && ver_lt "$rver" "$cur"; then
     return 1                                                   # lo publicado es una version anterior
   fi
@@ -7074,10 +10885,9 @@ udp_excl() {   # puertos UDP que udp-custom NO debe capturar (DNS, SlowDNS, Open
   printf '%s\n' "${e[@]}" | sort -un | paste -sd, -
 }
 
-# UDP Custom escucha en un puerto que el kernel tambien reparte a las conexiones salientes (por
-# defecto, de 32768 a 60999). Con miles de sockets de BadVPN, uno puede quedarse con el justo cuando
-# UDP Custom se reinicia, y entonces no arranca ("address already in use") hasta que ese socket se
-# cierra. Apartar el puerto impide que el kernel lo entregue; escuchar en el sigue igual.
+# Varios protocolos escuchan en puertos que el kernel tambien reparte a las conexiones salientes. Con miles de sockets de
+# BadVPN, uno puede quedarse con el puerto justo cuando el servicio se reinicia, y entonces no arranca ("address already in
+# use") hasta que ese socket se cierra. Apartarlos impide que el kernel los entregue; escuchar en ellos sigue igual.
 puerto_en_lista() {   # puerto lista("53,36712-36715")  ->  0 si la lista lo incluye
   local r a b
   local -a rs
@@ -7090,26 +10900,37 @@ puerto_en_lista() {   # puerto lista("53,36712-36715")  ->  0 si la lista lo inc
   return 1
 }
 
-udp_reserve() {   # aparta el puerto de UDP Custom ahora y en cada arranque (conserva los ya apartados)
-  local cur
-  [[ $PORT_UDP =~ ^[0-9]+$ ]] || return 0
-  cur=$(sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null) || return 0
-  puerto_en_lista "$PORT_UDP" "$cur" || cur=${cur:+$cur,}$PORT_UDP
-  if ! sysctl -qw "net.ipv4.ip_local_reserved_ports=$cur" >> "$LOG" 2>&1; then
-    logln "no se pudo apartar el puerto $PORT_UDP (el proveedor no lo permite)"; return 0
+udp_reserve() {   # aparta los puertos del panel ahora y en cada arranque (conserva los ya apartados)
+  local f=/proc/sys/net/ipv4/ip_local_reserved_ports cur new k p w='' V
+  [[ -r $f ]] || return 0
+  cur=$(< "$f"); new=$cur
+  for k in "${PORT_KEYS[@]}"; do
+    svc_port_v "$k"; p=$V
+    [[ $p =~ ^[0-9]+$ ]] && (( p >= 1024 )) || continue
+    puerto_en_lista "$p" "$new" || new=${new:+$new,}$p
+    [[ $k == psiphon ]] && { puerto_en_lista "$(( p + 1 ))" "$new" || new=${new:+$new,}$(( p + 1 )); }
+  done
+  veil_installed && w=$(veil_win) && [[ $w =~ ^[0-9]+-[0-9]+$ ]] && ! puerto_en_lista "${w%-*}" "$new" && new=${new:+$new,}$w
+  [[ $new == "$cur" && -s $UDP_RESERVA ]] && return 0
+  if ! sysctl -qw "net.ipv4.ip_local_reserved_ports=$new" >> "$LOG" 2>&1; then
+    logln "no se pudieron apartar los puertos del panel (el proveedor no lo permite)"; return 0
   fi
-  printf '%s\n' '# VPS PANEL: puerto de UDP Custom apartado (ninguna conexion saliente lo puede ocupar)' \
-    "net.ipv4.ip_local_reserved_ports = $cur" > "$UDP_RESERVA" 2>/dev/null
+  printf '%s\n' '# VPS PANEL: puertos de los protocolos apartados (ninguna conexion saliente los puede ocupar)' \
+    "net.ipv4.ip_local_reserved_ports = $new" > "$UDP_RESERVA" 2>/dev/null
   return 0
 }
 
 conf_udp() {   # configuracion y servicio de UDP Custom con el puerto actual
-  local dir=/etc/udp-custom rc
+  local dir=/etc/udp-custom rc r w=32
+  # Ventanas de recepcion: lo que cada cliente puede tener en vuelo HACIA el VPS, y es RAM del VPS. 32 y 80 MB por cliente
+  # agotan un VPS pequeno con unas decenas de subidas; 8 y 20 MB siguen dando mas de 300 Mbps de subida con 200 ms.
+  r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
+  if (( r < 900 )); then w=4; elif (( r < 3500 )); then w=8; elif (( r < 8000 )); then w=16; fi
   cat > "$dir/config.json" <<EOF
 {
   "listen": ":$PORT_UDP",
-  "stream_buffer": 33554432,
-  "receive_buffer": 83886080,
+  "stream_buffer": $(( w * 1048576 )),
+  "receive_buffer": $(( w * 5 / 2 * 1048576 )),
   "auth": { "mode": "passwords" }
 }
 EOF
@@ -7118,6 +10939,7 @@ EOF
   # se limpian antes de cada inicio y al detenerlo, asi no capturan puertos de otros servicios.
   mkunit udp-custom "UDP Custom" "$dir/udp-custom server -exclude $(udp_excl)" \
     "WorkingDirectory=$dir
+$(go_env 45)
 ExecStartPre=-/usr/local/bin/vps-fw udpclean $PORT_UDP
 ExecStopPost=-/usr/local/bin/vps-fw udpclean $PORT_UDP"
   fw_sync
@@ -7128,11 +10950,11 @@ ExecStopPost=-/usr/local/bin/vps-fw udpclean $PORT_UDP"
 
 show_ports_plan() {
   section "PUERTOS A USAR"
-  cols "1:$(pcell DROPBEAR "$PORT_DROPBEAR")"  "21:$(pcell SSL "$PORT_SSL")"
-  cols "1:$(pcell WEBSOCKET "$PORT_WS")"       "21:$(pcell SQUID "$PORT_SQUID")"
-  cols "1:$(pcell V2RAY "$PORT_V2RAY")"        "21:$(pcell BADVPN "$PORT_BADVPN")"
-  cols "1:$(pcell UDPCUSTOM "$PORT_UDP")"      "21:$(pcell "SOCKS PY" "$PORT_SOCKS")"
-  cols "1:$(pcell WS-EPRO "$PORT_WSEPRO")"     "21:$(pcell "OVPN UDP" "$PORT_OVPNUDP")"
+  prow DROPBEAR "$PORT_DROPBEAR"  SSL "$PORT_SSL"
+  prow WEBSOCKET "$PORT_WS"       SQUID "$PORT_SQUID"
+  prow V2RAY "$PORT_V2RAY"        BADVPN "$PORT_BADVPN"
+  prow UDPCUSTOM "$PORT_UDP"      "SOCKS PY" "$PORT_SOCKS"
+  prow WS-EPRO "$PORT_WSEPRO"     "OVPN UDP" "$PORT_OVPNUDP"
 }
 
 install_all_plan() {   # "ya instalados" "se instalaran" sin_tun  ->  lo que se instala y lo que no se toca
@@ -7218,9 +11040,9 @@ show_ssh_info() { # usuario clave expira limite [texto del vencimiento] [titulo]
   field "CONEXIONES:" "$4"
   field "EXPIRA EN:" "${5:-${3:8:2}/${3:5:2}/${3:0:4}}"
   section "PUERTOS"
-  cols "1:$(pcell SSH "$SSH_PORT")"     "21:$(pcell DROPBEAR "$PORT_DROPBEAR")"
-  cols "1:$(pcell SSL "$PORT_SSL")"     "21:$(pcell WEBSOCKET "$PORT_WS")"
-  cols "1:$(pcell SQUID "$PORT_SQUID")" "21:$(pcell UDPCUSTOM "$PORT_UDP")"
+  prow SSH "$SSH_PORT"     DROPBEAR "$PORT_DROPBEAR"
+  prow SSL "$PORT_SSL"     WEBSOCKET "$PORT_WS"
+  prow SQUID "$PORT_SQUID" UDPCUSTOM "$PORT_UDP"
   line_eq
   field "UDPGW:" "127.0.0.1:$PORT_BADVPN" "$GRN"
   printf ' %sPAYLOAD WS:%s\n' "$BLU" "$RST"
@@ -7241,7 +11063,7 @@ ssh_online() {
   done < <(/usr/local/bin/vps-sessions 2>/dev/null)
   printf '%s %-20s %s%s\n' "$LYE" USUARIO CONEXIONES "$RST"
   line_dash
-  while IFS='|' read -r u p e l; do
+  while IFS='|' read -r u p e l || [[ -n $u ]]; do
     [[ -n $u ]] || continue
     n=${N[$u]:-0}
     if (( n > 0 )); then printf ' %s%-20s%s %s%s%s\n' "$WHT" "$u" "$RST" "$GRN" "$n" "$RST"; tot=$(( tot + n )); fi
@@ -7286,7 +11108,9 @@ menu_ssh() {
 v2_create() {
   v2_need || return 1
   local n d id exp
-  menu_end1 VOLVER "$BTN_REDW"
+  v2_sync                                         # tambien las creadas fuera del panel
+  acct_table "$V2DB"                              # las cuentas que ya existen, como en NUEVO USUARIO SSH
+  menu_end VOLVER "$BTN_REDW"
   rd0 "NOMBRE DE LA CUENTA: " n || return 3
   [[ -n $n ]] || return 3
   valid_name "$n" || { err "Nombre invalido (3-31 caracteres: a-z 0-9 _ -)"; return 1; }
@@ -7295,10 +11119,7 @@ v2_create() {
   [[ $d =~ ^[0-9]+$ ]] || { err "Dias invalidos"; return 1; }
   id=$(cat /proc/sys/kernel/random/uuid)
   exp=$(date -d "+$d days" +%F)
-  v2_edit --arg id "$id" --arg em "$n" \
-    '.inbounds[0].settings.clients += [{"id":$id,"alterId":0,"email":$em}]' || return 1
-  db_add "$V2DB" "$n|$id|$exp" || { err "No se pudo guardar la cuenta en v2ray.db"; return 1; }
-  systemctl restart v2ray
+  /usr/local/bin/vps-v2user crea "$n" "$id" "$exp" >> "$LOG" 2>&1 || { err "No se pudo guardar la cuenta en v2ray.db"; return 1; }
   cls
   title "CUENTA V2RAY CREADA CON EXITO!" "$GRN"
   field "CUENTA:" "$n"
@@ -7313,16 +11134,21 @@ v2_create() {
 }
 
 v2_list() {
-  local n id e c=0 d col now
+  local n id e c=0 d col now l
   printf -v now '%(%s)T' -1
-  while IFS='|' read -r n id e; do
+  v2_sync
+  exec {l}< <(awk -F'|' '$1 != ""' "$V2DB" | v2_links)
+  while IFS='|' read -r n id e || [[ -n $n ]]; do
     [[ -n $n ]] || continue
+    e=${e%$'\r'}
     days_left "$e" "$now"; d=$DL
     if (( d < 0 )); then col=$RED; else col=$GRN; fi
-    printf ' %s%s%s   %sEXPIRA%s %s%s%s\n' "$WHT" "$n" "$RST" "$BLU" "$RST" "$col" "${e:8:2}/${e:5:2}/${e:0:4}" "$RST"
-    printf ' %s\n\n' "$(v2_link "$n" "$id")"
+    if [[ $e == *[0-9]* ]]; then d="${e:8:2}/${e:5:2}/${e:0:4}"; else d='--/--/----'; fi
+    printf ' %s%s%s   %sEXPIRA%s %s%s%s\n' "$WHT" "$n" "$RST" "$BLU" "$RST" "$col" "$d" "$RST"
+    IFS= read -r d <&"$l"; printf ' %s\n\n' "$d"
     c=$(( c + 1 ))
   done < "$V2DB"
+  exec {l}<&-
   (( c )) || echo " (sin cuentas)"
   printf ' %sTOTAL: %d%s\n' "$BLU" "$c" "$RST"
 }
@@ -7358,10 +11184,10 @@ pget() { local v=${PVAR[$1]}; printf '%s' "${!v}"; }
 
 proto_installed() {
   case $1 in
-    openvpn)   [[ -n $(ovpn_conf_file) ]] ;;
+    openvpn)   [[ -f $OVPN_DIR/server.conf || -f /etc/openvpn/server.conf ]] ;;
     ovpnudp)   [[ -f $OVPN_DIR/server-udp.conf ]] ;;
     wireguard) [[ -f $WG_CONF ]] ;;
-    *)         systemctl cat "${SVC[$1]}" >/dev/null 2>&1 ;;
+    *)         unit_file "${SVC[$1]}" ;;
   esac
 }
 
@@ -7389,9 +11215,10 @@ load_ports() {   # lee /etc/vpspanel/ports.conf validando cada linea
     done < "$BASE/ports.conf"
   fi
   # OpenVPN y WireGuard: manda el puerto que tiene su configuracion real
-  [[ -n $(ovpn_conf_file) ]] && PORT_OVPN=$(ovpn_port)
-  [[ -f $OVPN_DIR/server-udp.conf ]] && PORT_OVPNUDP=$(ovpnudp_port)
-  [[ -f $WG_CONF ]] && PORT_WG=$(wg_port)
+  local V
+  ovpn_port_v; PORT_OVPN=$V
+  ovpnudp_port_v; PORT_OVPNUDP=$V
+  wg_port_v; PORT_WG=$V
   return 0
 }
 
@@ -7440,10 +11267,17 @@ port_set() { printf -v "${PVAR[$1]}" '%s' "$2"; save_ports; }
 v2_tune() {
   local t rc=1
   [[ -f $V2CFG ]] && command -v jq >/dev/null 2>&1 || return 1
-  jq -e '.log.access != null and .policy != null' "$V2CFG" >/dev/null 2>&1 && return 1
+  if [[ -n ${RAM_NEW:-} ]] && ! jq -e --argjson b "$(v2_buf)" '.policy.levels["0"].bufferSize == $b' "$V2CFG" >/dev/null 2>&1; then
+    v2_edit --argjson b "$(v2_buf)" '.policy.levels["0"].bufferSize = $b' && rc=0
+  fi
+  jq -e '.log.access != null and .policy.levels["0"].bufferSize != null and (.api != null or .routing != null)' "$V2CFG" >/dev/null 2>&1 && return $rc
   t=$(mktemp --suffix=.json) || return 1
-  if jq '.log.access //= "none" | .policy //= {"levels":{"0":{"connIdle":900,"uplinkOnly":5,"downlinkOnly":10}}}' \
-       "$V2CFG" > "$t" 2>/dev/null && [[ -s $t ]] && V2CFG=$t v2_test >/dev/null 2>&1; then
+  if jq --argjson b "$(v2_buf)" '.log.access //= "none" | .policy //= {"levels":{"0":{"connIdle":900,"uplinkOnly":5,"downlinkOnly":10}}}
+         | .policy.levels["0"].bufferSize //= $b
+         | if .api == null and .routing == null then .api = {"tag":"api","services":["HandlerService"]}
+             | .routing = {"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]} | .inbounds[0].tag = "vmess"
+             | .inbounds += [{"tag":"api","listen":$s,"protocol":"dokodemo-door","settings":{"address":"127.0.0.1","network":"unix"}}]
+           else . end' --arg s "$V2API" "$V2CFG" > "$t" 2>/dev/null && [[ -s $t ]] && V2CFG=$t v2_test >/dev/null 2>&1; then
     cat "$t" > "$V2CFG" && rc=0                           # cat: conserva permisos
   fi
   rm -f "$t"
@@ -7678,29 +11512,28 @@ menu_view() {   # mostrar u ocultar partes de la pantalla principal
 }
 
 # Celdas de la pantalla de preparacion del sistema (dos columnas, como la referencia)
-scell() {   # numero texto [clave de protocolo]  ->  " [1]> TEXTO         [ON]"
-  local st=''
-  [[ -n ${3:-} ]] && st=$(onoff is_on "$3")
-  printf ' %s%4s%s%s>%s %s%-14s%s%s' "$GRN" "[$1]" "$RST" "$RED" "$RST" "$WHT" "$2" "$RST" "$st"
+scell() {   # variable numero texto [clave de protocolo]  ->  " [1]> TEXTO         [ON]"
+  local ST=''
+  [[ -n ${4:-} ]] && onoff is_on "$4"
+  printf -v "$1" ' %s%4s%s%s>%s %s%-14s%s%s' "$GRN" "[$2]" "$RST" "$RED" "$RST" "$WHT" "$3" "$RST" "$ST"
 }
 
-qcell() {   # numero texto [marca]  ->  " [11]> TEXTO  o"  (la marca va en la columna del estado)
-  local pad
-  printf ' %s%4s%s%s>%s %s%s%s' "$GRN" "[$1]" "$RST" "$RED" "$RST" "$WHT" "$2" "$RST"
-  if [[ -n ${3:-} ]]; then
-    pad=$(( 14 - ${#2} )); (( pad < 1 )) && pad=1
-    printf '%*s%s' "$pad" '' "$3"
+qcell() {   # variable numero texto [comando [args]]  ->  " [11]> TEXTO  o"  (con comando: marca verde o roja en la columna del estado)
+  local v=$1 n=$2 t=$3 pad=14 m
+  shift 3
+  if (( $# )); then
+    if "$@"; then m=$GRN$MK_ON$RST; else m=$RED$MK_OFF$RST; fi
+    pad=$(( 14 - ${#t} )); (( pad < 1 )) && pad=1
+    printf -v m '%*s%s' "$pad" '' "$m"
   fi
+  printf -v "$v" ' %s%4s%s%s>%s %s%s%s%s' "$GRN" "[$n]" "$RST" "$RED" "$RST" "$WHT" "$t" "$RST" "${m:-}"
 }
+qrow() { cols "0:$1" "26:$2"; }
 
-swap_on() { swapon --show --noheadings 2>/dev/null | grep -q .; }
-
-mark() {   # comando [args]  ->  marca verde (activo) o roja (inactivo)
-  if "$@"; then printf '%s%s%s' "$GRN" "$MK_ON" "$RST"; else printf '%s%s%s' "$RED" "$MK_OFF" "$RST"; fi
-}
+swap_on() { local l=''; { read -r l; read -r l; } < /proc/swaps; [[ -n $l ]]; }     # la primera linea son los titulos
 
 menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y configuraciones rapidas
-  local o i h n
+  local o i h n a b ST
   while :; do
     svc_snapshot
     cls
@@ -7709,31 +11542,31 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
     section "MENU DE PROTOCOLOS"
     n=$MENU_N; h=$(( (n + 1) / 2 ))                  # izquierda 1..h, derecha h+1..n
     for (( i = 0; i < h; i++ )); do
-      if (( i + h < n )); then
-        cols "0:$(scell $(( i + 1 )) "${PROTO_NAMES[i]}" "${PROTO_KEYS[i]}")" \
-             "26:$(scell $(( i + h + 1 )) "${PROTO_NAMES[i + h]}" "${PROTO_KEYS[i + h]}")"
-      else                                           # ultima fila: el hueco de la derecha es de OPENVPN UDP
-        cols "0:$(scell $(( i + 1 )) "${PROTO_NAMES[i]}" "${PROTO_KEYS[i]}")" \
-             "26:$(scell 30 "OPENVPN UDP" ovpnudp)"
-      fi
+      scell a $(( i + 1 )) "${PROTO_NAMES[i]}" "${PROTO_KEYS[i]}"
+      if (( i + h < n )); then scell b $(( i + h + 1 )) "${PROTO_NAMES[i + h]}" "${PROTO_KEYS[i + h]}"
+      else scell b 30 "OPENVPN UDP" ovpnudp; fi      # ultima fila: el hueco de la derecha es de OPENVPN UDP
+      qrow "$a" "$b"
     done
     section "CONFIGURACIONES RAPIDAS"
-    cols "0:$(qcell 14 'CAMBIAR PUERTOS')"      "26:$(qcell 19 'LIMPIAR CACHE/LOGS')"
-    cols "0:$(qcell 15 'RESTAURAR PUERTOS')"    "26:$(qcell 20 'CONFIGURAR IP DNS')"
-    cols "0:$(qcell 16 'BANNER SSH')"           "26:$(qcell 21 'GEN DOMI/CERT-SSL' "$(mark test -s "$DOMAIN_F")")"
-    cols "0:$(qcell 17 'OPTIMIZAR RED' "$(mark netopt_on)")" "26:$(qcell 22 'CLAVE Y ACCESO ROOT')"
-    cols "0:$(qcell 18 'MEMORIA SWAP' "$(mark swap_on)")" "26:$(qcell 23 'REINICIAR SERVICIOS')"
+    qcell a 14 'CAMBIAR PUERTOS';          qcell b 19 'LIMPIAR CACHE/LOGS';                      qrow "$a" "$b"
+    qcell a 15 'RESTAURAR PUERTOS';        qcell b 20 'CONFIGURAR IP DNS';                       qrow "$a" "$b"
+    qcell a 16 'BANNER SSH';               qcell b 21 'GEN DOMI/CERT-SSL' test -s "$DOMAIN_F";   qrow "$a" "$b"
+    qcell a 17 'OPTIMIZAR RED' netopt_on;  qcell b 22 'CLAVE Y ACCESO ROOT';                     qrow "$a" "$b"
+    qcell a 18 'MEMORIA SWAP' swap_on;     qcell b 23 'REINICIAR SERVICIOS';                     qrow "$a" "$b"
     line_eq
     item 24 "NOMBRE DEL VPS"  "$DBL"
     item 25 "VISTA DEL PANEL" "$BLU"
     line_eq
+    onoff autostart_on
     printf ' %s%4s%s %s>%s    %s VOLVER %s        %s%4s%s %s>%s %sAUTO-INICIAR%s %s\n' \
       "$GRN" "[0]" "$RST" "$RED" "$RST" "$BTN_RED" "$RST" \
-      "$GRN" "[26]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$(onoff autostart_on)"
+      "$GRN" "[26]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$ST"
+    onoff autodel_on
     printf ' %26s%s%4s%s %s>%s %sAUTO-ELIMINAR%s %s\n' '' \
-      "$GRN" "[27]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$(onoff autodel_on)"
+      "$GRN" "[27]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$ST"
+    onoff watchdog_on
     printf ' %26s%s%4s%s %s>%s %sAUTO-REPARAR%s %s\n' '' \
-      "$GRN" "[28]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$(onoff watchdog_on)"
+      "$GRN" "[28]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$ST"
     line_eq
     SVC_ON=()
     ask o || return
@@ -7766,11 +11599,12 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
 }
 
 # ---------------------------------- Menu ------------------------------
-fmt_mb() {   # MB -> 1.9Gi / 186Mi (redondeado como "free -h")
-  local m=$1 t
-  if (( m >= 1024 )); then t=$(( (m * 10 + 512) / 1024 )); printf '%d.%dGi' $(( t / 10 )) $(( t % 10 ))
-  else printf '%dMi' "$m"; fi
+fmt_mb_v() {   # variable MB -> 1.9Gi / 186Mi (redondeado como "free -h")
+  local m=$2 t
+  if (( m >= 1024 )); then t=$(( (m * 10 + 512) / 1024 )); printf -v "$1" '%d.%dGi' $(( t / 10 )) $(( t % 10 ))
+  else printf -v "$1" '%dMi' "$m"; fi
 }
+fmt_mb() { local x; fmt_mb_v x "$1"; printf '%s' "$x"; }
 
 sys_stats() {   # llena las variables de CPU y RAM que muestra header()
   local l1 a b c d mt=0 mu=0 mf=0 p
@@ -7779,7 +11613,7 @@ sys_stats() {   # llena las variables de CPU y RAM que muestra header()
   l1=${l1/./}; [[ $l1 =~ ^[0-9]+$ ]] || l1=0                  # carga en centesimas
   CPU_P=$(( 10#$l1 / CPU_N )); (( CPU_P > 100 )) && CPU_P=100
   while read -r a b c d _; do [[ $a == Mem: ]] && { mt=$b; mu=$c; mf=$d; }; done < <(free -m)
-  RAM_T=$(fmt_mb "$mt"); RAM_U=$(fmt_mb "$mu"); RAM_F=$(fmt_mb "$mf")
+  fmt_mb_v RAM_T "$mt"; fmt_mb_v RAM_U "$mu"; fmt_mb_v RAM_F "$mf"
   p=$(( mt > 0 ? (mu * 20000 / mt + 1) / 2 : 0 ))            # porcentaje con 2 decimales
   printf -v RAM_P '%d.%02d' $(( p / 100 )) $(( p % 100 ))
 }
@@ -7790,36 +11624,35 @@ declare -A SHOW_LABEL=([badvpn]=BADVPN [dropbear]=DROPBEAR [ssh]=SSH [ssl]=SSL [
                        [socks]="SOCKS PY" [wsepro]=WS-EPRO [udp]=UDPCUSTOM [squid]=SQUID [slowdns]=SLOWDNS
                        [openvpn]=OPENVPN [ovpnudp]="OPENVPN UDP" [wireguard]=WIREGUARD [psiphon]=PSIPHON)
 
-svc_port() {   # clave -> puerto que se muestra (openvpn, ovpnudp y wireguard lo leen de su configuracion)
+svc_port_v() {   # clave -> V = puerto que se muestra (openvpn, ovpnudp y wireguard lo leen de su configuracion)
   case $1 in
-    ssh)       echo "$SSH_PORT" ;;
-    openvpn)   ovpn_port ;;
-    ovpnudp)   ovpnudp_port ;;
-    wireguard) wg_port ;;
-    *)         pget "$1" ;;
+    ssh)       V=$SSH_PORT ;;
+    openvpn)   ovpn_port_v ;;
+    ovpnudp)   ovpnudp_port_v ;;
+    wireguard) wg_port_v ;;
+    *)         V=${PVAR[$1]}; V=${!V} ;;
   esac
 }
+svc_port() { local V; svc_port_v "$1"; printf '%s\n' "$V"; }
 
 ports_block() {   # puertos de los servicios activos: ETIQUETA: puerto, en dos columnas
-  local k p n=0 left=''
+  local k p n=0
+  local -a left=()
   for k in "${SHOW_KEYS[@]}"; do
     is_on "$k" || continue
-    p=$(svc_port "$k"); p=${p:--}
-    if (( n % 2 == 0 )); then
-      left=$(pcell "${SHOW_LABEL[$k]}" "$p")
-    else
-      cols "1:$left" "21:$(pcell "${SHOW_LABEL[$k]}" "$p")"
-    fi
+    svc_port_v "$k"; p=${V:--}
+    if (( n % 2 == 0 )); then left=("${SHOW_LABEL[$k]}" "$p")
+    else prow "${left[@]}" "${SHOW_LABEL[$k]}" "$p"; fi
     n=$(( n + 1 ))
   done
-  (( n % 2 )) && cols "1:$left"
+  (( n % 2 )) && prow "${left[@]}"
   (( n > 0 ))   # devuelve 0 solo si hay algo que mostrar
 }
 
 header() {
   local name hoy hora
   printf -v hoy '%(%D)T' -1; printf -v hora '%(%T)T' -1
-  name=$(vps_name)
+  name=''; { IFS= read -r name < "$NAME_F"; } 2>/dev/null
   if is_hidden name || [[ -z $name ]]; then name='VPS PANEL'; fi
   is_hidden server || sys_stats
   svc_snapshot
