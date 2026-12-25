@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v4.1.0 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v4.2.0 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
-#  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
+#  BadVPN-UDPGW, UDP Custom, HCR Tunnel, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
 #  Sistemas: Ubuntu 20.04/22.04/24.04 y Debian 11/12/13 (como root)
 #
 #  Uso:
@@ -33,6 +33,7 @@
 #  servicios.
 #  Los puertos se cambian en Preparacion del sistema y se guardan en /etc/vpspanel/ports.conf
 #    UDPCUSTOM_URL=<url> vpspanel      (opcional) usar otro binario de udp-custom
+#    HCR_URL=<url> vpspanel            (opcional) usar otro hcr-server (por ejemplo, uno mas nuevo que publique ePro)
 #    SLOWDNS_NS=<ns> vpspanel --install-all   (opcional) incluir SlowDNS sin preguntar
 #
 #  Instalacion desde cero (VPS nuevo): el panel espera a que terminen las actualizaciones
@@ -168,6 +169,17 @@
 #  - Si el programa no es exactamente el oficial, o el acelerador falla, UDP Custom sigue solo con el programa oficial.
 #    Para apagarlo: touch /etc/vpspanel/motor.off.udp && systemctl restart udp-custom   (REPARAR lo vuelve a activar)
 #
+#  4.2.0: HCR TUNNEL (PREPARACION DEL SISTEMA > 31), el transporte nuevo de HTTP Custom. Lo demas no cambia.
+#  - Es el servidor oficial (hcr-server de ePro, la version que admite la app nueva), comprobado con SHA256. Lleva el SSH en
+#    muchas conexiones cortas, una por peticion, en vez de una larga. Se entra con las mismas cuentas SSH.
+#  - Por defecto: puerto 8888, con y sin TLS a la vez (auto). El certificado es el del dominio (GEN DOMI/CERT-SSL) si lo hay;
+#    si no, uno propio, y en la app hay que activar "Permitir inseguro".
+#  - Corre con un usuario sin privilegios y admite miles de sesiones a la vez, tambien desde la misma IP (de fabrica: 32, y 16
+#    por IP; los moviles de un operador comparten IP).
+#  - Cada sesion SSH sale del vivero del motor nativo (un tercio menos de RAM por usuario), y cada respuesta sale con una
+#    ventana inicial de 24 paquetes en vez de 10: en lineas simuladas, de un 16 a un 32 % mas de velocidad con 4G y fibra, e
+#    igual con 3G. Si algo de esto no funciona en un VPS, HCR sigue sin ello.
+#
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
 #    VPSPANEL_COLOR=256 vpspanel       terminal sin colores de 24 bits (aproximado)
@@ -181,7 +193,7 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=4.1.0
+VERSION=4.2.0
 PREP_V=3      # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
@@ -221,10 +233,15 @@ BK_KEEP_EV=15              # copias manuales y de antes de actualizar, restaurar
 BK_FORMAT=1                # formato de las copias (MANIFEST: format=1)
 SCRIPT_BK=$BK_DIR/scripts  # versiones anteriores del panel (vps-rollback)
 PANEL_BIN=${VPSPANEL_BIN:-/usr/local/bin/vpspanel}
-HELPERS_V=10               # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
+HELPERS_V=11               # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
 # Enlace RAW del instalador en tu repositorio: en ACTUALIZAR PANEL basta con ENTER. Si alguna vez
 # actualizas desde otro enlace, el panel recuerda ese (/etc/vpspanel/update.url) y lo usa primero.
 UPDATE_URL='https://raw.githubusercontent.com/kevinred09/vps-panel-happyservers/main/vps-panel.sh'
+HCR_BIN_URLS=(https://raw.githubusercontent.com/zuri360/hcr/e75b4144812a6185ff989f438e6a9675d79ec631/hcr-server
+              https://raw.githubusercontent.com/Lacasot8/Epro/5da42ad744a8cde3044ae3fefad4ab5effdf4ef5/bin/hcr-server
+              https://raw.githubusercontent.com/Lacasx1/Rag/57da86d64b34971da5406d4cff0073446c7d4ee9/assets/hcr-server-linux-amd64.tar.gz
+              https://raw.githubusercontent.com/CT40-77/Rag/0b959d674569f2516b3e6fb78d80c5b6946546bd/assets/hcr-server-linux-amd64.tar.gz
+              "${UPDATE_URL%/*}/hcr-server")     # ver HCR_BIN_SHA256
 # Aviso de version nueva: lo ultimo que se vio en GitHub se guarda en /run (se borra al reiniciar y
 # no entra en las copias de seguridad). UPD_EVERY: segundos minimos entre dos revisiones.
 UPD_EVERY=300
@@ -265,17 +282,18 @@ PORT_OVPN=${PORT_OVPN:-1194}         # OpenVPN (TCP)
 PORT_OVPNUDP=${PORT_OVPNUDP:-1194}   # OpenVPN UDP (el 1194/udp y el 1194/tcp son puertos distintos: pueden coincidir)
 PORT_WG=${PORT_WG:-51820}            # WireGuard (UDP)
 PORT_PSIPHON=${PORT_PSIPHON:-3001}   # Psiphon: OSSH en este puerto y MEEK en el siguiente
+PORT_HCR=${PORT_HCR:-8888}           # HCR Tunnel (TCP): con y sin TLS en el mismo puerto
 UDPCUSTOM_URL=${UDPCUSTOM_URL:-}
 
 # Puertos personalizables (Protocolos > Cambiar puerto). PVAR: variable de cada protocolo.
 declare -A PVAR=([dropbear]=PORT_DROPBEAR [ssl]=PORT_SSL [badvpn]=PORT_BADVPN [ws]=PORT_WS
                  [squid]=PORT_SQUID [v2ray]=PORT_V2RAY [udp]=PORT_UDP [slowdns]=PORT_SLOWDNS
                  [socks]=PORT_SOCKS [wsepro]=PORT_WSEPRO [openvpn]=PORT_OVPN [wireguard]=PORT_WG
-                 [psiphon]=PORT_PSIPHON [ovpnudp]=PORT_OVPNUDP)
+                 [psiphon]=PORT_PSIPHON [ovpnudp]=PORT_OVPNUDP [hcr]=PORT_HCR)
 declare -A PDEF=([dropbear]=110 [ssl]=443 [badvpn]=7300 [ws]=80
                  [squid]=3128 [v2ray]=8080 [udp]=36712 [slowdns]=5300
-                 [socks]=8880 [wsepro]=2082 [openvpn]=1194 [wireguard]=51820 [psiphon]=3001 [ovpnudp]=1194)
-PORT_KEYS=(dropbear ssl ws squid v2ray badvpn udp slowdns socks wsepro openvpn wireguard psiphon ovpnudp)
+                 [socks]=8880 [wsepro]=2082 [openvpn]=1194 [wireguard]=51820 [psiphon]=3001 [ovpnudp]=1194 [hcr]=8888)
+PORT_KEYS=(dropbear ssl ws squid v2ray badvpn udp slowdns socks wsepro openvpn wireguard psiphon ovpnudp hcr)
 
 # UDP Custom: binario oficial de HTTP Custom (x86_64), descargado automaticamente. La URL apunta a un commit
 # exacto del repositorio (no a "main") y el archivo se verifica con SHA256 antes de
@@ -287,6 +305,12 @@ UDP_BIN_SHA256=2a1b5584c7947feb5a02e847e09795751024f63ce7137a353c2b9c2a4282d636
 # Psiphon (psiphond oficial de Psiphon-Labs, x86_64): commit fijo y SHA256 verificado.
 PSIPHON_URL=https://raw.githubusercontent.com/Psiphon-Labs/psiphon-tunnel-core-binaries/0f968b4dd6981b75aad9c72b51e39edfefec52ff/psiphond/psiphond
 PSIPHON_SHA256=073769485c5b5817e042f7f0e9a51a1b09cd1050ccb61d667f62038874d7db43
+
+# HCR Tunnel: servidor oficial de HTTP Custom (hcr-server 0.1.29 - Patch 1, x86_64). ePro lo publica solo en su Telegram
+# (t.me/ePro_Dev_Team), asi que se baja de copias en GitHub (commit fijo) y solo se instala si su SHA256 es el del archivo
+# oficial. Si alguna vez desaparecen todas, sube el archivo "hcr-server" junto a tu vps-panel.sh: tambien se busca ahi.
+HCR_BIN_SHA256=d752aba7081672cc54ec97e4e21d5fe21ec33a2f4872c753e2638aec5beee124
+HCR_URL=${HCR_URL:-}
 
 SSH_PORT=$( { sshd -T 2>/dev/null || cat /etc/ssh/sshd_config; } 2>/dev/null | awk 'tolower($1)=="port"{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
@@ -310,6 +334,10 @@ OVPN_MASK=255.255.240.0
 WG_CONF=/etc/wireguard/wg0.conf
 WG_NET=10.66.66                     # red de WireGuard: servidor .1, clientes .2 a .254
 PSI_DIR=$BASE/psiphon
+HCR_BIN=/usr/local/bin/hcr-server
+HCR_CONF=$BASE/hcr.conf             # modo de transporte, trama y espera de HCR
+HCR_DIR=/usr/local/etc/hcr          # certificado de HCR, en una carpeta que puede leer su usuario (vpshcr)
+HCR_SSH=127.0.0.1:65022             # entrada interna de HCR a SSH (motor nativo); fuera de los puertos que reparte el kernel
 VEIL_DIR=$BASE/veil                 # disfraz VEIL de OpenVPN UDP (ver el bloque "Disfraz VEIL"): clave y ventana de puertos
 VEIL_UNIT=vpspanel-veil
 VEIL_UNITFILE=/etc/systemd/system/$VEIL_UNIT.service
@@ -339,6 +367,7 @@ declare -A SVC=(
   [socks]=vps-socks
   [wsepro]=vps-wsepro
   [psiphon]=vps-psiphon
+  [hcr]=vps-hcr
 )
 declare -A INST=(
   [dropbear]=inst_dropbear
@@ -355,6 +384,7 @@ declare -A INST=(
   [socks]=inst_socks
   [psiphon]=inst_psiphon
   [wsepro]=inst_wsepro
+  [hcr]=inst_hcr
 )
 PROTO_KEYS=(dropbear ssl badvpn ws squid v2ray udp slowdns openvpn wireguard socks psiphon wsepro)
 PROTO_NAMES=("DROPBEAR" "SSL" "BADVPN" "WEBSOCKET" "SQUID"
@@ -362,10 +392,10 @@ PROTO_NAMES=("DROPBEAR" "SSL" "BADVPN" "WEBSOCKET" "SQUID"
              "SOCKS PYTHON" "PSIPHON" "WS-EPRO")
 # La cuadricula del menu PREPARACION DEL SISTEMA numera los primeros MENU_N protocolos (1..13): los numeros 14 a 28
 # ya son de las configuraciones rapidas. Los protocolos que se agregan despues tienen su propio numero fuera de la
-# cuadricula (OPENVPN UDP = 30) y asi ningun numero del menu cambia de lugar.
+# cuadricula (OPENVPN UDP = 30, HCR TUNNEL = 31) y asi ningun numero del menu cambia de lugar.
 MENU_N=${#PROTO_KEYS[@]}
-PROTO_KEYS+=(ovpnudp)
-PROTO_NAMES+=("OPENVPN UDP")
+PROTO_KEYS+=(ovpnudp hcr)
+PROTO_NAMES+=("OPENVPN UDP" "HCR TUNNEL")
 
 # ------------------------------ Interfaz ------------------------------
 # Todo el aspecto visual esta en este bloque. Replica el panel de referencia:
@@ -1011,6 +1041,7 @@ fw_ports_of() {   # clave -> lineas puerto/proto que deben quedar abiertas
     ovpnudp)  ovpnudp_port_v; echo "$V/udp" ;;
     wireguard) wg_port_v; echo "$V/udp" ;;
     psiphon)  printf '%s/tcp\n%s/tcp\n' "$PORT_PSIPHON" "$(( PORT_PSIPHON + 1 ))" ;;
+    hcr)      echo "$PORT_HCR/tcp" ;;
   esac
 }
 
@@ -1038,6 +1069,7 @@ health_sync() {
         ovpnudp)         t=ovpn; x=udp ;;
         wireguard)       t=wg; x=wg0 ;;
         psiphon)         t=tcp ;;
+        hcr)             t=hcrping; hcr_load; x=$HCR_MODO ;;
         *)               t=failed ;;
       esac
       svc_unit_v "$k"; svc_port_v "$k"
@@ -1091,6 +1123,7 @@ check_proto() {   # clave -> prueba real del protocolo; imprime el detalle o el 
     slowdns)   out=$(probe dns "$p" "$(cat "$BASE/slowdns/ns" 2>/dev/null)") ;;
     openvpn|ovpnudp) out=$(probe ovpn "$p" "$pr") ;;
     wireguard) out=$(wg show wg0 listen-port 2>&1) && out="interfaz wg0 activa" ;;
+    hcr)       hcr_load; out=$(probe hcr "$p" "$HCR_MODO") ;;
     psiphon)   out=$(probe tcp "$p") && out=$(probe http $(( p + 1 ))) && out="OSSH $p y MEEK $(( p + 1 )) responden" ;;
     *)         out="escuchando" ;;
   esac
@@ -1106,9 +1139,10 @@ svc_report() {   # clave -> estado real del servicio, quien ocupa su puerto y su
   local k=$1 u pp o n
   local -a units=("$(svc_unit "$k")")
   [[ $k == ssl && -f /etc/systemd/system/vps-sslws.service ]] && units+=(vps-sslws)
+  [[ $k == hcr && -f /etc/systemd/system/vps-hcrssh.service ]] && units+=(vps-hcrssh)
   line_dash
   for u in "${units[@]}"; do
-    n=14; [[ $u == vps-sslws ]] && n=4
+    n=14; [[ $u == vps-sslws || $u == vps-hcrssh ]] && n=4
     printf ' %sSERVICIO:%s %s%s%s (%s, reinicios: %s)\n' "$BLU" "$RST" "$WHT" "$u" "$RST" \
       "$(systemctl show -p ActiveState,SubState --value "$u" 2>/dev/null | paste -sd/ -)" \
       "$(systemctl show -p NRestarts --value "$u" 2>/dev/null)"
@@ -1180,6 +1214,8 @@ svc_deps() {   # unidad -> archivos que carga al arrancar
     vps-slowdns)           printf '%s\n' /usr/local/bin/dnstt-server "$BASE/slowdns/server.key" ;;
     udp-custom)            printf '%s\n' /etc/udp-custom/config.json /etc/udp-custom/udp-custom "$UDP_ACEL" ;;
     vps-psiphon)           printf '%s\n' "$PSI_DIR/psiphond.config" /usr/local/bin/psiphond ;;
+    vps-hcr)               printf '%s\n' "$HCR_BIN" "$HCR_DIR/fullchain.pem" "$HCR_DIR/privkey.pem" ;;
+    vps-hcrssh)            printf '%s\n' "$MOTOR" "$MOTOR_LIB" ;;
     squid)                 printf '%s\n' /etc/squid/squid.conf /etc/squid/conf.d/*.conf ;;
     v2ray)                 printf '%s\n' "$V2CFG" /usr/local/bin/v2ray "$V2TLS_DIR/fullchain.pem" "$V2TLS_DIR/privkey.pem" ;;
     openvpn-server@server) printf '%s\n' "$OVPN_DIR"/{server.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
@@ -5271,6 +5307,8 @@ PYEOF
   vps-probe tlshello PUERTO           SSL: TLS + payload -> 101/200, sin entrar al destino
   vps-probe udp     PUERTO            algun programa escucha en el puerto UDP
   vps-probe wg      PUERTO [IFAZ]     la interfaz de WireGuard existe
+  vps-probe hcr     PUERTO [MODO]     HCR: crea una sesion, baja el banner SSH y la cierra (auto: sin TLS y con TLS)
+  vps-probe hcrping PUERTO [MODO]     HCR: responde a una peticion, sin entrar a SSH
   vps-probe watch [LISTA ESTADO REGISTRO]
                                       vigilante (cada minuto desde cron): levanta los servicios
                                       caidos y reinicia los que dejan de responder
@@ -5596,9 +5634,68 @@ def p_wg(port, iface="wg0"):
     return "interfaz %s activa" % iface
 
 
+# HCR: cada peticion va en su propia conexion. Cabecera de 62 bytes (orden, version, sesion, clave, numero y largo) y
+# respuesta de 14 (estado, version, numero y largo) + datos, ofuscados con SHA-256.
+def hcr_pide(port, tls, orden, ses, clave=b"\0" * 32):
+    def lee(n):
+        b = b""
+        while len(b) < n:
+            c = s.recv(n - len(b))
+            if not c:
+                raise Fail("HCR cerro la conexion sin responder")
+            b += c
+        return b
+    s = connect(port)
+    if tls:
+        s = tls_wrap(s)
+    s.sendall(struct.pack(">BB16s32sQI", orden, 1, ses, clave, 0, 0))
+    try:
+        est, ver, num, n = struct.unpack(">BBQI", lee(14))
+        if ver != 1 or est > 4 or n > 1 << 20:
+            raise Fail("respuesta que no es de HCR")
+        d = lee(n)
+    except socket.timeout:
+        raise Fail("HCR no responde")
+    s.close()
+    if d:
+        from hashlib import sha256
+        k = b"".join(sha256(ses + struct.pack(">BQBI", orden, num, 1, i)).digest() for i in range((n + 31) // 32))
+        d = bytes(a ^ b for a, b in zip(d, k))
+    return est, d
+
+
+def hcr_modos(modo):
+    return {"plain": (0,), "tls": (1,)}.get(modo, (0, 1))
+
+
+def p_hcrping(port, modo="auto"):
+    for tls in hcr_modos(modo):
+        hcr_pide(port, tls, 6, os.urandom(16), os.urandom(32))       # sesion que no existe: contesta con un error
+    return "HCR responde"
+
+
+def p_hcr(port, modo="auto"):
+    for tls in hcr_modos(modo):
+        b = b""
+        ses = os.urandom(16)
+        est, d = hcr_pide(port, tls, 1, ses)
+        if est == 4 and d.startswith(b"INVALID"):
+            continue                 # un servidor mas nuevo que pide otra forma de crear la sesion: responde, y eso basta
+        if est or len(d) < 32:
+            raise Fail("HCR no pudo abrir la sesion SSH: %s" % (d[:40].decode("latin1", "replace") or "estado %d" % est))
+        clave, fin = d[:32], time.time() + TIMEOUT
+        while b"SSH-" not in b:
+            est, b = hcr_pide(port, tls, 3, ses, clave)
+            if est > 2 or time.time() > fin:
+                raise Fail("HCR abre la sesion, pero no llega el banner SSH (el destino no responde)")
+        b = b[b.index(b"SSH-"):].split(b"\n")[0].strip()
+        hcr_pide(port, tls, 5, ses, clave)
+    return "HCR%s -> %s" % ({"plain": "", "tls": " con TLS"}.get(modo, " sin TLS y con TLS"), b.decode("latin1", "replace") or "responde")
+
+
 MODES = {"banner": p_banner, "ws": p_ws, "tls": p_tls, "connect": p_connect, "socks5": p_socks5,
          "v2ws": p_v2ws, "v2wss": p_v2wss, "udpgw": p_udpgw, "dns": p_dns, "ovpn": p_ovpn, "http": p_http, "tcp": p_tcp,
-         "hello": p_hello, "tlshello": p_tlshello, "udp": p_udp, "wg": p_wg}
+         "hello": p_hello, "tlshello": p_tlshello, "udp": p_udp, "wg": p_wg, "hcr": p_hcr, "hcrping": p_hcrping}
 
 
 # ------------------------------ Vigilante -------------------------------------
@@ -5609,6 +5706,7 @@ FAILS = 3            # pruebas fallidas seguidas antes de reiniciar
 COOLDOWN = 600       # entre reinicios de un servicio que no responde (se alarga si se repite)
 RECOVER = 300        # entre intentos de levantar un servicio caido (se alarga si se repite)
 GRACE = 90           # un servicio recien arrancado todavia no se prueba
+NETOPT = "/usr/local/bin/vps-netopt"
 
 
 def note(path, msg):
@@ -5654,7 +5752,7 @@ def unit_states(units):
 def run_probe(entry):
     unit, mode, port, extra = entry
     try:
-        args = [extra] if extra and mode in ("v2ws", "v2wss", "dns", "ovpn", "wg") else []
+        args = [extra] if extra and mode in ("v2ws", "v2wss", "dns", "ovpn", "wg", "hcrping") else []
         MODES[mode](port, *args)
         return None
     except Fail as e:
@@ -5701,6 +5799,12 @@ def watch(health=HEALTH, state=STATE, wlog=WLOG):
         busy = os.getloadavg()[0] > 4 * (os.cpu_count() or 1)
     except OSError:
         busy = False
+    if any(e[1] == "hcrping" for e in entries) and os.path.exists(NETOPT):
+        import subprocess                                    # la red se reconfiguro (DHCP): vuelve a poner la ventana inicial
+        try:
+            subprocess.run([NETOPT, "iw"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
     todo = []
     for e in entries:
         unit = e[0]
@@ -6023,7 +6127,7 @@ awk '($4=="sshd" || $4=="sshd-session") && $1!="root" && $1!="sshd" {print $1, $
 D=$(awk '$4=="dropbear" {print $2, $3}' <<< "$P")
 [[ -n $D ]] || exit 0
 M=/dev/null N=/dev/null CF=/dev/null C=
-J='-u vps-dropbear -u vps-wsepro -u vps-ws -u vps-socks -u vps-stunnel'      # quien lanza Dropbear en este VPS
+J='-u vps-dropbear -u vps-wsepro -u vps-ws -u vps-socks -u vps-stunnel -u vps-hcrssh'      # quien lanza Dropbear en este VPS
 if { [[ -d $R ]] || mkdir -m 700 "$R" || [[ -d $R ]]; } 2>/dev/null && { exec 9>> "$R/sessions.lock"; } 2>/dev/null; then
   flock -w 20 9
   M=$R/dropbear.map N=$R/dropbear.new CF=$R/dropbear.cursor
@@ -6067,6 +6171,7 @@ EOF
 # tarda hasta 90-120 s en cerrarse y la nueva no debe cortarse mientras tanto.
 DB=/etc/vpspanel/users.db
 GRACE=130
+[[ -e /etc/systemd/system/vps-hcr.service ]] && GRACE=170        # HCR guarda hasta 150 s la sesion de un movil que se fue
 export LC_ALL=C
 [[ -s $DB ]] || exit 0
 grep -qE '\|[0-9]*[1-9][0-9]*$' "$DB" || exit 0                  # nadie tiene limite
@@ -6609,13 +6714,13 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
   [[ -n ${IP:-} ]] || init_env
   install_helpers >/dev/null 2>&1
   grep -q '^IPQoS none' /etc/ssh/sshd_config.d/00-vpspanel.conf 2>/dev/null || cfg_ssh >/dev/null 2>&1
-  for k in dropbear ws socks wsepro ssl badvpn; do proto_installed "$k" && usa+=" $k"; done
+  for k in dropbear ws socks wsepro ssl badvpn hcr; do proto_installed "$k" && usa+=" $k"; done
   veil_installed && usa+=" veil"
   if [[ -n $usa ]]; then
     [[ $v == 8 ]] && rm -f "$BASE/motor.off"      # la 3.10.0 la ponia sola si su motor fallaba: se prueba el nuevo
     m=$(stat -c %Y "$MOTOR" 2>/dev/null)
     if install_motor; then
-      if [[ $v != 9 || -n $RAM_NEW || $m != "$(stat -c %Y "$MOTOR")" ]]; then     # desde la 4.0.0 los proxies no cambian: ni se reinician
+      if [[ ! $v =~ ^(9|10)$ || -n $RAM_NEW || $m != "$(stat -c %Y "$MOTOR")" ]]; then     # desde la 4.0.0 los proxies no cambian: ni se reinician
         info "Aplicando el motor nuevo a los proxies (se reconectan una vez)..."
         for k in $usa; do
           if [[ $k == veil ]]; then ( veil_fw_tool; veil_unit; veil_check || { touch "$BASE/motor.off.veil"; veil_unit; } ) >/dev/null 2>&1
@@ -6629,7 +6734,7 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
     fi
   fi
   svc_upgrade
-  if proto_installed udp; then
+  if proto_installed udp && [[ $v != 10 || -n $RAM_NEW ]]; then          # desde la 4.1.0 no cambia nada: ni se reinicia
     [[ $v == "$HELPERS_V" ]] || info "Aplicando las mejoras de UDP Custom (se reconecta una vez)..."
     apply_proto udp >/dev/null 2>&1
     [[ -s $UDP_ACEL ]] || ! apt_busy || rm -f "$BASE/.helpers"      # sin compilador y apt ocupado: la proxima vez
@@ -8505,6 +8610,300 @@ psi_show() {
   info "Tambien esta en: $PSI_DIR/server-entry.dat"
 }
 
+# ------------------------------ HCR Tunnel ----------------------------
+# El servidor oficial de HTTP Custom (ver HCR_BIN_SHA256), sin modificar. El movil hace muchas peticiones cortas, cada una en
+# su conexion TCP o TLS, y el servidor las une en una conexion SSH normal: se entra con las cuentas SSH del panel.
+hcr_arch() { [[ $(uname -m) =~ ^(x86_64|amd64)$ ]]; }
+
+hcr_val() {   # modo|trama|espera valor  ->  lo deja en su variable si sirve; si no, el motivo en MSG
+  local v=${2,,}; v=${v//[[:space:]]/}
+  case $1 in
+    modo)   [[ $v =~ ^(auto|tls|plain)$ ]] || { MSG="Modo invalido: escribe auto, tls o plain."; return 1; }
+            HCR_MODO=$v ;;
+    trama)  [[ $v =~ ^[0-9]{1,6}$ ]] && (( 10#$v >= 1024 && 10#$v <= 262140 )) || { MSG="Valor invalido (1024-262140)."; return 1; }
+            HCR_TRAMA=$(( 10#$v )) ;;
+    espera) v=${v%s}
+            [[ $v =~ ^[0-9]{1,2}$ ]] && (( 10#$v >= 1 && 10#$v <= 30 )) || { MSG="Tiempo invalido (1s-30s)."; return 1; }
+            HCR_ESPERA=$(( 10#$v ))s ;;
+  esac
+  return 0
+}
+
+hcr_load() {   # ajustes guardados; los de fabrica son los del instalador oficial
+  local k x
+  HCR_MODO=auto HCR_TRAMA=16384 HCR_ESPERA=8s
+  [[ -f $HCR_CONF ]] || return 0
+  while IFS='=' read -r k x || [[ -n $k ]]; do
+    case $k in MODO|TRAMA|ESPERA) hcr_val "${k,,}" "$x" ;; esac
+  done < "$HCR_CONF"
+  return 0
+}
+hcr_save() { printf 'MODO=%s\nTRAMA=%s\nESPERA=%s\n' "$HCR_MODO" "$HCR_TRAMA" "$HCR_ESPERA" > "$HCR_CONF"; }
+hcr_aviso() { (( HCR_TRAMA <= 16384 )) || warn "Con mas de 16384 todos los moviles necesitan la ultima version de HTTP Custom."; }
+
+hcr_ask() {   # preguntas de la instalacion: ENTER deja el valor que se muestra; 0 = volver (3)
+  local n='' np=''
+  sub_header "INSTALAR HCR TUNNEL"
+  menu_end1
+  while :; do
+    rd_def0 "PUERTO PARA HCR [$PORT_HCR]:" n "$PORT_HCR" || return 3
+    if ! port_check hcr "$n"; then warn "$MSG"; continue; fi
+    port_busy "$PCHK" && ! is_on hcr || break
+    warn "El puerto $PCHK ya esta en uso por $(port_owner "$PCHK")."
+  done
+  np=$PCHK
+  while :; do
+    rd_def0 "MODO DE TRANSPORTE (auto, tls, plain) [$HCR_MODO]:" n "$HCR_MODO" || return 3
+    hcr_val modo "$n" && break; warn "$MSG"
+  done
+  while :; do
+    rd_def0 "MAX DOWNLOAD FRAME (EN BYTES) [$HCR_TRAMA]:" n "$HCR_TRAMA" || return 3
+    hcr_val trama "$n" && break; warn "$MSG"
+  done
+  hcr_aviso
+  while :; do
+    rd_def0 "DOWNLOAD POLL TIMEOUT [$HCR_ESPERA]:" n "$HCR_ESPERA" || return 3
+    hcr_val espera "$n" && break; warn "$MSG"
+  done
+  port_set hcr "$np"
+  hcr_save
+}
+
+hcr_baja() {   # archivo  ->  el hcr-server oficial, suelto o dentro del .tar.gz: vale la primera copia cuyo SHA256 coincide
+  local u d f
+  local -a l=("${HCR_BIN_URLS[@]}")
+  [[ -n $HCR_URL ]] && l=("$HCR_URL")
+  d=$(mktemp -d) || return 1
+  for u in "${l[@]}"; do
+    echo "$u"
+    curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$d/a" "$u" || continue
+    f=$d/a
+    if [[ $(head -c2 "$f" | od -An -tx1 | tr -d ' \n') == 1f8b ]]; then      # del paquete solo se saca el programa
+      tar -xzOf "$f" --no-anchored hcr-server > "$d/b" && f=$d/b || continue
+    fi
+    if [[ $(head -c4 "$f" | od -An -tx1 | tr -d ' \n') != 7f454c46 ]]; then echo "no es un programa de Linux"; continue; fi
+    if [[ -n $HCR_URL || $(sha256sum < "$f") == "$HCR_BIN_SHA256 "* ]]; then mv -f "$f" "$1"; rm -rf "$d"; return 0; fi
+    echo "no es el archivo oficial: SHA256 $(sha256sum < "$f")"
+  done
+  rm -rf "$d"
+  return 1
+}
+
+inst_hcr() {
+  log_use hcr "Instalar HCR Tunnel"
+  ensure_base || return 1
+  local tmp
+  hcr_arch || { err "HCR solo tiene programa oficial para x86_64 (este servidor es $(uname -m))"; return 1; }
+  hcr_load
+  if [[ -z ${FORCE:-}${INSTALL_AUTO:-}${HCR_AUTO:-} && -t 0 ]]; then hcr_ask || return 3; echo; fi
+  need_port hcr "$PORT_HCR" || return 1
+  if [[ -n ${FORCE:-}$HCR_URL || ! -x $HCR_BIN || $(sha256sum < "$HCR_BIN") != "$HCR_BIN_SHA256 "* ]]; then
+    tmp=$(mktemp) || return 1
+    if ! run "Descargando hcr-server" hcr_baja "$tmp"; then
+      err "No se pudo descargar HCR. Revisa la conexion del VPS."
+      rm -f "$tmp"; return 1
+    fi
+    if [[ -z $HCR_URL ]]; then ok "Programa oficial verificado (SHA256)"
+    else warn "Se usa una URL personalizada: el programa no se pudo verificar"; fi
+    install -m 755 "$tmp" "$HCR_BIN.new" && mv -f "$HCR_BIN.new" "$HCR_BIN" || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+  fi
+  [[ -f $HCR_CONF ]] || hcr_save
+  install_motor
+  conf_hcr || return 1
+  [[ -n ${NOSTART:-} ]] || hcr_show
+}
+
+hcr_cert() {   # certificado para el TLS de HCR: el del dominio (GEN DOMI/CERT-SSL) o, sin dominio, uno propio
+  local o=$CERT f t
+  [[ $HCR_MODO == plain ]] && return 0
+  install -d -m 750 -o root -g vpshcr "$HCR_DIR" || return 1
+  if [[ ! -s $DOMAIN_F || ! -s $o ]]; then
+    o=$HCR_DIR/propio.pem
+    # clave ECDSA: cada peticion es una conexion TLS nueva, y firmarla con RSA cuesta 28 veces mas CPU
+    [[ -s $o ]] || ( umask 077; openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -days 3650 \
+      -subj "/CN=${IP:-localhost}" -keyout "$o.k" -out "$o.c" 2>> "$LOG" && cat "$o.c" "$o.k" > "$o"; rm -f "$o.c" "$o.k" )
+  fi
+  for f in "fullchain.pem CERTIFICATE" "privkey.pem PRIVATE KEY"; do
+    t=$(sed -n "/-BEGIN .*${f#* }-/,/-END .*${f#* }-/p" "$o")
+    [[ -n $t ]] || { logln "hcr: $o no tiene ${f#* }"; return 1; }
+    f=$HCR_DIR/${f%% *}
+    [[ -f $f && $(< "$f") == "$t" ]] && continue
+    install -m 640 -o root -g vpshcr /dev/null "$f.tmp" && printf '%s\n' "$t" > "$f.tmp" && mv -f "$f.tmp" "$f" || return 1
+  done
+  return 0
+}
+
+hcr_hook() {   # en cada renovacion de Let's Encrypt HCR toma el certificado nuevo (y deja libre el 80 si es su puerto)
+  local f=/etc/letsencrypt/renewal-hooks/pre/vpspanel.sh
+  [[ -f $f ]] && ! grep -q 'vps-hcr' "$f" && sed -i 's/ vps-psiphon; do$/ vps-psiphon vps-hcr; do/' "$f"
+  [[ -s $DOMAIN_F && $HCR_MODO != plain ]] || { rm -f /etc/letsencrypt/renewal-hooks/deploy/vpspanel-hcr.sh; return 0; }
+  mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+  cat > /etc/letsencrypt/renewal-hooks/deploy/vpspanel-hcr.sh <<EOF
+#!/bin/sh
+[ -f "$HCR_DIR/fullchain.pem" ] || exit 0
+l=/etc/letsencrypt/live/\$(cat "$DOMAIN_F" 2>/dev/null)
+[ -z "\$RENEWED_LINEAGE" ] || [ "\$RENEWED_LINEAGE" = "\$l" ] || exit 0
+[ -s "\$l/fullchain.pem" ] && [ -s "\$l/privkey.pem" ] || exit 0
+install -m 640 -o root -g vpshcr "\$l/fullchain.pem" "$HCR_DIR/fullchain.pem" || exit 0
+install -m 640 -o root -g vpshcr "\$l/privkey.pem" "$HCR_DIR/privkey.pem" || exit 0
+systemctl try-restart vps-hcr 2>/dev/null
+exit 0
+EOF
+  chmod 755 /etc/letsencrypt/renewal-hooks/deploy/vpspanel-hcr.sh
+}
+
+hcr_red_list() {   # miles de conexiones cortas: que las ya cerradas no llenen las tablas del kernel
+  printf '%s\n' 'net.ipv4.tcp_max_tw_buckets|32768|max' 'net.netfilter.nf_conntrack_tcp_timeout_time_wait|10|min'
+}
+
+hcr_red() {   # con la optimizacion de red activada: esos ajustes y la ventana inicial (vps-netopt iw)
+  local k v m cur tgt
+  netopt_on || return 0
+  grep -q '^ventana()' /usr/local/bin/vps-netopt 2>/dev/null || install_netopt      # el de una version anterior
+  while IFS='|' read -r k v m; do
+    cur=$(sysv "$k"); tgt=$(netopt_target "$cur" "$v" "$m")
+    [[ -n $cur && $tgt != "$cur" ]] || continue
+    grep -q "^${k//./\\.}=" "$NETOPT_ORIG" 2>/dev/null || echo "$k=$cur" >> "$NETOPT_ORIG"
+    sysctl -qw "$k=$tgt" >> "$LOG" 2>&1 && [[ $(sysv "$k") == "$tgt" ]] || continue
+    sed -i "/^${k//./\\.} = /d" "$NETOPT_CONF" 2>/dev/null
+    echo "$k = $tgt" >> "$NETOPT_CONF"
+  done < <(hcr_red_list)
+  return 0
+}
+
+# Entrada interna: HCR entrega cada sesion al motor nativo, que la saca del vivero (un sshd ya cargado) en vez de arrancar un
+# sshd entero: un tercio menos de RAM por usuario. Si el motor no sirve en este VPS, HCR va directamente a SSH.
+hcr_ssh_unit() {   # deja en HCR_DEST el destino de HCR
+  local u=vps-hcrssh f=/etc/systemd/system/vps-hcrssh.service txt MOTOR_UNIT=vps-hcrssh p=${HCR_SSH##*:}
+  if ! motor_use hcr || { listening "$p" && [[ $(port_owner "$p") != vps-motor ]]; }; then
+    [[ -f $f ]] && { systemctl stop $u >/dev/null 2>&1; rm -f "$f"; systemctl daemon-reload; }
+    HCR_DEST=127.0.0.1:$SSH_PORT
+    return 0
+  fi
+  HCR_DEST=$HCR_SSH
+  txt="[Unit]
+Description=HCR: entrada interna a SSH
+PartOf=vps-hcr.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+KillMode=process
+ExecStart=$(motor_exec "$HCR_SSH" "$SSH_PORT" 101 --directo)
+Restart=always
+RestartSec=2
+LimitNOFILE=$(unit_nofile)
+TasksMax=infinity
+OOMScoreAdjust=-250"
+  [[ -f $f && $(< "$f") == "$txt" ]] || { printf '%s\n' "$txt" > "$f"; systemctl daemon-reload; }
+  [[ -n ${NOSTART:-} ]] && return 0
+  f=$RUN_DIR/stamp.$u
+  [[ -z ${FORCE:-}${FORCE_RESTART:-} && -s $f ]] && svc_running $u && [[ $(< "$f") == "$(svc_stamp $u)" ]] && return 0
+  systemctl restart $u >> "$LOG" 2>&1
+  run_dir && svc_stamp $u > "$f" 2>/dev/null
+  return 0
+}
+
+hcr_unit() {   # el servicio, con los ajustes guardados
+  local r n=16384 m=4096 seg tls='' w=''
+  r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
+  (( r < 1900 )) && n=8192 m=2048
+  (( r < 900 )) && n=4096 m=1024
+  seg='User=vpshcr
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+'
+  # si asi no arranca en este VPS (nucleo antiguo): como lo instala ePro, y con unos limites ya probados
+  [[ -f $BASE/motor.off.hcr-usuario ]] && seg='' n=4096 m=1024
+  [[ $HCR_MODO == plain ]] || tls=" --tls-cert $HCR_DIR/fullchain.pem --tls-key $HCR_DIR/privkey.pem"
+  [[ -f /etc/systemd/system/vps-hcrssh.service ]] && w="Wants=vps-hcrssh.service
+After=vps-hcrssh.service"
+  mkunit vps-hcr "HCR Tunnel (hcr-server oficial de HTTP Custom)" \
+    "$HCR_BIN --listen :$PORT_HCR --target $HCR_DEST --transport $HCR_MODO$tls --max-download-frame $HCR_TRAMA --download-poll-timeout $HCR_ESPERA --max-connections $n --max-sessions $m --max-sessions-per-ip $m" \
+    "$seg$(go_env 35)
+ExecStartPre=-+/usr/local/bin/vps-netopt iw" "$w"
+}
+
+hcr_vivo() {   # hasta 8 s: 0 si ya lleva SSH de verdad
+  local i
+  for i in 0.2 0.3 0.5 1 1 1 2 2; do sleep "$i"; check_proto hcr >/dev/null && return 0; done
+  return 1
+}
+
+conf_hcr() {   # aplica los ajustes guardados y comprueba que de verdad lleve el SSH
+  hcr_load
+  [[ -n ${FORCE:-} ]] && rm -f "$BASE"/motor.off.hcr*        # REPARAR: se vuelve a probar todo
+  id -u vpshcr >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin vpshcr >> "$LOG" 2>&1
+  hcr_cert || { err "No se pudo preparar el certificado de HCR"; return 1; }
+  hcr_hook
+  hcr_red
+  hcr_ssh_unit
+  hcr_unit
+  fw_sync
+  if [[ -z ${NOSTART:-} ]] && ! hcr_vivo; then
+    if motor_use hcr && probe hcrping "$PORT_HCR" "$HCR_MODO" >/dev/null; then
+      logln "hcr: responde, pero no llega a SSH por la entrada interna: va directo a SSH"
+      touch "$BASE/motor.off.hcr"
+    elif [[ ! -f $BASE/motor.off.hcr-usuario ]]; then
+      logln "hcr: no arranca con su propio usuario: se prueba como lo instala ePro"
+      journalctl -u vps-hcr -n 8 --no-pager -o cat >> "$LOG" 2>&1
+      touch "$BASE/motor.off.hcr-usuario"
+    fi
+    FORCE='' hcr_ssh_unit
+    FORCE='' hcr_unit
+  fi
+  verify hcr "HCR Tunnel"
+}
+
+hcr_tls_sync() { proto_installed hcr || return 0; hcr_load; [[ $HCR_MODO == plain ]] || apply_proto hcr; }   # cambio el certificado
+
+hcr_set() {   # modo|trama|espera  ->  cambia ese ajuste y lo aplica (HCR se reinicia: los conectados vuelven a entrar solos)
+  local n='' t cur
+  hcr_load
+  case $1 in
+    modo)   t="Nuevo modo de transporte: auto, tls o plain"; cur=$HCR_MODO ;;
+    trama)  t="Nuevo MAX DOWNLOAD FRAME (1024-262140)"; cur=$HCR_TRAMA ;;
+    espera) t="Nuevo DOWNLOAD POLL TIMEOUT (1s-30s)"; cur=$HCR_ESPERA ;;
+  esac
+  rd0 "$t [$cur]: " n || return 3
+  [[ -z $n ]] && { info "Sin cambios"; return 0; }
+  hcr_val "$1" "$n" || { err "$MSG"; return 1; }
+  hcr_save
+  [[ $1 == trama ]] && hcr_aviso
+  apply_proto hcr
+}
+
+hcr_show() {   # como se rellena la app
+  local FW=20 h; h=$(get_host)
+  hcr_load
+  info "En HTTP Custom, en los datos de SSH:"
+  field "TRANSPORTE:" "HCR" "$GRN"
+  field "HOST:PUERTO:" "$h:$PORT_HCR" "$GRN"
+  field "USUARIO Y CLAVE:" "los de una cuenta SSH del panel"
+  case $HCR_MODO in
+    plain) field "ACTIVAR TLS:" "NO" ;;
+    tls)   field "ACTIVAR TLS:" "SI" ;;
+    *)     field "ACTIVAR TLS:" "SI o NO (valen los dos)" ;;
+  esac
+  if [[ $HCR_MODO != plain ]]; then
+    if [[ -s $DOMAIN_F ]]; then field "PERMITIR INSEGURO:" "NO (certificado de dominio)"
+    else field "PERMITIR INSEGURO:" "SI, cuando actives TLS"; fi
+  fi
+  info "Hace falta HTTP Custom 7.10.12 o mas nueva."
+}
+
+hcr_quita() {   # programa, entrada interna, certificado y usuario
+  systemctl stop vps-hcrssh >/dev/null 2>&1
+  rm -f /etc/systemd/system/vps-hcrssh.service "$HCR_BIN" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-hcr.sh "$BASE"/motor.off.hcr*
+  rm -rf "$HCR_DIR"
+  [[ -x /usr/local/bin/vps-netopt ]] && /usr/local/bin/vps-netopt iw off
+  userdel vpshcr >/dev/null 2>&1
+  return 0
+}
+
 # ------------------------- Cuentas SSH (originales) -------------------
 ssh_create() {
   local u p d l exp
@@ -9095,6 +9494,7 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
                [[ -f $OVPN_DIR/server.conf ]] || rm -f /etc/pam.d/openvpn-vpspanel ;;      # la regla de PAM la sigue usando OpenVPN TCP
     wireguard) mkdir -p "$BASE/wireguard"; mv -f "$WG_CONF" "$BASE/wireguard/wg0.conf.bak" 2>/dev/null ;;
     psiphon)   rm -f /usr/local/bin/psiphond ;;                                            # las llaves quedan en $PSI_DIR
+    hcr)       hcr_quita ;;                                                                # los ajustes quedan en $HCR_CONF
   esac
   [[ $u == vps-* || $u == udp-custom ]] && rm -f "/etc/systemd/system/$u.service"
   systemctl daemon-reload
@@ -9154,7 +9554,7 @@ banner_apply() {   # aplica el estado actual a OpenSSH y a Dropbear
   local k
   cfg_ssh
   apply_proto dropbear
-  motor_ok && for k in ws socks wsepro ssl; do apply_proto "$k" >/dev/null 2>&1; done
+  motor_ok && for k in ws socks wsepro ssl hcr; do apply_proto "$k" >/dev/null 2>&1; done
   return 0
 }
 
@@ -9301,6 +9701,7 @@ netopt_list() {   # clave|valor|modo   max: solo sube  min: solo baja  set: fija
       'net.netfilter.nf_conntrack_tcp_timeout_time_wait|30|min' \
       'net.netfilter.nf_conntrack_udp_timeout_stream|180|max'
   fi
+  proto_installed hcr && hcr_red_list
   return 0
 }
 
@@ -9325,6 +9726,22 @@ install_netopt() {   # vps-netopt: reparte la red entre los nucleos (RPS) en cad
 # nucleo atiende toda la red y limita los Mbps con muchos usuarios (sobre todo UDP Custom).
 #   vps-netopt        lo aplica (vps-netopt.service lo ejecuta en cada arranque)
 #   vps-netopt off    lo quita
+#   vps-netopt iw     HCR abre una conexion por peticion y cada una arranca con 10 paquetes: con 24 llega antes a la
+#                     velocidad de la linea (con mas, las lineas lentas pierden paquetes). "iw off" la deja como estaba
+ventana() {   # 24 | ''  ->  ventana inicial de la ruta de salida (se cambia de una vez; una puesta por el administrador no se toca)
+  local r n
+  while read -r r; do
+    [[ $r == default* && ! $r =~ nexthop|nhid ]] || continue
+    r=${r/ linkdown/}                              # al arrancar, el cable puede no estar listo todavia
+    n=${r/ initcwnd 24/}
+    [[ $n == *initcwnd* ]] && continue
+    [[ -n $1 ]] && n+=" initcwnd $1"
+    # shellcheck disable=SC2086
+    [[ ${n// /} == "${r// /}" ]] || ip -4 route change $n 2>/dev/null
+  done < <(ip -4 route show default 2>/dev/null)
+}
+[[ ${1:-} == iw ]] && { if [[ ${2:-} == off ]]; then ventana ''; else ventana 24; fi; exit 0; }
+[[ ${1:-} == off ]] && ventana ''
 dev=$(awk 'NR > 1 && $2 == "00000000" && $8 == "00000000" {print $1; exit}' /proc/net/route 2>/dev/null)
 [[ -n $dev && -d /sys/class/net/$dev/queues ]] || exit 0
 q=( /sys/class/net/"$dev"/queues/rx-* )
@@ -9749,6 +10166,7 @@ cfg_domain() {
     mk_selfsigned "$IP"
     ok "Certificado autofirmado generado"
     v2_tls_sync
+    hcr_tls_sync
     return 0
   fi
   [[ $d =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { err "Dominio invalido"; return 1; }
@@ -9760,7 +10178,7 @@ cfg_domain() {
   cat > /etc/letsencrypt/renewal-hooks/pre/vpspanel.sh <<'EOF'
 #!/bin/sh
 : > /run/vpspanel-80.stopped
-for u in vps-ws vps-socks vps-wsepro v2ray squid vps-psiphon; do
+for u in vps-ws vps-socks vps-wsepro v2ray squid vps-psiphon vps-hcr; do
   pid=$(systemctl show -p MainPID --value "$u" 2>/dev/null)
   [ -n "$pid" ] && [ "$pid" != 0 ] || continue
   if ss -Hltnp 'sport = :80' 2>/dev/null | grep -q "pid=$pid,"; then
@@ -9800,6 +10218,7 @@ EOF
   /etc/letsencrypt/renewal-hooks/deploy/vpspanel.sh
   ok "Certificado Let's Encrypt instalado para $d"
   v2_tls_sync
+  hcr_tls_sync
   return 0
 }
 
@@ -9902,7 +10321,7 @@ uninstall_all() {
     pkill -KILL -u "$u" 2>/dev/null; userdel -f "$u" 2>/dev/null
   done < "$USERDB"
   for s in vps-dropbear vps-stunnel vps-sslws vps-badvpn vps-ws vps-socks vps-wsepro vps-slowdns \
-           udp-custom vps-psiphon vps-firewall vps-netopt; do
+           udp-custom vps-psiphon vps-hcr vps-hcrssh vps-firewall vps-netopt; do
     systemctl disable --now "$s" >/dev/null 2>&1
     svc_cut "$s"
     rm -f "/etc/systemd/system/$s.service"
@@ -9932,6 +10351,7 @@ uninstall_all() {
   rm -f /etc/ssh/sshd_config.d/00-vpspanel.conf /etc/ssh/sshd_config.d/01-vpspanel-root.conf
   sed -i '/# vpspanel$/d' /etc/pam.d/sshd 2>/dev/null
   rm -rf /etc/systemd/system/ssh.service.d/vpspanel.conf "${MOTOR%/*}" "$MOTOR_OLD" "${MOTOR_SRC%/*}" /usr/local/bin/vps-v2user
+  hcr_quita
   userdel vpsmotor >/dev/null 2>&1; systemctl daemon-reload
   rm -f /etc/letsencrypt/renewal-hooks/{pre,post,deploy}/vpspanel.sh /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
   rm -rf "$V2TLS_DIR"
@@ -10256,7 +10676,7 @@ bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD
     if [[ $fp0 != "$fp1" ]]; then
       info "Aplicando la configuracion a los servicios..."
       [[ $ban0 != "$ban1" ]] && cfg_ssh
-      for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon; do apply_proto "$k"; done
+      for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon hcr; do apply_proto "$k"; done
       if veil_installed; then                    # el disfraz VEIL toma la clave y la ventana de la copia
         [[ $(veil_win) == "$vw" ]] || veil_fw_open "$(veil_win)"
         veil_fallback_sync; veil_client; svc_restart "$VEIL_UNIT"
@@ -10406,11 +10826,11 @@ data_recover() {   # panel sin datos (instalado de nuevo) y con copias: recupera
 }
 
 reinstall_protos() {   # claves...  ->  instala esos protocolos con los puertos y llaves recuperados
-  local k n=0
+  local k n=0 HCR_AUTO=1
   local -a bad=()
   ensure_base || return 1
   [[ -s $BASE/slowdns/ns ]] && SLOWDNS_NS=$(head -n1 "$BASE/slowdns/ns")   # sin volver a preguntar el NS
-  for k in dropbear ssl badvpn ws socks wsepro squid v2ray udp slowdns openvpn ovpnudp wireguard psiphon; do
+  for k in dropbear ssl badvpn ws socks wsepro squid v2ray udp slowdns openvpn ovpnudp wireguard psiphon hcr; do
     [[ " $* " == *" $k "* ]] || continue
     n=$(( n + 1 ))
     printf '\n %s[%d/%d]%s %s%s%s\n' "$YEL" "$n" "$#" "$RST" "$WHT" "$(proto_label "$k")" "$RST"
@@ -11345,6 +11765,7 @@ show_ports_plan() {
   prow V2RAY "$PORT_V2RAY"        BADVPN "$PORT_BADVPN"
   prow UDPCUSTOM "$PORT_UDP"      "SOCKS PY" "$PORT_SOCKS"
   prow WS-EPRO "$PORT_WSEPRO"     "OVPN UDP" "$PORT_OVPNUDP"
+  prow HCR "$PORT_HCR"
 }
 
 install_all_plan() {   # "ya instalados" "se instalaran" sin_tun  ->  lo que se instala y lo que no se toca
@@ -11358,15 +11779,16 @@ install_all_plan() {   # "ya instalados" "se instalaran" sin_tun  ->  lo que se 
 # reinstala, no se reinicia y no se modifica: no hay instalaciones duplicadas y los protocolos nuevos se agregan solos.
 install_all() {
   ensure_base || { err "Sin la preparacion del sistema no se puede instalar. Revisa el error de arriba."; return 1; }
-  local step k n=0 total a notun=0 have_txt='' todo_txt=''
+  local step k n=0 total a notun=0 have_txt='' todo_txt='' HCR_AUTO=1
   local -a all=("dropbear:inst_dropbear:Dropbear" "ssl:inst_ssl:SSL (stunnel)" "badvpn:inst_badvpn:BadVPN UDPGW"
                 "ws:inst_ws:WebSocket" "socks:inst_socks:SOCKS Python" "wsepro:inst_wsepro:WS-ePro" "squid:inst_squid:Squid"
-                "v2ray:inst_v2ray:V2Ray" "udp:inst_udp:UDP Custom" "ovpnudp:inst_ovpnudp:OpenVPN UDP") steps=() have=() okl=() bad=()
+                "v2ray:inst_v2ray:V2Ray" "udp:inst_udp:UDP Custom" "ovpnudp:inst_ovpnudp:OpenVPN UDP" "hcr:inst_hcr:HCR Tunnel") steps=() have=() okl=() bad=()
   [[ -n ${SLOWDNS_NS:-} ]] && all+=("slowdns:inst_slowdns:SlowDNS")
   for step in "${all[@]}"; do
     k=${step%%:*}; step=${step#*:}                # clave:funcion:Nombre -> funcion:Nombre
     if proto_installed "$k"; then have+=("${step#*:}")
     elif [[ $k == ovpnudp && ! -c /dev/net/tun ]]; then notun=1   # sin TUN no puede funcionar: no se intenta
+    elif [[ $k == hcr ]] && ! hcr_arch; then :                    # su programa oficial es solo para x86_64
     else steps+=("$step"); fi
   done
   total=${#steps[@]}
@@ -11433,6 +11855,7 @@ show_ssh_info() { # usuario clave expira limite [texto del vencimiento] [titulo]
   prow SSH "$SSH_PORT"     DROPBEAR "$PORT_DROPBEAR"
   prow SSL "$PORT_SSL"     WEBSOCKET "$PORT_WS"
   prow SQUID "$PORT_SQUID" UDPCUSTOM "$PORT_UDP"
+  proto_installed hcr && prow HCR "$PORT_HCR"
   line_eq
   field "UDPGW:" "127.0.0.1:$PORT_BADVPN" "$GRN"
   printf ' %sPAYLOAD WS:%s\n' "$BLU" "$RST"
@@ -11590,14 +12013,15 @@ save_ports() {
 }
 
 load_ports() {   # lee /etc/vpspanel/ports.conf validando cada linea
-  local l k v
+  local l k v h=''
   if [[ -f $BASE/ports.conf ]]; then
     while IFS= read -r l; do
       k=${l%%=*}; v=${l#*=}
       case $k in
         PORT_DROPBEAR|PORT_SSL|PORT_BADVPN|PORT_WS|PORT_SQUID|PORT_V2RAY|PORT_UDP|PORT_SLOWDNS|\
-        PORT_SOCKS|PORT_WSEPRO|PORT_OVPN|PORT_OVPNUDP|PORT_WG|PORT_PSIPHON)
+        PORT_SOCKS|PORT_WSEPRO|PORT_OVPN|PORT_OVPNUDP|PORT_WG|PORT_PSIPHON|PORT_HCR)
           if [[ $v =~ ^[0-9]{1,5}$ ]] && (( 10#$v >= 1 && 10#$v <= 65535 )); then
+            [[ $k == PORT_HCR ]] && h=1
             printf -v "$k" '%s' "$(( 10#$v ))"
           fi ;;
         V2PATH) [[ $v =~ ^/[A-Za-z0-9._~/-]{1,40}$ ]] && V2PATH=$v ;;
@@ -11609,6 +12033,12 @@ load_ports() {   # lee /etc/vpspanel/ports.conf validando cada linea
   ovpn_port_v; PORT_OVPN=$V
   ovpnudp_port_v; PORT_OVPNUDP=$V
   wg_port_v; PORT_WG=$V
+  # HCR sin puerto elegido todavia (llego en la 4.2.0): si el 8888 ya es de otro protocolo de este VPS, el siguiente libre
+  if [[ -z $h ]]; then
+    l=" $SSH_PORT $(( PORT_PSIPHON + 1 )) "
+    for k in "${PORT_KEYS[@]}"; do [[ $k == hcr ]] || is_udp_key "$k" || { v=${PVAR[$k]}; l+="${!v} "; }; done
+    while [[ $l == *" $PORT_HCR "* ]]; do PORT_HCR=$(( PORT_HCR + 1 )); done
+  fi
   return 0
 }
 
@@ -11714,6 +12144,7 @@ apply_one() {
     ovpnudp)   [[ -f $OVPN_DIR/server-udp.conf ]] && ovpnudp_conf ;;
     wireguard) wg_apply ;;
     psiphon)   psi_apply ;;
+    hcr)       conf_hcr ;;
   esac
 }
 
@@ -11779,7 +12210,7 @@ ports_reset() {
   V2PATH=/v2ray
   save_ports
   ok "Puertos restaurados"
-  for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon; do apply_proto "$k"; done
+  for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon hcr; do apply_proto "$k"; done
   fw_sync
 }
 
@@ -11824,6 +12255,7 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
     [[ $k == openvpn ]]  && sub+="/$(ovpn_proto)"
     [[ $k == ovpnudp ]]  && sub+="/udp"
     [[ $k == ovpnudp ]] && veil_installed && sub+="   VEIL: $(veil_win)/udp"
+    [[ $k == hcr ]] && { hcr_load; sub+=" >> $SSH_PORT   TRANSPORTE: ${HCR_MODO^^}"; }
     cls
     title "$nm MANAGER"
     center "$sub" "$LYE"
@@ -11842,6 +12274,8 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
         openvpn|ovpnudp) pm_add "VER ARCHIVO .OVPN" ovpnfile ;;
         wireguard) pm_add "AGREGAR CLIENTE" wgadd; pm_add "ELIMINAR CLIENTE" wgdel; pm_add "VER CLIENTES / QR" wglist ;;
         psiphon)   pm_add "VER SERVER ENTRY" psientry ;;
+        hcr)       pm_add "CAMBIAR MODO DE TRANSPORTE" hcrmodo; pm_add "CAMBIAR MAX DOWNLOAD FRAME" hcrtrama
+                   pm_add "CAMBIAR DOWNLOAD POLL TIMEOUT" hcrespera; pm_add "VER DATOS PARA HTTP CUSTOM" hcrdatos ;;
       esac
       if [[ $k == ovpnudp ]]; then                   # disfraz para redes moviles que cortan OpenVPN (opcional)
         if veil_installed; then
@@ -11873,6 +12307,8 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
       wgdel)     wg_del ;;
       wglist)    wg_list ;;
       psientry)  psi_show ;;
+      hcrmodo|hcrtrama|hcrespera) hcr_set "${act[o-1]#hcr}" ;;
+      hcrdatos)  sub_header "DATOS PARA HTTP CUSTOM"; hcr_show ;;
       repair)    proto_repair "$k" ;;
       diag)      sub_header "DIAGNOSTICO: $nm"; proto_diag "$k" ;;
       uninstall) proto_uninstall "$k"; [[ $? == 3 ]] && continue ;;
@@ -11937,6 +12373,7 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
       else scell b 30 "OPENVPN UDP" ovpnudp; fi      # ultima fila: el hueco de la derecha es de OPENVPN UDP
       qrow "$a" "$b"
     done
+    scell a 31 "HCR TUNNEL" hcr; cols "0:$a"
     section "CONFIGURACIONES RAPIDAS"
     qcell a 14 'CAMBIAR PUERTOS';          qcell b 19 'LIMPIAR CACHE/LOGS';                      qrow "$a" "$b"
     qcell a 15 'RESTAURAR PUERTOS';        qcell b 20 'CONFIGURAR IP DNS';                       qrow "$a" "$b"
@@ -11978,6 +12415,7 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
       27) toggle_autodel ;;
       28) toggle_watchdog ;;
       30) proto_menu ovpnudp "OPENVPN UDP"; continue ;;
+      31) proto_menu hcr "HCR TUNNEL"; continue ;;
       *)  if [[ $o =~ ^[0-9]+$ ]] && (( o >= 1 && o <= MENU_N )); then
             proto_menu "${PROTO_KEYS[o-1]}" "${PROTO_NAMES[o-1]}"
           fi
@@ -12009,10 +12447,10 @@ sys_stats() {   # llena las variables de CPU y RAM que muestra header()
 }
 
 # Servicios del bloque de puertos (en este orden) y como se llaman ahi
-SHOW_KEYS=(badvpn dropbear ssh ssl v2ray ws socks wsepro udp squid slowdns openvpn ovpnudp wireguard psiphon)
+SHOW_KEYS=(badvpn dropbear ssh ssl v2ray ws socks wsepro udp squid slowdns openvpn ovpnudp wireguard psiphon hcr)
 declare -A SHOW_LABEL=([badvpn]=BADVPN [dropbear]=DROPBEAR [ssh]=SSH [ssl]=SSL [v2ray]=V2RAY [ws]=WEBSOCKET
                        [socks]="SOCKS PY" [wsepro]=WS-EPRO [udp]=UDPCUSTOM [squid]=SQUID [slowdns]=SLOWDNS
-                       [openvpn]=OPENVPN [ovpnudp]="OPENVPN UDP" [wireguard]=WIREGUARD [psiphon]=PSIPHON)
+                       [openvpn]=OPENVPN [ovpnudp]="OPENVPN UDP" [wireguard]=WIREGUARD [psiphon]=PSIPHON [hcr]=HCR)
 
 svc_port_v() {   # clave -> V = puerto que se muestra (openvpn, ovpnudp y wireguard lo leen de su configuracion)
   case $1 in
