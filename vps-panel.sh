@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v4.0.0 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v4.1.0 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
 #  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
@@ -148,12 +148,25 @@
 #  - V2Ray: memoria por conexion segun la RAM del VPS y menos CPU. La lista de cuentas muestra tambien las creadas fuera del
 #    panel, y una cuenta vencida deja de funcionar aunque la eliminacion automatica este apagada. El certificado de dominio
 #    nuevo se pide con clave ECDSA (28 veces menos CPU al firmar cada conexion).
-#  - UDP Custom, SlowDNS y Psiphon: memoria segun la RAM del VPS. Squid: sin lo que un tunel no usa, y se instala sin esperas.
+#  - SlowDNS y Psiphon: memoria segun la RAM del VPS. Squid: sin lo que un tunel no usa, y se instala sin esperas.
 #  - Si el VPS cambia de RAM (otro plan) o sube de version del sistema, los ajustes y el motor se rehacen solos al abrir el
 #    panel (o en la copia diaria).
 #  - Firewall: las reglas se cambian de una sola vez (ningun puerto queda cerrado mientras tanto).
 #  - Descargas y compilaciones: un paso que falla detiene la instalacion (antes una suma SHA256 distinta en Go no la paraba).
 #  - Panel: las pantallas salen varias veces mas rapido.
+#
+#  4.1.0: UDP CUSTOM MUCHO MAS RAPIDO Y SIN LIMITES. La interfaz no cambia.
+#  - Es el programa oficial de HTTP Custom (de su repositorio, commit fijo y SHA256), con sus mismos valores y sin los topes
+#    de memoria que le puso la 4.0.0. El archivo no se modifica.
+#  - El oficial tiene un fallo: si la app pide mas velocidad (RX) de la que da la linea del movil, reenvia cada vez mas y la
+#    descarga se ahoga, hasta 0 Mbps. El acelerador (udp-acelera, se compila en el VPS) lo corrige en memoria al arrancar:
+#    mide lo que entrega la linea de cada movil y va a esa velocidad, tanto si la app pide de mas como si pide de menos.
+#    El limite es 1 Gbps por movil (o el RX de la app, si es mayor). Con lineas que cambian (4G) sube y baja en decimas.
+#  - Subida: un movil que envia mas de lo que da su linea tampoco se ahoga. La velocidad de subida la sigue poniendo la app (TX).
+#  - Menos CPU por MB: los paquetes salen en grupos (una sola llamada al sistema) y la ofuscacion usa las instrucciones SHA
+#    del procesador.
+#  - Si el programa no es exactamente el oficial, o el acelerador falla, UDP Custom sigue solo con el programa oficial.
+#    Para apagarlo: touch /etc/vpspanel/motor.off.udp && systemctl restart udp-custom   (REPARAR lo vuelve a activar)
 #
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
@@ -168,7 +181,7 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=4.0.0
+VERSION=4.1.0
 PREP_V=3      # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
@@ -208,7 +221,7 @@ BK_KEEP_EV=15              # copias manuales y de antes de actualizar, restaurar
 BK_FORMAT=1                # formato de las copias (MANIFEST: format=1)
 SCRIPT_BK=$BK_DIR/scripts  # versiones anteriores del panel (vps-rollback)
 PANEL_BIN=${VPSPANEL_BIN:-/usr/local/bin/vpspanel}
-HELPERS_V=9                # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
+HELPERS_V=10               # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
 # Enlace RAW del instalador en tu repositorio: en ACTUALIZAR PANEL basta con ENTER. Si alguna vez
 # actualizas desde otro enlace, el panel recuerda ese (/etc/vpspanel/update.url) y lo usa primero.
 UPDATE_URL='https://raw.githubusercontent.com/kevinred09/vps-panel-happyservers/main/vps-panel.sh'
@@ -264,10 +277,11 @@ declare -A PDEF=([dropbear]=110 [ssl]=443 [badvpn]=7300 [ws]=80
                  [socks]=8880 [wsepro]=2082 [openvpn]=1194 [wireguard]=51820 [psiphon]=3001 [ovpnudp]=1194)
 PORT_KEYS=(dropbear ssl ws squid v2ray badvpn udp slowdns socks wsepro openvpn wireguard psiphon ovpnudp)
 
-# UDP Custom: binario x86_64 descargado automaticamente. La URL apunta a un commit
+# UDP Custom: binario oficial de HTTP Custom (x86_64), descargado automaticamente. La URL apunta a un commit
 # exacto del repositorio (no a "main") y el archivo se verifica con SHA256 antes de
 # instalarlo, asi no puede cambiar sin que el panel se entere.
-UDP_BIN_URL=https://raw.githubusercontent.com/Rerechan02/UDP/d0ebcc4b65a4ac3dffc3739df402a36d7297ef08/bin/udp-custom-linux-amd64
+UDP_BIN_URL=https://raw.githubusercontent.com/http-custom/udp-custom/fcf839259e623af001cfa85fe1e1e343c58df264/bin/udp-custom-linux-amd64
+UDP_BIN_URL2=https://raw.githubusercontent.com/Rerechan02/UDP/d0ebcc4b65a4ac3dffc3739df402a36d7297ef08/bin/udp-custom-linux-amd64   # el mismo archivo, por si el oficial no responde
 UDP_BIN_SHA256=2a1b5584c7947feb5a02e847e09795751024f63ce7137a353c2b9c2a4282d636
 
 # Psiphon (psiphond oficial de Psiphon-Labs, x86_64): commit fijo y SHA256 verificado.
@@ -303,6 +317,8 @@ VEIL_WIN=${VEIL_WIN:-6000-6063}     # ventana de puertos UDP del rele; solo al a
 MOTOR=/usr/local/lib/vpspanel/vps-motor      # motor nativo: proxys, Dropbear, UDPGW y VEIL (ver install_motor)
 MOTOR_LIB=/usr/local/lib/vpspanel/vivero.so  # duplica un sshd/dropbear ya cargado en vez de arrancar uno por cliente
 MOTOR_SRC=/usr/local/share/vpspanel/vps-motor.c
+UDP_ACEL=/usr/local/lib/vpspanel/udp-acelera.so      # acelerador del UDP Custom oficial (ver udp_acel)
+UDP_ACEL_SRC=/usr/local/share/vpspanel/udp-acelera.c
 MOTOR_OLD=/usr/local/bin/vps-motor           # el de la 3.10.0 (otra ruta: asi vps-rollback no deja servicios sin motor)
 V2API=/run/v2ray/api.sock           # V2Ray admite cambios de cuentas en marcha por este socket (solo root y V2Ray)
 SSL_SOCK=/run/vps-sslws/ssl.sock    # proxy interno de SSL (SSH directo o payload dentro de TLS)
@@ -1162,7 +1178,7 @@ svc_deps() {   # unidad -> archivos que carga al arrancar
     vps-stunnel)           printf '%s\n' "$BASE/stunnel.conf" "$CERT" /etc/systemd/system/vps-sslws.service /usr/local/bin/vps-proxy.py "$MOTOR" "$MOTOR_LIB" ;;
     vps-badvpn)            printf '%s\n' /usr/local/bin/badvpn-udpgw "$MOTOR" ;;
     vps-slowdns)           printf '%s\n' /usr/local/bin/dnstt-server "$BASE/slowdns/server.key" ;;
-    udp-custom)            printf '%s\n' /etc/udp-custom/config.json /etc/udp-custom/udp-custom ;;
+    udp-custom)            printf '%s\n' /etc/udp-custom/config.json /etc/udp-custom/udp-custom "$UDP_ACEL" ;;
     vps-psiphon)           printf '%s\n' "$PSI_DIR/psiphond.config" /usr/local/bin/psiphond ;;
     squid)                 printf '%s\n' /etc/squid/squid.conf /etc/squid/conf.d/*.conf ;;
     v2ray)                 printf '%s\n' "$V2CFG" /usr/local/bin/v2ray "$V2TLS_DIR/fullchain.pem" "$V2TLS_DIR/privkey.pem" ;;
@@ -1204,7 +1220,7 @@ svc_restart() {   # unidad -> la habilita y la reinicia si hace falta (no hace n
   return 0
 }
 
-go_env() {   # porcentaje de la RAM  ->  memoria de los programas en Go (V2Ray, UDP Custom, SlowDNS, Psiphon)
+go_env() {   # porcentaje de la RAM  ->  memoria de los programas en Go (V2Ray, SlowDNS, Psiphon)
   # GOMEMLIMIT: cerca de ese tope liberan memoria antes de que el sistema tenga que matar procesos. GOGC=200 con RAM de
   # sobra: el recolector pasa la mitad de veces (medido en V2Ray: 7 a 18 % menos CPU por MB).
   local r; r=$(ram_mb)
@@ -5790,6 +5806,7 @@ install_firewall() {   # vps-fw y el servicio que reaplica las reglas al arranca
 #   vps-fw apply            abre los puertos de /etc/vpspanel/fw.ports y el NAT de fw.nat
 #   vps-fw clear            quita todas las reglas del panel
 #   vps-fw udpclean PUERTO  quita las reglas que deja UDP Custom (no las borra al detenerse)
+#   vps-fw udpfin           lo llama systemd al cerrarse UDP Custom: si se rompe 3 veces en 10 minutos, sigue sin el acelerador
 # Las reglas se cambian de una sola vez con iptables-restore: el puerto nunca queda cerrado entre quitarlas y ponerlas.
 BASE=/etc/vpspanel
 TAG=vpspanel
@@ -5940,10 +5957,23 @@ udpclean() {   # puerto
   return 0
 }
 
+udpfin() {   # EXIT_CODE y EXIT_STATUS los pone systemd; detenerlo o reiniciarlo no cuenta, ni quedarse sin puerto o sin RAM
+  local f=/run/vpspanel/udp.fin t
+  case ${EXIT_CODE:-}-${EXIT_STATUS:-} in
+    exited-2|killed-SEGV|killed-ABRT|killed-BUS|killed-ILL|killed-FPE|killed-TRAP|dumped-*) ;;
+    *) return 0 ;;
+  esac
+  mkdir -p /run/vpspanel; t=$(date +%s); echo "$t" >> "$f"
+  (( $(awk -v t="$t" '$1 > t - 600' "$f" | wc -l) >= 3 )) || return 0
+  rm -f "$f"; touch "$BASE/motor.off.udp"
+  echo "$(date '+%F %T') udp-custom se rompio 3 veces en 10 minutos: sigue sin el acelerador (REPARAR lo vuelve a activar)" >> /var/log/vpspanel/watchdog.log
+}
+
 case ${1:-} in
   apply)    apply ;;
   clear)    clear_rules; rm -f "$STATE" ;;
   udpclean) udpclean "${2:-}" ;;
+  udpfin)   udpfin ;;
   *) echo "uso: vps-fw apply|clear|udpclean PUERTO"; exit 1 ;;
 esac
 EOF
@@ -6570,7 +6600,7 @@ svc_upgrade() {   # aplica los ajustes nuevos y reinicia solo los servicios que 
 
 helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps-rollback, el cron y el motor de los proxies
   [[ -f $BASE/.prep ]] || return 0
-  local k usa='' v=''
+  local k usa='' v='' m
   { read -r v < "$BASE/.helpers"; } 2>/dev/null
   RAM_NEW=''; ram_new && RAM_NEW=1
   # al dia; salvo que el VPS tenga ahora otra RAM, o que el sistema haya subido de version (otro OpenSSL) y el motor ya
@@ -6583,12 +6613,15 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
   veil_installed && usa+=" veil"
   if [[ -n $usa ]]; then
     [[ $v == 8 ]] && rm -f "$BASE/motor.off"      # la 3.10.0 la ponia sola si su motor fallaba: se prueba el nuevo
+    m=$(stat -c %Y "$MOTOR" 2>/dev/null)
     if install_motor; then
-      info "Aplicando el motor nuevo a los proxies (se reconectan una vez)..."
-      for k in $usa; do
-        if [[ $k == veil ]]; then ( veil_fw_tool; veil_unit; veil_check || { touch "$BASE/motor.off.veil"; veil_unit; } ) >/dev/null 2>&1
-        else apply_proto "$k" >/dev/null 2>&1; fi
-      done
+      if [[ $v != 9 || -n $RAM_NEW || $m != "$(stat -c %Y "$MOTOR")" ]]; then     # desde la 4.0.0 los proxies no cambian: ni se reinician
+        info "Aplicando el motor nuevo a los proxies (se reconectan una vez)..."
+        for k in $usa; do
+          if [[ $k == veil ]]; then ( veil_fw_tool; veil_unit; veil_check || { touch "$BASE/motor.off.veil"; veil_unit; } ) >/dev/null 2>&1
+          else apply_proto "$k" >/dev/null 2>&1; fi
+        done
+      fi
       motor_old_rm
     else
       proxy_python && uvloop_install              # antes de proxy_refresh: reinicia una sola vez
@@ -6596,7 +6629,11 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
     fi
   fi
   svc_upgrade
-  proto_installed udp && apply_proto udp >/dev/null 2>&1       # memoria segun la RAM del VPS
+  if proto_installed udp; then
+    [[ $v == "$HELPERS_V" ]] || info "Aplicando las mejoras de UDP Custom (se reconecta una vez)..."
+    apply_proto udp >/dev/null 2>&1
+    [[ -s $UDP_ACEL ]] || ! apt_busy || rm -f "$BASE/.helpers"      # sin compilador y apt ocupado: la proxima vez
+  fi
   v2_sync
   fw_sync
   proxy_refresh
@@ -9049,7 +9086,8 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
     v2ray)     rm -f /usr/local/bin/v2ray "$V2CFG" /etc/systemd/system/v2ray.service       # las cuentas quedan en v2ray.db
                rm -rf "$V2TLS_DIR"; rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
                rm -rf /usr/local/share/v2ray /etc/systemd/system/v2ray.service.d ;;
-    udp)       /usr/local/bin/vps-fw udpclean "$PORT_UDP"; rm -rf /etc/udp-custom ;;
+    udp)       /usr/local/bin/vps-fw udpclean "$PORT_UDP"; rm -rf /etc/udp-custom
+               rm -f "$UDP_ACEL" "$UDP_ACEL_SRC" "$BASE/motor.off.udp" ;;
     slowdns)   rm -f /usr/local/bin/dnstt-server ;;                                        # las llaves quedan en $BASE/slowdns
     openvpn)   rm -f "$OVPN_DIR/server.conf"                                               # la CA queda: el .ovpn sigue valido
                [[ -f $OVPN_DIR/server-udp.conf ]] || rm -f /etc/pam.d/openvpn-vpspanel ;;  # la regla de PAM la sigue usando OpenVPN UDP
@@ -10837,6 +10875,352 @@ ensure_base() {
 # ------------------------------ UDP Custom ----------------------------
 # Instalacion 100% automatica: descarga el binario, lo verifica, crea la
 # configuracion y el servicio. No hay que copiar ni pegar ningun enlace.
+udp_baja() {   # archivo  ->  el programa oficial; si su repositorio no responde, la copia (inst_udp comprueba el SHA256 de los dos)
+  local u
+  local -a l=("$UDP_BIN_URL" "$UDP_BIN_URL2")
+  [[ -n $UDPCUSTOM_URL ]] && l=("$UDPCUSTOM_URL")
+  for u in "${l[@]}"; do
+    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$1" "$u" || continue
+    [[ -n $UDPCUSTOM_URL || $(sha256sum < "$1") == "$UDP_BIN_SHA256 "* ]] && return 0
+  done
+  [[ -s $1 ]]
+}
+
+# Acelerador: una biblioteca que se carga dentro del UDP Custom oficial (LD_PRELOAD) y corrige en memoria su control de
+# velocidad. El archivo oficial no se toca. Solo se usa si el programa es exactamente el oficial (SHA256, y la biblioteca
+# comprueba ademas todo su codigo ya en memoria); si no, o si aqui no se puede compilar, UDP Custom funciona como siempre.
+udp_acel_ok() { [[ -s $1 && $(env LD_PRELOAD="$1" /etc/udp-custom/udp-custom -v 2>&1) == 'acelera: activo'$'\n'* ]]; }
+
+udp_acel_build() (   # carpeta con udp-acelera.c  ->  compila, comprueba con el programa instalado e instala
+  cd "$1" || exit 1
+  gcc -std=gnu11 -O2 -shared -fPIC -Wl,-z,relro,-z,now -o udp-acelera.so udp-acelera.c || exit 1
+  udp_acel_ok "$PWD/udp-acelera.so" || { echo "el acelerador no se activa en este sistema"; exit 1; }
+  mkdir -p "${UDP_ACEL%/*}" && install -m 755 udp-acelera.so "$UDP_ACEL.new" && mv -f "$UDP_ACEL.new" "$UDP_ACEL" || exit 1
+  install -m 644 udp-acelera.c "$UDP_ACEL_SRC"
+)
+
+udp_acel() {   # 0: el acelerador esta listo para el programa instalado (se compila una vez por version)
+  local d rc=1
+  [[ $(uname -m) =~ ^(x86_64|amd64)$ && ! -f $BASE/motor.off ]] || return 1
+  [[ $(sha256sum < /etc/udp-custom/udp-custom) == "$UDP_BIN_SHA256 "* ]] 2>/dev/null || return 1
+  mkdir -p "${UDP_ACEL_SRC%/*}" && d=$(mktemp -d "${UDP_ACEL_SRC%/*}/.b-XXXXXX") || return 1
+  udp_acel_src > "$d/udp-acelera.c"
+  if [[ -n ${FORCE:-} ]] || ! cmp -s "$d/udp-acelera.c" "$UDP_ACEL_SRC"; then
+    rm -f "$BASE/motor.off.udp"                    # REPARAR o version nueva: se vuelve a probar aunque la anterior fallara
+  elif [[ -f $BASE/motor.off.udp ]]; then rm -rf "$d"; return 1
+  elif udp_acel_ok "$UDP_ACEL"; then rm -rf "$d"; return 0; fi
+  if ! command -v gcc >/dev/null 2>&1 || [[ ! -f /usr/include/stdio.h ]]; then
+    if apt_busy; then logln "udp: apt esta ocupado; el acelerador se compilara en otra ocasion"
+    else RUN_QUIET=1 apt_i gcc libc6-dev || logln "udp: sin compilador"; fi
+  fi
+  command -v gcc >/dev/null 2>&1 && RUN_QUIET=1 run "Compilando el acelerador de UDP Custom" udp_acel_build "$d" && rc=0
+  rm -rf "$d"
+  return $rc
+}
+
+udp_acel_src() { cat <<'UCEOF'
+/* udp-acelera: se carga (LD_PRELOAD) dentro del UDP Custom oficial de HTTP Custom y corrige en memoria su control de velocidad.
+   El archivo oficial no se toca; si un solo byte de su codigo no es el esperado, no se cambia nada. */
+#define _GNU_SOURCE
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <errno.h>
+#include <immintrin.h>
+#include <netinet/in.h>
+#include <netinet/udp.h>
+#include <sys/random.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+#define PILA 16384
+__thread char ac_pila[PILA] __attribute__((aligned(64), tls_model("initial-exec"), visibility("hidden")));
+
+/* ---------- ritmo: BrutalSender (Hysteria 1.3.4) ---------- */
+#define BPS(b) (*(int64_t *)((b) + 0x10))       /* bytes por segundo; ritmo = BPS / ACK */
+#define ACK(b) (*(double *)((b) + 0x88))
+#define RTT(b, n) (*(int64_t *)(*(char **)((b) + 8) + 8 * (n)) * 1e-9f)   /* 1 menor, 2 ultimo, 3 suavizado */
+enum { ARRANCA, PLENO, AJUSTA };
+enum { CRUCERO, SUBE, ESPERA, BAJA };
+typedef struct {                                /* ocupa los 96 bytes que Brutal usaba para contar perdidas */
+  float R, bw, pac, pac1;                       /* techo; lo que entrega la linea; ritmo de ahora y el anterior */
+  int64_t t0;                                   /* principio de la medida en curso */
+  uint32_t ent, per, vuelo, tB;                 /* confirmados, perdidos y maximo en vuelo; cuando cambio el periodo de RTT */
+  float rttv, rttA, rttB;                       /* menor RTT de la medida y de los dos ultimos periodos */
+  float m[5];                                   /* ultimas medidas de entrega */
+  float pm, pb, gan;                            /* perdidas: media y las que no dependen del ritmo; empuje de la subida (en ARRANCA, la ventana en bytes) */
+  uint16_t cb, va, v0;                          /* en decimas de ms: retraso extra que no es cola (la radio); cuanto se ha vaciado sin que baje. KB en vuelo al empezar la medida */
+  uint8_t modo, fase, im, malas, n, antes;
+} E;
+_Static_assert(sizeof(E) <= 96, "E no cabe");
+#define EST(b) ((E *)((b) + 0x28))
+static inline float mn(float a, float b) { return a < b ? a : b; }
+static inline float mx(float a, float b) { return a > b ? a : b; }
+#define MINIMO 6e4f
+#define TECHO 125e6f                            /* sin limite practico (1 Gbps por movil) aunque la app pida menos; si pide mas, lo que pida */
+
+static void pon(char *b, E *e, float v) { e->pac1 = e->pac; v = mx(MINIMO, mn(v, e->R * 1.25f)); e->pac = v; BPS(b) = (int64_t)v; ACK(b) = 1; }
+static float techo = TECHO;
+static void nueva(E *e, int64_t t, int64_t vuelo) { e->t0 = t; e->ent = e->per = e->vuelo = 0; e->rttv = 1e9f; e->v0 = vuelo > 0x3ffffff ? 0xffff : vuelo >> 10; }
+static void ritmo0(char *b, E *e, float s) { pon(b, e, mx(2e5f, 2 * e->gan / s)); }                /* la ventana se envia en media ida y vuelta */
+static void empieza(char *b, E *e) {            /* a la primera vuelta, lo que cabria en la linea que pide la app (hasta 256 KB, o 16 Mbps si esta lejos); luego crece con lo que se confirma */
+  float r = BPS(b), s = RTT(b, 3); e->R = mx(r, techo); ACK(b) = 1; e->modo = ARRANCA; e->rttA = e->rttB = 1e9f; if (s <= 0) s = 0.1f;
+  e->gan = mx(49152, mn(r * s, mx(262144, 2e6f * s))); ritmo0(b, e, s);
+}
+static void guarda(E *e, float v) { e->m[e->im] = v; e->im = (e->im + 1) % 5; float s = 0; for (int i = 0; i < 5; i++) s = mx(s, e->m[i]); e->bw = s; }
+static void olvida(E *e, float v) { for (int i = 0; i < 5; i++) e->m[i] = 0; e->im = 0; guarda(e, v); }
+static void frena(char *b, E *e, float v) { e->modo = AJUSTA; e->fase = BAJA; e->malas = e->n = 0; e->gan = 1.25f; olvida(e, v); pon(b, e, 0.75f * v); }
+
+__attribute__((visibility("hidden"), used)) int64_t ac_vent(char *b);
+static void mide(char *b, E *e, int64_t t, int64_t vuelo) {
+  float T = (t - e->t0) * 1e-9f, tot = (float)e->ent + e->per, p = tot > 0 ? e->per / tot : 0, vel = e->ent / T, srtt = RTT(b, 3);
+  uint32_t ms = t / 1000000;
+  if (e->rttv < e->rttB) e->rttB = e->rttv;
+  if (ms - e->tB > 10000) { e->rttA = e->rttB; e->rttB = e->rttv; e->tB = ms; }
+  float rmin = mn(e->rttA, e->rttB), extra = e->rttv - rmin, lim = mx(0.07f, 0.6f * rmin), tol = e->pb + 0.08f, cola;
+  /* Si se ha vaciado mas de lo que se ve y sigue ahi, no es cola: es la radio, que tarda mas cuando hay trafico */
+  if (extra < e->cb * 1e-4f) e->cb = extra * 1e4f;
+  cola = extra - e->cb * 1e-4f;
+  if (cola < 0.01f) e->va = 0; else if (e->va * 1e-4f > cola + 0.01f) { e->cb = mn(extra, 6) * 1e4f; e->va = cola = 0; }
+  /* Solo se saca una conclusion de la linea si se le ha enviado todo lo que tocaba. Lo confirmado ahora se envio en la medida anterior: las dos tienen que ir llenas */
+  float env = (tot + vuelo - e->v0 * 1024.f) / T;
+  int ahora = e->vuelo < 0.85f * ac_vent(b) && (tot < 12000 || env < (e->modo == ARRANCA ? 0.6f : 0.88f) * e->pac), poco = ahora || e->antes, hueco = T > 3 * srtt + 0.3f;
+  float suave = 1 - mn(0.25f, mx(0, 0.5f * (cola - 0.02f * rmin - 0.002f - mn(0.04f, 8000 / mx(1, e->bw))) / mx(0.04f, rmin)));   /* en crucero, vaciar poco a poco la cola; quien mas velocidad tiene cede antes: asi se reparte la linea */
+  nueva(e, t, vuelo); e->antes = ahora;
+  if (hueco) return;
+  if (e->modo == AJUSTA && !poco) e->va = mn(60000, e->va + 1e4f * T * mx(0, 1 - e->pac1 / mx(1, e->bw)));
+  if (tot >= 24000) e->pm += 0.3f * (p - e->pm);
+  switch (e->modo) {
+  case ARRANCA:
+    if (poco) return;
+    { float antes = e->bw; guarda(e, vel);              /* en cuanto deja de crecer, hay cola o se pierde, a ajustar */
+      if (p > 0.12f || cola > lim || vel < 1.2f * antes) { if (p > 0.25f || cola > 2 * lim || ++e->malas >= 2) { frena(b, e, vel); return; } } else e->malas = 0; }
+    if (vel >= 0.85f * e->R) { e->modo = PLENO; e->malas = 0; pon(b, e, e->R); }
+    return;
+  case PLENO:
+    if (!poco && (cola > lim || (p > tol && vel < 0.85f * e->R))) { if (++e->malas >= 2 || p > 0.35f) { frena(b, e, vel); return; } } else e->malas = 0;
+    pon(b, e, e->R / mx(0.8f, 1 - e->pm));
+    return;
+  }
+  if (!poco && e->fase != BAJA && vel < 0.7f * e->bw && (p > tol + 0.12f || cola > lim)) { frena(b, e, vel); e->gan = 2; return; }       /* la linea da de pronto mucho menos */
+  if (poco) { if (e->fase != CRUCERO) { e->fase = CRUCERO; e->n = 0; } pon(b, e, e->bw); return; }
+  switch (e->fase) {
+  case BAJA: e->fase = CRUCERO; e->n = e->gan == 2 ? 2 : 0; pon(b, e, suave * e->bw); return;
+  case CRUCERO:
+    guarda(e, vel);
+    if (p > tol || cola > lim) {
+      if (++e->malas >= 2) {
+        if (cola < 0.5f * lim && vel > 0.8f * (1 - p) * e->pac1) { e->pb = mn(0.3f, p); e->malas = 0; e->fase = SUBE; pon(b, e, e->gan * e->bw); return; }   /* se pierde igual yendo mas despacio: es la radio, no el ritmo */
+        olvida(e, vel); e->malas = 0; e->fase = BAJA; pon(b, e, 0.75f * e->bw); return;
+      }
+    } else e->malas = 0;
+    if (++e->n >= 4) { e->fase = SUBE; pon(b, e, (e->gan + mn(0.35f, 2.5e5f / mx(1, e->bw))) * e->bw); }      /* quien menos tiene prueba con mas */ else pon(b, e, suave * e->bw);
+    return;
+  case SUBE: e->fase = ESPERA; pon(b, e, e->bw); return;
+  case ESPERA:
+    if (vel > 1.1f * e->bw && p <= tol && cola < lim) {
+      olvida(e, vel); if (vel >= 0.9f * e->R * (1 - e->pb)) { e->modo = PLENO; e->malas = 0; pon(b, e, e->R); return; }
+      if (cola < 0.012f) { e->modo = ARRANCA; e->malas = 0; e->gan = vel * (1.5f * rmin + 0.02f); ritmo0(b, e, mx(0.04f, srtt)); return; }      /* da mas y esta vacia: a buscar su tope como al principio */
+      e->gan = mn(2, e->gan * 1.25f); e->fase = SUBE; pon(b, e, e->gan * e->bw); return;      /* con cola (otros moviles en la misma linea), poco a poco */
+    }
+    e->gan = 1.25f; e->fase = BAJA; pon(b, e, 0.75f * e->bw); return;
+  }
+}
+__attribute__((visibility("hidden"), used)) void ac_conf(char *b, int64_t n, int64_t t, int64_t vuelo) {
+  E *e = EST(b);
+  if (e->R == 0) empieza(b, e);
+  if (e->t0 == 0) { nueva(e, t, vuelo); e->tB = t / 1000000; }
+  float r = RTT(b, 2); if (r > 0 && r < e->rttv) e->rttv = r;
+  e->ent += n; if (vuelo > e->vuelo) e->vuelo = vuelo > 0xffffffff ? 0xffffffff : vuelo;
+  float T = (t - e->t0) * 1e-9f, s = RTT(b, 3), rm = mn(mn(e->rttA, e->rttB), e->rttv), d = mx(0.04f, s);
+  if (e->modo == ARRANCA) {                       /* como el arranque de TCP: el doble por vuelta mientras se use y no se vea cola */
+    if (vuelo > 0.5f * mn(e->gan, e->pac * s) && r < rm + e->cb * 1e-4f + mx(0.045f, mn(0.09f, 0.55f * rm))) e->gan = mn(e->gan + n, 2 * e->R * d);
+    ritmo0(b, e, d);
+  }
+  if (e->modo != AJUSTA || e->fase != BAJA) d = mx(0.04f, mn(s, 1.25f * rm + 0.02f));       /* con cola, no esperar a que la vuelta entera pase por ella */
+  if (T >= d && (e->ent + e->per >= 24000 || T >= d + 0.25f)) mide(b, e, t, vuelo);
+}
+__attribute__((visibility("hidden"), used)) void ac_perd(char *b, int64_t n) { E *e = EST(b); if (e->R == 0) empieza(b, e); e->per += n; }
+__attribute__((visibility("hidden"), used)) int64_t ac_vent(char *b) {
+  E *e = EST(b); float s = RTT(b, 3), rmin = mn(e->rttA, e->rttB);
+  if (e->R == 0) empieza(b, e);
+  if (s <= 0) return 10240;
+  if (rmin > 1e8f) rmin = s;
+  if (e->modo == ARRANCA) return (int64_t)e->gan;
+  if (e->modo == PLENO || e->bw <= 0) return (int64_t)(1.5f * e->pac * s) + 16384;
+  return (int64_t)(e->bw * (2 * rmin + 0.04f) + mn(24576, 8192 + 0.1f * e->bw));
+}
+
+/* ---------- ofuscacion (XPlus): clave = SHA256(clave | sal), se repite cada 32 bytes ---------- */
+static const uint32_t K256[64] __attribute__((aligned(64))) = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
+    0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
+    0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
+    0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+    0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+    0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+static const uint32_t H256[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+#define ROR(x, n) ((x) >> (n) | (x) << (32 - (n)))
+static uint32_t be32(const void *p) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
+static void bloque_c(uint32_t h[8], const uint8_t *p) {
+  uint32_t w[16], s[8]; for (int i = 0; i < 16; i++) w[i] = be32(p + 4 * i);
+  for (int i = 0; i < 8; i++) s[i] = h[i];
+  for (int i = 0; i < 64; i++) {
+    if (i > 15) { uint32_t a = w[(i + 1) & 15], b = w[(i + 14) & 15]; w[i & 15] += (ROR(a, 7) ^ ROR(a, 18) ^ a >> 3) + w[(i + 9) & 15] + (ROR(b, 17) ^ ROR(b, 19) ^ b >> 10); }
+#define V(x) s[((x) - i) & 7]
+    uint32_t e = V(4), a = V(0), t = V(7) + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + (V(6) ^ (e & (V(5) ^ V(6)))) + K256[i] + w[i & 15];
+    V(3) += t; V(7) = t + (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & V(1)) | (V(2) & (a | V(1))));
+#undef V
+  }
+  for (int i = 0; i < 8; i++) h[i] += s[i];
+}
+__attribute__((target("sha,sse4.1,ssse3"))) static void bloque_ni(uint32_t h[8], const uint8_t *p) {
+  const __m128i orden = _mm_set_epi64x(0x0c0d0e0f08090a0bull, 0x0405060700010203ull);
+  __m128i t = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)h), 0xB1), b = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)(h + 4)), 0x1B), a = _mm_alignr_epi8(t, b, 8), w[4];
+  b = _mm_blend_epi16(b, t, 0xF0); __m128i a0 = a, b0 = b;
+  for (int i = 0; i < 4; i++) w[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16 * i)), orden);
+  for (int i = 0; i < 16; i++) {
+    if (i > 3) { __m128i x = _mm_add_epi32(_mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]), _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4)); w[i & 3] = _mm_sha256msg2_epu32(x, w[(i + 3) & 3]); }
+    __m128i k = _mm_add_epi32(w[i & 3], _mm_load_si128((const __m128i *)(K256 + 4 * i))); b = _mm_sha256rnds2_epu32(b, a, k); a = _mm_sha256rnds2_epu32(a, b, _mm_shuffle_epi32(k, 0x0E));
+  }
+  a = _mm_add_epi32(a, a0); b = _mm_add_epi32(b, b0); t = _mm_shuffle_epi32(a, 0x1B); b = _mm_shuffle_epi32(b, 0xB1);
+  _mm_storeu_si128((__m128i *)h, _mm_blend_epi16(t, b, 0xF0)); _mm_storeu_si128((__m128i *)(h + 4), _mm_alignr_epi8(b, t, 8));
+}
+static int hay_ni;
+static void clave(const uint8_t *k, int n, const uint8_t *sal, uint8_t o[32]) {     /* n <= 39: siempre un bloque */
+  uint8_t b[64] __attribute__((aligned(16))) = {0}; uint32_t h[8]; for (int i = 0; i < n; i++) b[i] = k[i];
+  memcpy(b + n, sal, 16); b[n + 16] = 0x80; b[62] = (n + 16) * 8 >> 8; b[63] = (n + 16) * 8; for (int i = 0; i < 8; i++) h[i] = H256[i];
+  if (hay_ni) bloque_ni(h, b); else bloque_c(h, b);
+  for (int i = 0; i < 8; i++) { uint32_t v = __builtin_bswap32(h[i]); memcpy(o + 4 * i, &v, 4); }
+}
+static void mezcla(uint8_t *o, const uint8_t *p, int64_t n, const uint8_t k[32]) {
+  __m128i a = _mm_loadu_si128((const __m128i *)k), b = _mm_loadu_si128((const __m128i *)(k + 16)); int64_t i = 0;
+  for (; i + 32 <= n; i += 32) { _mm_storeu_si128((__m128i *)(o + i), _mm_xor_si128(_mm_loadu_si128((const __m128i *)(p + i)), a)); _mm_storeu_si128((__m128i *)(o + i + 16), _mm_xor_si128(_mm_loadu_si128((const __m128i *)(p + i + 16)), b)); }
+  for (; i < n; i++) o[i] = p[i] ^ k[i & 31];
+}
+
+/* ---------- envio: un solo sendmsg con segmentacion UDP para todo el grupo que prepara quic-go ---------- */
+typedef struct { uint8_t *p; int64_t n, cap; } Trozo;
+typedef struct { uint64_t rbx, rcx, rdi; } Regs;             /* lo que recibira la funcion original si queda algo por enviar */
+static uint64_t semilla; static __thread uint64_t az __attribute__((tls_model("initial-exec")));
+static int familia, sin_gso, gso_bien, gso_mal;
+static uint64_t azar(void) { uint64_t z; if (!az) az = semilla ^ (uintptr_t)&az ^ __builtin_ia32_rdtsc(); z = (az += 0x9e3779b97f4a7c15ull); z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9ull; z = (z ^ z >> 27) * 0x94d049bb133111ebull; return z ^ z >> 31; }
+static long llama3(long n, long a, long b, long c) { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory"); return r; }
+#define MAXG 32
+__attribute__((visibility("hidden"), used)) int64_t ac_envia(char *c, Trozo *p, int64_t n, char *ait, char *ad, Regs *g) {
+  if (*(uintptr_t *)(*(char **)c + 0x48) != 0x948c40 || *(uintptr_t *)(ait + 24) != 0x56f580 || n <= 0) return 0;   /* ofuscado y a una direccion UDP */
+  char *o = *(char **)(c + 8), *x = *(char **)(o + 16); int fd = (int)*(int64_t *)(**(char ***)o + 16);
+  const uint8_t *k = *(uint8_t **)x, *ip = *(uint8_t **)ad; int64_t nk = *(int64_t *)(x + 8), nip = *(int64_t *)(ad + 8); int puerto = (int)*(int64_t *)(ad + 24);
+  if (nk < 1 || nk > 39 || (nip != 4 && nip != 16) || *(int64_t *)(ad + 40)) return 0;
+  union { struct sockaddr_in v4; struct sockaddr_in6 v6; struct sockaddr sa; } d; memset(&d, 0, sizeof d);
+  if (!familia) { socklen_t l = sizeof d; __asm__ volatile("" ::: "memory"); long r = llama3(SYS_getsockname, fd, (long)&d, (long)&l); if (r) return 0; familia = d.sa.sa_family; memset(&d, 0, sizeof d); }
+  int es4 = nip == 4 || !memcmp(ip, "\0\0\0\0\0\0\0\0\0\0\xff\xff", 12);
+  if (familia == AF_INET) { if (!es4) return 0; d.v4.sin_family = AF_INET; d.v4.sin_port = htons(puerto); memcpy(&d.v4.sin_addr, ip + nip - 4, 4); }
+  else if (familia == AF_INET6) { d.v6.sin6_family = AF_INET6; d.v6.sin6_port = htons(puerto); if (nip == 16) memcpy(&d.v6.sin6_addr, ip, 16); else { d.v6.sin6_addr.s6_addr[10] = d.v6.sin6_addr.s6_addr[11] = 0xff; memcpy(d.v6.sin6_addr.s6_addr + 12, ip, 4); } }
+  else return 0;
+  uint8_t sal[MAXG][16] __attribute__((aligned(16))), cl[MAXG][32]; struct iovec v[2 * MAXG]; int64_t i = 0; int tope = sin_gso ? 1 : MAXG;
+  while (i < n) {
+    int m = 0; int64_t tam = p[i].n, suma = 0;
+    while (i + m < n && m < tope && p[i + m].n <= tam && p[i + m].n > 0 && suma + tam + 16 < 65000) {
+      uint64_t a = azar(), b = azar(); memcpy(sal[m], &a, 8); memcpy(sal[m] + 8, &b, 8); clave(k, nk, sal[m], cl[m]); mezcla(p[i + m].p, p[i + m].p, p[i + m].n, cl[m]);
+      v[2 * m] = (struct iovec){sal[m], 16}; v[2 * m + 1] = (struct iovec){p[i + m].p, (size_t)p[i + m].n}; suma += p[i + m].n + 16; m++;
+      if (p[i + m - 1].n < tam) break;                                     /* solo el ultimo puede ser mas corto */
+    }
+    if (!m) break;
+    char ctl[CMSG_SPACE(2)] __attribute__((aligned(8))) = {0}; struct msghdr h = {.msg_name = &d, .msg_namelen = familia == AF_INET ? sizeof d.v4 : sizeof d.v6, .msg_iov = v, .msg_iovlen = 2 * m};
+    if (m > 1) { h.msg_control = ctl; h.msg_controllen = sizeof ctl; struct cmsghdr *q = CMSG_FIRSTHDR(&h); q->cmsg_level = SOL_UDP; q->cmsg_type = UDP_SEGMENT; q->cmsg_len = CMSG_LEN(2); uint16_t s = tam + 16; memcpy(CMSG_DATA(q), &s, 2); }
+    long r;
+    do r = llama3(SYS_sendmsg, fd, (long)&h, MSG_NOSIGNAL); while (r == -EINTR);
+    if (r < 0) {                                                           /* se deja como estaba y lo termina la funcion original */
+      for (int j = 0; j < m; j++) mezcla(p[i + j].p, p[i + j].p, p[i + j].n, cl[j]);
+      if (m > 1 && r != -EAGAIN) { if (!gso_bien && ++gso_mal >= 4) sin_gso = 1; tope = 1; continue; }       /* este sistema o esta ruta no puede: de uno en uno */
+      break;
+    }
+    if (m > 1) gso_bien = 1;
+    i += m;
+  }
+  if (i == n) return 1;
+  g->rbx = (uint64_t)(p + i); g->rcx = n - i; g->rdi = n - i; return 0;
+}
+__attribute__((visibility("hidden"), used)) int64_t ac_limpia(char *x, const uint8_t *in, int64_t n, uint8_t *out, int64_t no) {
+  int64_t m = n - 16, nk = *(int64_t *)(x + 8); uint8_t c[32]; if (m <= 0 || no < m || nk < 1 || nk > 39) return 0;
+  clave(*(uint8_t **)x, nk, in, c); mezcla(out, in + 16, m, c); return m;
+}
+/* CanSend: ademas de la ventana, el ritmo del momento. Con la linea casi vacia (empieza una pagina) sale mas rapido; en
+   cuanto hay media ida y vuelta en camino, al ritmo medido. Asi lo pequeno llega antes y lo grande no hace cola */
+__attribute__((visibility("hidden"), used)) int64_t ac_puede(char *b, int64_t vuelo) {
+  int64_t v = ac_vent(b); E *e = EST(b); float rmin = mn(e->rttA, e->rttB); if (rmin > 1e8f) rmin = RTT(b, 3);
+  if (e->modo == AJUSTA) BPS(b) = (int64_t)(vuelo < 0.5f * e->bw * rmin && e->pm < 0.03f ? 2.5f * e->pac : e->pac);
+  return vuelo < v;
+}
+/* De la convencion de Go (rax, rbx, rcx, rdi, rsi, r8, r9...) a la de C, con pila propia: la de una gorutina es minuscula */
+#define PUENTE(nombre, antes, f) ".globl " nombre "\n.hidden " nombre "\n" nombre ":\n pushq %rbp\n movq %rsp,%rbp\n movq ac_pila@gottpoff(%rip),%r11\n addq %fs:0,%r11\n leaq " TAM "(%r11),%rsp\n" antes " call " f "\n xorps %xmm15,%xmm15\n movq %rbp,%rsp\n popq %rbp\n ret\n"
+#define TAM "16384"
+__asm__(".text\n"
+  PUENTE("ac_p_conf", " movq %rdi,%r9\n movq %rax,%rdi\n movq %rcx,%rsi\n movq %r8,%rdx\n movq %r9,%rcx\n", "ac_conf")
+  PUENTE("ac_p_perd", " movq %rax,%rdi\n movq %rcx,%rsi\n", "ac_perd")
+  PUENTE("ac_p_vent", " movq %rax,%rdi\n", "ac_vent")
+  PUENTE("ac_p_pued", " movq %rax,%rdi\n movq %rbx,%rsi\n", "ac_puede")
+  PUENTE("ac_p_limp", " movq %rsi,%r9\n movq %rax,%rdi\n movq %rbx,%rsi\n movq %rcx,%rdx\n movq %r9,%rcx\n", "ac_limpia")
+  /* WritePackets(rax c, rbx rcx rdi paquetes, rsi r8 direccion, r9 r10 r11 oob) -> rax n, rbx rcx error */
+  ".globl ac_p_envia\n.hidden ac_p_envia\nac_p_envia:\n pushq %rbp\n movq %rsp,%rbp\n movq ac_pila@gottpoff(%rip),%r12\n addq %fs:0,%r12\n leaq " TAM "(%r12),%rsp\n"
+  " pushq %rax\n pushq %rcx\n pushq %r8\n pushq %rsi\n pushq %r9\n pushq %r10\n pushq %r11\n subq $8,%rsp\n subq $32,%rsp\n"
+  " movq %rbx,(%rsp)\n movq %rcx,8(%rsp)\n movq %rdi,16(%rsp)\n"
+  " movq %rsi,%r9\n movq %rax,%rdi\n movq %rbx,%rsi\n movq %rcx,%rdx\n movq %r9,%rcx\n movq %rsp,%r9\n call ac_envia\n"
+  " movq (%rsp),%rbx\n movq 8(%rsp),%rcx\n movq 16(%rsp),%rdi\n addq $40,%rsp\n movq %rax,%r12\n"
+  " popq %r11\n popq %r10\n popq %r9\n popq %rsi\n popq %r8\n addq $8,%rsp\n popq %rax\n xorps %xmm15,%xmm15\n movq %rbp,%rsp\n popq %rbp\n"
+  " testq %r12,%r12\n jnz 1f\n cmpq 16(%r14),%rsp\n jbe 2f\n subq $0x48,%rsp\n movabsq $0x7d6f8e,%r12\n jmp *%r12\n"
+  "2: movabsq $0x7d702c,%r12\n jmp *%r12\n"
+  "1: movq %rcx,%rax\n xorl %ebx,%ebx\n xorl %ecx,%ecx\n ret\n"
+  /* (*pacer).TimeUntilSend: rdi = ns hasta poder enviar un paquete, xmm1 = bytes por segundo. Espera lo que tardan ac_paq
+     paquetes, entre ac_min y ac_max: despertar por cada paquete es lo que mas CPU gasta con muchos moviles lentos */
+  ".globl ac_p_paso\n.hidden ac_p_paso\nac_p_paso:\n movsd ac_paq(%rip),%xmm0\n divsd %xmm1,%xmm0\n cvttsd2si %xmm0,%rdx\n cmpq ac_min(%rip),%rdx\n cmovlq ac_min(%rip),%rdx\n cmpq ac_max(%rip),%rdx\n cmovgq ac_max(%rip),%rdx\n"
+  " cmpq %rdx,%rdi\n cmovlq %rdx,%rdi\n movabsq $0x949fb7,%r12\n jmp *%r12\n");
+__attribute__((visibility("hidden"))) double ac_paq = 6 * 1350 * 1e9;
+__attribute__((visibility("hidden"))) int64_t ac_min = 4000000, ac_max = 12000000;
+void ac_p_limp(void); void ac_p_envia(void); void ac_p_paso(void);
+void ac_p_conf(void); void ac_p_perd(void); void ac_p_vent(void); void ac_p_pued(void);
+
+/* ---------- arranque: si el programa no es exactamente el oficial (se comprueba todo su codigo), no se cambia nada ---------- */
+#define TEXTO 0x403420ul
+#define TAMANO 0x666a25ul
+#define HUELLA 0xdbd157497be0e655ull
+typedef struct { uint32_t d, n; const char *es; } Cambio;
+static const Cambio cambios[] = {
+  /* Subida: la ventana empieza en 512 KB (1,25 MB por movil) y quic-go la dobla mientras haga falta, hasta la de config.json (la
+     oficial). Con la grande desde el principio, un movil que envia mas de lo que da su linea se ahoga: 0,1 Mbps en una de 10 */
+  {0x97295c, 7, "\x48\xc7\xc2\x00\x00\x08\x00"}, {0x972972, 7, "\x48\xc7\xc2\x00\x00\x14\x00"},
+  {0x786b41, 1, "\x08"},                           /* y crece segun el menor retraso visto, no el que inflan las colas del propio movil */
+  {0x949ec5, 4, "\x80\x96\x98\x00"},               /* margen del ritmo: de 2 a 10 ms, para recuperar el retraso si la CPU estaba ocupada */
+  {0x446f36, 4, "\xe8\x03\x00\x00"}, {0x4470c0, 4, "\xe8\x03\x00\x00"},      /* el vigilante de Go, cada 1 ms y no cada 20 us: la quinta parte de la CPU */
+};
+static const struct { uint32_t d; void (*a)(void); } saltos[] = {
+  {0x949780, ac_p_conf}, {0x9499c0, ac_p_perd}, {0x949600, ac_p_vent}, {0x9495a0, ac_p_pued}, {0x949fa7, ac_p_paso}, {0x7d6f80, ac_p_envia}, {0x8ca1a0, ac_p_limp}};
+__attribute__((constructor)) static void ini(void) {
+  unsetenv("LD_PRELOAD");                          /* que no lo hereden los iptables y sysctl que lanza */
+  uintptr_t a = TEXTO & ~4095ul, z = (TEXTO + TAMANO + 4095) & ~4095ul; static unsigned char v[(TAMANO >> 12) + 3];
+  if (mincore((void *)a, z - a, v)) return;        /* otro programa: ahi no hay nada */
+  uint64_t h = 0; for (size_t i = 0; i < TAMANO / 8; i++) { h = (h ^ ((const uint64_t *)TEXTO)[i]) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
+  if (h != HUELLA) { fprintf(stderr, "acelera: no es el programa oficial, se deja como esta\n"); return; }
+  if (!access("/etc/vpspanel/motor.off.udp", F_OK)) { fprintf(stderr, "acelera: apagado (motor.off.udp)\n"); return; }
+#if defined(__x86_64__)
+  __builtin_cpu_init(); { unsigned x, b, c, d; __asm__("cpuid" : "=a"(x), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0)); hay_ni = (b >> 29 & 1) && __builtin_cpu_supports("sse4.1") && __builtin_cpu_supports("ssse3"); }
+#endif
+  if (getrandom(&semilla, 8, 0) != 8) semilla = __builtin_ia32_rdtsc();
+  struct utsname u; sin_gso = !uname(&u) && atoi(u.release) < 5;             /* en los nucleos 4.x la segmentacion UDP da problemas */
+  if (mprotect((void *)a, z - a, PROT_READ | PROT_WRITE | PROT_EXEC)) { fprintf(stderr, "acelera: el sistema no lo permite\n"); return; }
+  for (size_t i = 0; i < sizeof cambios / sizeof *cambios; i++) memcpy((void *)(uintptr_t)cambios[i].d, cambios[i].es, cambios[i].n);
+  for (size_t i = 0; i < sizeof saltos / sizeof *saltos; i++) {              /* mov r12, funcion; jmp r12 */
+    unsigned char c[13] = {0x49, 0xbc}; void *f = (void *)saltos[i].a; memcpy(c + 2, &f, 8); c[10] = 0x41; c[11] = 0xff; c[12] = 0xe4; memcpy((void *)(uintptr_t)saltos[i].d, c, 13); }
+  mprotect((void *)a, z - a, PROT_READ | PROT_EXEC);
+  fprintf(stderr, "acelera: activo\n");
+}
+UCEOF
+}
+
 inst_udp() {
   log_use udp "Instalar UDP Custom"
   ensure_base || return 1
@@ -10846,11 +11230,10 @@ inst_udp() {
     *) err "UDP Custom solo tiene binario para x86_64 (este servidor es $(uname -m))"; return 1 ;;
   esac
 
-  local dir=/etc/udp-custom tmp url=${UDPCUSTOM_URL:-$UDP_BIN_URL} sum
+  local dir=/etc/udp-custom tmp sum
   if [[ -n ${FORCE:-} || ! -x $dir/udp-custom ]]; then
     tmp=$(mktemp)
-    if ! run "Descargando UDP Custom" \
-         curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$tmp" "$url"; then
+    if ! run "Descargando UDP Custom" udp_baja "$tmp"; then
       err "No se pudo descargar UDP Custom. Revisa la conexion del VPS."
       rm -f "$tmp"; return 1
     fi
@@ -10921,29 +11304,36 @@ udp_reserve() {   # aparta los puertos del panel ahora y en cada arranque (conse
 }
 
 conf_udp() {   # configuracion y servicio de UDP Custom con el puerto actual
-  local dir=/etc/udp-custom rc r w=32
-  # Ventanas de recepcion: lo que cada cliente puede tener en vuelo HACIA el VPS, y es RAM del VPS. 32 y 80 MB por cliente
-  # agotan un VPS pequeno con unas decenas de subidas; 8 y 20 MB siguen dando mas de 300 Mbps de subida con 200 ms.
-  r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
-  if (( r < 900 )); then w=4; elif (( r < 3500 )); then w=8; elif (( r < 8000 )); then w=16; fi
+  local dir=/etc/udp-custom rc ac=''
+  # Los tamanos de ventana (lo que un movil puede tener en camino HACIA el VPS) son los del programa oficial. Con el
+  # acelerador cada movil empieza con poco y crece solo hasta ahi si su linea lo aprovecha: un VPS pequeno no gasta RAM de mas.
   cat > "$dir/config.json" <<EOF
 {
   "listen": ":$PORT_UDP",
-  "stream_buffer": $(( w * 1048576 )),
-  "receive_buffer": $(( w * 5 / 2 * 1048576 )),
+  "stream_buffer": 33554432,
+  "receive_buffer": 83886080,
   "auth": { "mode": "passwords" }
 }
 EOF
   udp_reserve                                      # antes de (re)iniciarlo
+  udp_acel && ac="Environment=LD_PRELOAD=$UDP_ACEL
+ExecStopPost=-/usr/local/bin/vps-fw udpfin
+"
   # udp-custom crea reglas DNAT para casi todos los puertos UDP y no las borra al detenerse:
   # se limpian antes de cada inicio y al detenerlo, asi no capturan puertos de otros servicios.
   mkunit udp-custom "UDP Custom" "$dir/udp-custom server -exclude $(udp_excl)" \
     "WorkingDirectory=$dir
-$(go_env 45)
-ExecStartPre=-/usr/local/bin/vps-fw udpclean $PORT_UDP
+${ac}ExecStartPre=-/usr/local/bin/vps-fw udpclean $PORT_UDP
 ExecStopPost=-/usr/local/bin/vps-fw udpclean $PORT_UDP"
   fw_sync
   verify udp "UDP Custom"; rc=$?
+  if (( rc )) && [[ -n $ac ]]; then                # se prueba sin el acelerador; si tampoco funciona, no era por el
+    warn "Se prueba UDP Custom sin el acelerador."
+    touch "$BASE/motor.off.udp"
+    FORCE='' conf_udp && return 0
+    rm -f "$BASE/motor.off.udp"
+    return 1
+  fi
   veil_fallback_sync                               # el disfraz VEIL (si esta activado) le pasa lo que no es veil
   return $rc
 }
