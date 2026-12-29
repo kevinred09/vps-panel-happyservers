@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v4.2.0 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v3.9.2 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
-#  BadVPN-UDPGW, UDP Custom, HCR Tunnel, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
-#  Sistemas: Ubuntu 20.04/22.04/24.04 y Debian 11/12/13 (como root)
+#  BadVPN-UDPGW, UDP Custom, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
+#  Sistemas: Ubuntu 20.04/22.04/24.04 y Debian 11/12 (como root)
 #
 #  Uso:
 #    bash vps-panel.sh                 registro del VPS (1a vez) + menu ("vpspanel")
@@ -33,7 +33,6 @@
 #  servicios.
 #  Los puertos se cambian en Preparacion del sistema y se guardan en /etc/vpspanel/ports.conf
 #    UDPCUSTOM_URL=<url> vpspanel      (opcional) usar otro binario de udp-custom
-#    HCR_URL=<url> vpspanel            (opcional) usar otro hcr-server (por ejemplo, uno mas nuevo que publique ePro)
 #    SLOWDNS_NS=<ns> vpspanel --install-all   (opcional) incluir SlowDNS sin preguntar
 #
 #  Instalacion desde cero (VPS nuevo): el panel espera a que terminen las actualizaciones
@@ -62,8 +61,8 @@
 #    vps-rollback                    volver a la version anterior del panel
 #
 #  Optimizacion de red (PREPARACION DEL SISTEMA > 17): se aplica sola. Buffers UDP de 16 MB para
-#  UDP Custom, cola de red, conntrack, RPS (todos los nucleos procesan la red), BadVPN con 256
-#  conexiones UDP por usuario (antes 64 y 20) con menos memoria, ventana de Dropbear segun la
+#  UDP Custom, cola de red, conntrack, RPS (todos los nucleos procesan la red), BadVPN con 64
+#  conexiones UDP por usuario (antes 20) con casi la misma memoria, ventana de Dropbear segun la
 #  RAM y TCP con BBR.
 #  Muestra donde esta el cuello de botella de cada VPS y se puede deshacer.
 #
@@ -92,6 +91,14 @@
 #  corrige el aviso "cannot stat health.list.tmp". El diagnostico de red cuenta las perdidas UDP
 #  despues de reiniciar los servicios y, con la CPU llena, muestra que programas la usan.
 #
+#  3.7.0: PAGINA WEB DE CUENTAS (PREPARACION DEL SISTEMA > 29). Una sola pagina para todas tus VPS: tus
+#  clientes crean su usuario y contrasena, los cambian y ven cuando vence su cuenta; el visitante elige el
+#  servidor y la cuenta se crea en esa VPS. En la VPS donde va la pagina: opcion 1 (instalar) y opcion 3
+#  (codigo de conexion). En cada VPS nueva: opcion 2 y pegar el codigo (sirve una sola vez). Sin dominio la
+#  pagina se abre con http://IP:8443; con dominio (Cloudflare) ver DIRECCIONES Y ESTADO. Al actualizar el
+#  panel, la pagina se actualiza sola la proxima vez que se abre. Todo el codigo esta en el bloque
+#  "PAGINA WEB DE CUENTAS" (al final del archivo); lo demas del panel no cambia.
+#
 #  3.8.0: OPENVPN UDP (protocolo nuevo: PREPARACION DEL SISTEMA > [30]). Una conexion UDP real con las mismas
 #  cuentas SSH del panel (usuario y contrasena; el vencimiento y el limite de las cuentas se respetan igual
 #  que en OpenVPN TCP), para las apps que piden OpenVPN en UDP. Es un servicio aparte
@@ -112,7 +119,7 @@
 #  operadores moviles que reconocen OpenVPN por su primer paquete y cortan el flujo (con Wi-Fi conecta, con datos
 #  moviles no), mientras que UDP Custom pasa porque va cifrado y salta de puerto. VEIL hace lo mismo con OpenVPN:
 #  un rele (vps-veil.py, servicio vpspanel-veil) escucha en una ventana de puertos UDP (por defecto 6000-6063),
-#  abre los datagramas cifrados de Tunelo 1.5 o mas nuevo y se los pasa al OpenVPN UDP de siempre. Genera
+#  abre los datagramas cifrados de HTTP BRUMA y se los pasa al OpenVPN UDP de siempre. Genera
 #  /etc/vpspanel/openvpn/cliente-udp-veil.ovpn (con la clave). No instala nada que falte ni reinicia nada: UDP
 #  Custom, OpenVPN UDP y el resto siguen igual; una regla de nat deja la ventana libre de UDP Custom (el rele la
 #  repone solo). INSTALAR TODOS (5) no lo activa: es opcional. Quitarlo: [30] > QUITAR DISFRAZ VEIL.
@@ -121,64 +128,8 @@
 #  esta instalado, el rele (FALLBACK en veil.conf) se los pasa tal cual y devuelve sus respuestas por el mismo
 #  puerto de la ventana, como hacia el DNAT. En un VPS que ya tiene VEIL se aplica repitiendo [30] > ACTIVAR DISFRAZ
 #  VEIL (conserva la clave y reinicia solo el rele). Nada mas cambia.
-#
-#  3.10.0: RENDIMIENTO. La interfaz no cambia.
-#  - Motor nativo (vps-motor, en C; se compila solo al instalar) para WebSocket, SOCKS, WS-ePro y SSL. Tras el saludo
-#    entrega la conexion a SSH y se quita de en medio: los datos ya no pasan dos veces por el VPS. SSL atiende TLS el
-#    mismo, sin stunnel detras de otro proxy. Si no se puede compilar o no funciona en un VPS, siguen los motores de
-#    siempre (vps-proxy.py y stunnel). Para forzarlos: touch /etc/vpspanel/motor.off y REPARAR el protocolo.
-#  - Reiniciar WebSocket, SOCKS, WS-ePro o SSL (puerto, banner, certificado) ya no corta a los conectados.
-#  - Cuentas de tunel por OpenSSH: sin sesion de escritorio (systemd --user) ni mensajes de bienvenida por cada
-#    conexion (la mitad de RAM por usuario) y sin compresion (el trafico ya va cifrado).
-#  - V2Ray: crear una cuenta muestra antes las que ya hay; crear, eliminar o vencer una ya no reinicia V2Ray.
-#  - WireGuard: crear un cliente muestra antes los que ya hay. Eliminar una cuenta SSH corta tambien sus sesiones de
-#    Dropbear.
-#
-#  4.0.0: RENDIMIENTO EN TODOS LOS PROTOCOLOS. La interfaz no cambia. Las cifras son medidas (3.10.0 -> 4.0.0).
-#  - Un solo motor nativo (vps-motor) atiende ahora tambien Dropbear, BadVPN-UDPGW y VEIL. Cada servicio conserva su
-#    programa de siempre como respaldo: si el motor falla en uno, solo ese vuelve al anterior (motor.off.CLAVE).
-#  - SSH y Dropbear: las sesiones salen de un proceso ya cargado que se duplica (como hacen los servidores web), en vez de
-#    arrancar un sshd entero por cliente: la mitad de RAM y un tercio menos de CPU por conexion. Si cambia la configuracion,
-#    las llaves o el programa, el molde se rehace solo.
-#  - Dropbear ya no rechaza inicios de sesion cuando muchos moviles comparten IP (su limite era 5 a la vez por IP).
-#  - BadVPN-UDPGW: 256 conversaciones por usuario (antes 64), 4 veces mas paquetes por segundo y casi sin RAM por usuario; el
-#    trafico pequeno (juegos, llamadas) ya no espera detras de las descargas. Con RAM de menos de 900 MB son 128.
-#  - VEIL: el rele pasa de Python a C (la sexta parte de CPU por paquete), mismo formato, misma clave y mismos perfiles.
-#  - OpenVPN: una clave equivocada ya no congela a los demas usuarios (hasta 2 segundos cada vez); un tercio menos de CPU en
-#    UDP; el tope de 250 clientes pasa a 500, 1500 o 4000 segun la RAM. Los .ovpn entregados siguen valiendo.
-#  - V2Ray: memoria por conexion segun la RAM del VPS y menos CPU. La lista de cuentas muestra tambien las creadas fuera del
-#    panel, y una cuenta vencida deja de funcionar aunque la eliminacion automatica este apagada. El certificado de dominio
-#    nuevo se pide con clave ECDSA (28 veces menos CPU al firmar cada conexion).
-#  - SlowDNS y Psiphon: memoria segun la RAM del VPS. Squid: sin lo que un tunel no usa, y se instala sin esperas.
-#  - Si el VPS cambia de RAM (otro plan) o sube de version del sistema, los ajustes y el motor se rehacen solos al abrir el
-#    panel (o en la copia diaria).
-#  - Firewall: las reglas se cambian de una sola vez (ningun puerto queda cerrado mientras tanto).
-#  - Descargas y compilaciones: un paso que falla detiene la instalacion (antes una suma SHA256 distinta en Go no la paraba).
-#  - Panel: las pantallas salen varias veces mas rapido.
-#
-#  4.1.0: UDP CUSTOM MUCHO MAS RAPIDO Y SIN LIMITES. La interfaz no cambia.
-#  - Es el programa oficial de HTTP Custom (de su repositorio, commit fijo y SHA256), con sus mismos valores y sin los topes
-#    de memoria que le puso la 4.0.0. El archivo no se modifica.
-#  - El oficial tiene un fallo: si la app pide mas velocidad (RX) de la que da la linea del movil, reenvia cada vez mas y la
-#    descarga se ahoga, hasta 0 Mbps. El acelerador (udp-acelera, se compila en el VPS) lo corrige en memoria al arrancar:
-#    mide lo que entrega la linea de cada movil y va a esa velocidad, tanto si la app pide de mas como si pide de menos.
-#    El limite es 1 Gbps por movil (o el RX de la app, si es mayor). Con lineas que cambian (4G) sube y baja en decimas.
-#  - Subida: un movil que envia mas de lo que da su linea tampoco se ahoga. La velocidad de subida la sigue poniendo la app (TX).
-#  - Menos CPU por MB: los paquetes salen en grupos (una sola llamada al sistema) y la ofuscacion usa las instrucciones SHA
-#    del procesador.
-#  - Si el programa no es exactamente el oficial, o el acelerador falla, UDP Custom sigue solo con el programa oficial.
-#    Para apagarlo: touch /etc/vpspanel/motor.off.udp && systemctl restart udp-custom   (REPARAR lo vuelve a activar)
-#
-#  4.2.0: HCR TUNNEL (PREPARACION DEL SISTEMA > 31), el transporte nuevo de HTTP Custom. Lo demas no cambia.
-#  - Es el servidor oficial (hcr-server de ePro, la version que admite la app nueva), comprobado con SHA256. Lleva el SSH en
-#    muchas conexiones cortas, una por peticion, en vez de una larga. Se entra con las mismas cuentas SSH.
-#  - Por defecto: puerto 8888, con y sin TLS a la vez (auto). El certificado es el del dominio (GEN DOMI/CERT-SSL) si lo hay;
-#    si no, uno propio, y en la app hay que activar "Permitir inseguro".
-#  - Corre con un usuario sin privilegios y admite miles de sesiones a la vez, tambien desde la misma IP (de fabrica: 32, y 16
-#    por IP; los moviles de un operador comparten IP).
-#  - Cada sesion SSH sale del vivero del motor nativo (un tercio menos de RAM por usuario), y cada respuesta sale con una
-#    ventana inicial de 24 paquetes en vez de 10: en lineas simuladas, de un 16 a un 32 % mas de velocidad con 4G y fibra, e
-#    igual con 3G. Si algo de esto no funciona en un VPS, HCR sigue sin ello.
+#  3.9.2: el disfraz VEIL se llama como la app (HTTP BRUMA). Donde ya estaba activado no cambia nada: los perfiles
+#  entregados siguen valiendo, porque el rele guarda en veil.conf (NAME) el nombre con el que se hicieron.
 #
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
@@ -193,7 +144,7 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=4.2.0
+VERSION=3.9.2
 PREP_V=3      # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
@@ -233,15 +184,10 @@ BK_KEEP_EV=15              # copias manuales y de antes de actualizar, restaurar
 BK_FORMAT=1                # formato de las copias (MANIFEST: format=1)
 SCRIPT_BK=$BK_DIR/scripts  # versiones anteriores del panel (vps-rollback)
 PANEL_BIN=${VPSPANEL_BIN:-/usr/local/bin/vpspanel}
-HELPERS_V=11               # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
+HELPERS_V=7                # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
 # Enlace RAW del instalador en tu repositorio: en ACTUALIZAR PANEL basta con ENTER. Si alguna vez
 # actualizas desde otro enlace, el panel recuerda ese (/etc/vpspanel/update.url) y lo usa primero.
 UPDATE_URL='https://raw.githubusercontent.com/kevinred09/vps-panel-happyservers/main/vps-panel.sh'
-HCR_BIN_URLS=(https://raw.githubusercontent.com/zuri360/hcr/e75b4144812a6185ff989f438e6a9675d79ec631/hcr-server
-              https://raw.githubusercontent.com/Lacasot8/Epro/5da42ad744a8cde3044ae3fefad4ab5effdf4ef5/bin/hcr-server
-              https://raw.githubusercontent.com/Lacasx1/Rag/57da86d64b34971da5406d4cff0073446c7d4ee9/assets/hcr-server-linux-amd64.tar.gz
-              https://raw.githubusercontent.com/CT40-77/Rag/0b959d674569f2516b3e6fb78d80c5b6946546bd/assets/hcr-server-linux-amd64.tar.gz
-              "${UPDATE_URL%/*}/hcr-server")     # ver HCR_BIN_SHA256
 # Aviso de version nueva: lo ultimo que se vio en GitHub se guarda en /run (se borra al reiniciar y
 # no entra en las copias de seguridad). UPD_EVERY: segundos minimos entre dos revisiones.
 UPD_EVERY=300
@@ -250,12 +196,12 @@ UPD_AVAIL=$UPD_DIR/avail   # "sha256 version" de lo publicado (no existe si lo p
 UPD_STAMP=$UPD_DIR/stamp   # hora (en segundos) de la ultima revision
 
 # Optimizacion de red (ver el bloque "Optimizacion de red")
-NETOPT_V=3                 # version de la optimizacion: si cambia, se vuelve a aplicar sola
+NETOPT_V=2                 # version de la optimizacion: si cambia, se vuelve a aplicar sola
 NETOPT_CONF=/etc/sysctl.d/60-vpspanel-red.conf   # el /etc/sysctl.conf del administrador sigue mandando
 NETOPT_MODS=/etc/modules-load.d/vpspanel.conf     # modulos que se cargan antes de aplicar los ajustes
 NETOPT_HASH=/etc/modprobe.d/vpspanel.conf         # tamano de la tabla de conntrack al cargar el modulo
 NETOPT_ORIG=$BASE/netopt.orig                     # valores que tenia el sistema (para deshacer)
-UDP_RESERVA=/etc/sysctl.d/60-vpspanel-udp.conf    # puertos del panel apartados (ver udp_reserve)
+UDP_RESERVA=/etc/sysctl.d/60-vpspanel-udp.conf    # puerto de UDP Custom apartado (ver udp_reserve)
 BADVPN_CONNS=64            # conexiones UDP por usuario en BadVPN con la optimizacion (40 con menos de 1 GB; sin ella, 20)
 BADVPN_MTU=16384           # datagrama maximo de BadVPN (por defecto 65520). Debe superar la MTU de la TUN de las apps
                            # (1500 o 9000): un datagrama mayor no se descarta, udpgw corta la sesion UDP del usuario
@@ -265,8 +211,6 @@ DEL_WAIT_SEL=3             # segundos de espera con la advertencia al eliminar v
 DEL_NOWARN=3               # opcion 2: hasta este numero de cuentas se borran directo, sin advertencia
 V2CFG=/usr/local/etc/v2ray/config.json
 V2PATH=/v2ray
-V2TLS_DIR=${V2CFG%/*}/tls      # copia del certificado del dominio que V2Ray (usuario nobody) puede leer
-V2TLS_ON=$BASE/v2tls.on        # existe si V2Ray atiende TLS con el certificado del dominio
 
 PORT_DROPBEAR=${PORT_DROPBEAR:-110}
 PORT_SSL=${PORT_SSL:-443}
@@ -282,35 +226,27 @@ PORT_OVPN=${PORT_OVPN:-1194}         # OpenVPN (TCP)
 PORT_OVPNUDP=${PORT_OVPNUDP:-1194}   # OpenVPN UDP (el 1194/udp y el 1194/tcp son puertos distintos: pueden coincidir)
 PORT_WG=${PORT_WG:-51820}            # WireGuard (UDP)
 PORT_PSIPHON=${PORT_PSIPHON:-3001}   # Psiphon: OSSH en este puerto y MEEK en el siguiente
-PORT_HCR=${PORT_HCR:-8888}           # HCR Tunnel (TCP): con y sin TLS en el mismo puerto
 UDPCUSTOM_URL=${UDPCUSTOM_URL:-}
 
 # Puertos personalizables (Protocolos > Cambiar puerto). PVAR: variable de cada protocolo.
 declare -A PVAR=([dropbear]=PORT_DROPBEAR [ssl]=PORT_SSL [badvpn]=PORT_BADVPN [ws]=PORT_WS
                  [squid]=PORT_SQUID [v2ray]=PORT_V2RAY [udp]=PORT_UDP [slowdns]=PORT_SLOWDNS
                  [socks]=PORT_SOCKS [wsepro]=PORT_WSEPRO [openvpn]=PORT_OVPN [wireguard]=PORT_WG
-                 [psiphon]=PORT_PSIPHON [ovpnudp]=PORT_OVPNUDP [hcr]=PORT_HCR)
+                 [psiphon]=PORT_PSIPHON [ovpnudp]=PORT_OVPNUDP)
 declare -A PDEF=([dropbear]=110 [ssl]=443 [badvpn]=7300 [ws]=80
                  [squid]=3128 [v2ray]=8080 [udp]=36712 [slowdns]=5300
-                 [socks]=8880 [wsepro]=2082 [openvpn]=1194 [wireguard]=51820 [psiphon]=3001 [ovpnudp]=1194 [hcr]=8888)
-PORT_KEYS=(dropbear ssl ws squid v2ray badvpn udp slowdns socks wsepro openvpn wireguard psiphon ovpnudp hcr)
+                 [socks]=8880 [wsepro]=2082 [openvpn]=1194 [wireguard]=51820 [psiphon]=3001 [ovpnudp]=1194)
+PORT_KEYS=(dropbear ssl ws squid v2ray badvpn udp slowdns socks wsepro openvpn wireguard psiphon ovpnudp)
 
-# UDP Custom: binario oficial de HTTP Custom (x86_64), descargado automaticamente. La URL apunta a un commit
+# UDP Custom: binario x86_64 descargado automaticamente. La URL apunta a un commit
 # exacto del repositorio (no a "main") y el archivo se verifica con SHA256 antes de
 # instalarlo, asi no puede cambiar sin que el panel se entere.
-UDP_BIN_URL=https://raw.githubusercontent.com/http-custom/udp-custom/fcf839259e623af001cfa85fe1e1e343c58df264/bin/udp-custom-linux-amd64
-UDP_BIN_URL2=https://raw.githubusercontent.com/Rerechan02/UDP/d0ebcc4b65a4ac3dffc3739df402a36d7297ef08/bin/udp-custom-linux-amd64   # el mismo archivo, por si el oficial no responde
+UDP_BIN_URL=https://raw.githubusercontent.com/Rerechan02/UDP/d0ebcc4b65a4ac3dffc3739df402a36d7297ef08/bin/udp-custom-linux-amd64
 UDP_BIN_SHA256=2a1b5584c7947feb5a02e847e09795751024f63ce7137a353c2b9c2a4282d636
 
 # Psiphon (psiphond oficial de Psiphon-Labs, x86_64): commit fijo y SHA256 verificado.
 PSIPHON_URL=https://raw.githubusercontent.com/Psiphon-Labs/psiphon-tunnel-core-binaries/0f968b4dd6981b75aad9c72b51e39edfefec52ff/psiphond/psiphond
 PSIPHON_SHA256=073769485c5b5817e042f7f0e9a51a1b09cd1050ccb61d667f62038874d7db43
-
-# HCR Tunnel: servidor oficial de HTTP Custom (hcr-server 0.1.29 - Patch 1, x86_64). ePro lo publica solo en su Telegram
-# (t.me/ePro_Dev_Team), asi que se baja de copias en GitHub (commit fijo) y solo se instala si su SHA256 es el del archivo
-# oficial. Si alguna vez desaparecen todas, sube el archivo "hcr-server" junto a tu vps-panel.sh: tambien se busca ahi.
-HCR_BIN_SHA256=d752aba7081672cc54ec97e4e21d5fe21ec33a2f4872c753e2638aec5beee124
-HCR_URL=${HCR_URL:-}
 
 SSH_PORT=$( { sshd -T 2>/dev/null || cat /etc/ssh/sshd_config; } 2>/dev/null | awk 'tolower($1)=="port"{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
@@ -328,27 +264,15 @@ WGGO_REPO=https://git.zx2c4.com/wireguard-go   # WireGuard en espacio de usuario
 WGGO_TAG=0.0.20250522
 
 OVPN_DIR=/etc/openvpn/server        # OpenVPN propio del panel (usuario/contrasena = cuentas SSH)
-OVPN_NET=10.8.0.0/20                # 4091 direcciones (antes /24: el tope real eran 250 clientes)
-OVPN_UDP_NET=10.8.16.0/20           # red de OpenVPN UDP (distinta de la de TCP: los dos pueden estar activos a la vez)
-OVPN_MASK=255.255.240.0
+OVPN_NET=10.8.0.0/24
+OVPN_UDP_NET=10.8.1.0/24            # red de OpenVPN UDP (distinta de la de TCP: los dos pueden estar activos a la vez)
 WG_CONF=/etc/wireguard/wg0.conf
 WG_NET=10.66.66                     # red de WireGuard: servidor .1, clientes .2 a .254
 PSI_DIR=$BASE/psiphon
-HCR_BIN=/usr/local/bin/hcr-server
-HCR_CONF=$BASE/hcr.conf             # modo de transporte, trama y espera de HCR
-HCR_DIR=/usr/local/etc/hcr          # certificado de HCR, en una carpeta que puede leer su usuario (vpshcr)
-HCR_SSH=127.0.0.1:65022             # entrada interna de HCR a SSH (motor nativo); fuera de los puertos que reparte el kernel
 VEIL_DIR=$BASE/veil                 # disfraz VEIL de OpenVPN UDP (ver el bloque "Disfraz VEIL"): clave y ventana de puertos
 VEIL_UNIT=vpspanel-veil
 VEIL_UNITFILE=/etc/systemd/system/$VEIL_UNIT.service
 VEIL_WIN=${VEIL_WIN:-6000-6063}     # ventana de puertos UDP del rele; solo al activarlo (despues manda la guardada)
-MOTOR=/usr/local/lib/vpspanel/vps-motor      # motor nativo: proxys, Dropbear, UDPGW y VEIL (ver install_motor)
-MOTOR_LIB=/usr/local/lib/vpspanel/vivero.so  # duplica un sshd/dropbear ya cargado en vez de arrancar uno por cliente
-MOTOR_SRC=/usr/local/share/vpspanel/vps-motor.c
-UDP_ACEL=/usr/local/lib/vpspanel/udp-acelera.so      # acelerador del UDP Custom oficial (ver udp_acel)
-UDP_ACEL_SRC=/usr/local/share/vpspanel/udp-acelera.c
-MOTOR_OLD=/usr/local/bin/vps-motor           # el de la 3.10.0 (otra ruta: asi vps-rollback no deja servicios sin motor)
-V2API=/run/v2ray/api.sock           # V2Ray admite cambios de cuentas en marcha por este socket (solo root y V2Ray)
 SSL_SOCK=/run/vps-sslws/ssl.sock    # proxy interno de SSL (SSH directo o payload dentro de TLS)
 
 declare -A SVC=(
@@ -367,7 +291,6 @@ declare -A SVC=(
   [socks]=vps-socks
   [wsepro]=vps-wsepro
   [psiphon]=vps-psiphon
-  [hcr]=vps-hcr
 )
 declare -A INST=(
   [dropbear]=inst_dropbear
@@ -384,18 +307,17 @@ declare -A INST=(
   [socks]=inst_socks
   [psiphon]=inst_psiphon
   [wsepro]=inst_wsepro
-  [hcr]=inst_hcr
 )
 PROTO_KEYS=(dropbear ssl badvpn ws squid v2ray udp slowdns openvpn wireguard socks psiphon wsepro)
 PROTO_NAMES=("DROPBEAR" "SSL" "BADVPN" "WEBSOCKET" "SQUID"
              "V2RAY" "UDP CUSTOM" "SLOWDNS" "OPENVPN" "WIREGUARD"
              "SOCKS PYTHON" "PSIPHON" "WS-EPRO")
-# La cuadricula del menu PREPARACION DEL SISTEMA numera los primeros MENU_N protocolos (1..13): los numeros 14 a 28
+# La cuadricula del menu PREPARACION DEL SISTEMA numera los primeros MENU_N protocolos (1..13): los numeros 14 a 29
 # ya son de las configuraciones rapidas. Los protocolos que se agregan despues tienen su propio numero fuera de la
-# cuadricula (OPENVPN UDP = 30, HCR TUNNEL = 31) y asi ningun numero del menu cambia de lugar.
+# cuadricula (OPENVPN UDP = 30) y asi ningun numero del menu cambia de lugar.
 MENU_N=${#PROTO_KEYS[@]}
-PROTO_KEYS+=(ovpnudp hcr)
-PROTO_NAMES+=("OPENVPN UDP" "HCR TUNNEL")
+PROTO_KEYS+=(ovpnudp)
+PROTO_NAMES+=("OPENVPN UDP")
 
 # ------------------------------ Interfaz ------------------------------
 # Todo el aspecto visual esta en este bloque. Replica el panel de referencia:
@@ -417,37 +339,36 @@ VL=0           # largo visible del ultimo texto medido con vlen()
 CMODE=24       # modo de color: 24 (RGB), 256 o 16
 MON=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
 
-c256() {   # r g b -> C256 = indice de la paleta xterm de 256 colores mas cercano
+c256() {   # r g b -> indice de la paleta xterm de 256 colores mas cercano
   local r=$1 g=$2 b=$3 mx mn a rq gq bq
   mx=$r; (( g > mx )) && mx=$g; (( b > mx )) && mx=$b
   mn=$r; (( g < mn )) && mn=$g; (( b < mn )) && mn=$b
   if (( mx - mn < 10 )); then                       # gris: rampa de grises
     a=$(( (r + g + b) / 3 ))
-    if (( a < 8 )); then C256=16
-    elif (( a > 246 )); then C256=231
-    else C256=$(( 232 + (a - 8) / 10 )); fi
+    if (( a < 8 )); then echo 16
+    elif (( a > 246 )); then echo 231
+    else echo $(( 232 + (a - 8) / 10 )); fi
     return
   fi
   rq=$(( r < 48 ? 0 : r < 115 ? 1 : (r - 35) / 40 ))
   gq=$(( g < 48 ? 0 : g < 115 ? 1 : (g - 35) / 40 ))
   bq=$(( b < 48 ? 0 : b < 115 ? 1 : (b - 35) / 40 ))
-  C256=$(( 16 + 36 * rq + 6 * gq + bq ))
+  echo $(( 16 + 36 * rq + 6 * gq + bq ))
 }
 
-c_fg() {   # variable r g b ansi16  -> deja en la variable el color de texto (negrita) segun el modo
+c_fg() {   # r g b ansi16  -> color de texto (negrita) segun el modo
   case $CMODE in
-    24)  printf -v "$1" '\e[1;38;2;%d;%d;%dm' "$2" "$3" "$4" ;;
-    256) c256 "$2" "$3" "$4"; printf -v "$1" '\e[1;38;5;%dm' "$C256" ;;
-    *)   printf -v "$1" '\e[%sm' "$5" ;;
+    24)  printf '\e[1;38;2;%d;%d;%dm' "$1" "$2" "$3" ;;
+    256) printf '\e[1;38;5;%dm' "$(c256 "$1" "$2" "$3")" ;;
+    *)   printf '\e[%sm' "$4" ;;
   esac
 }
 
-c_bt() {   # variable  r g b  r g b  ansi16  -> texto + fondo (botones y resaltados)
-  local t
+c_bt() {   # r g b  r g b  ansi16  -> texto + fondo (botones y resaltados)
   case $CMODE in
-    24)  printf -v "$1" '\e[1;38;2;%d;%d;%d;48;2;%d;%d;%dm' "$2" "$3" "$4" "$5" "$6" "$7" ;;
-    256) c256 "$2" "$3" "$4"; t=$C256; c256 "$5" "$6" "$7"; printf -v "$1" '\e[1;38;5;%d;48;5;%dm' "$t" "$C256" ;;
-    *)   printf -v "$1" '\e[%sm' "$8" ;;
+    24)  printf '\e[1;38;2;%d;%d;%d;48;2;%d;%d;%dm' "$1" "$2" "$3" "$4" "$5" "$6" ;;
+    256) printf '\e[1;38;5;%d;48;5;%dm' "$(c256 "$1" "$2" "$3")" "$(c256 "$4" "$5" "$6")" ;;
+    *)   printf '\e[%sm' "$7" ;;
   esac
 }
 
@@ -465,42 +386,32 @@ init_ui() {   # colores: solo si la salida es una terminal (VPSPANEL_COLOR=... l
     esac
     RST=$'\e[0m'
     #            R   G   B  ansi16
-    c_fg RED 242  78  80 '1;31'     # lineas, flechas, etiquetas de puertos, [OFF], peligro
-    c_fg GRN 0 132  99 '1;32'     # numeros [1], [ON], valores
-    c_fg BLU 32 145 246 '1;94'     # etiquetas (S.O:, RAM:, CPU:...)
-    c_fg DBL 8  99 159 '0;34'     # azul oscuro
-    c_fg WHT 255 255 255 '1;37'     # texto de los menus
-    c_fg YEL 236 168  85 '1;33'     # secciones, avisos y pregunta del menu principal
-    c_fg LYE 253 196 125 '1;93'     # amarillo claro (cabeceras de tabla, opciones destacadas)
-    c_fg PNK 210  84 154 '1;35'     # IP
-    c_fg GRY 141 145 165 '0;37'     # gris
+    RED=$(c_fg 242  78  80 '1;31')     # lineas, flechas, etiquetas de puertos, [OFF], peligro
+    GRN=$(c_fg   0 132  99 '1;32')     # numeros [1], [ON], valores
+    BLU=$(c_fg  32 145 246 '1;94')     # etiquetas (S.O:, RAM:, CPU:...)
+    DBL=$(c_fg   8  99 159 '0;34')     # azul oscuro
+    WHT=$(c_fg 255 255 255 '1;37')     # texto de los menus
+    YEL=$(c_fg 236 168  85 '1;33')     # secciones, avisos y pregunta del menu principal
+    LYE=$(c_fg 253 196 125 '1;93')     # amarillo claro (cabeceras de tabla, opciones destacadas)
+    PNK=$(c_fg 210  84 154 '1;35')     # IP
+    GRY=$(c_fg 141 145 165 '0;37')     # gris
     MAG=$PNK
     #                texto (R G B)   fondo (R G B)   ansi16
-    c_bt BTN_GRAY 226 227 232  141 145 165 '30;47'     # boton gris   (SALIR DEL VPS)
-    c_bt BTN_RED 226 227 232  242  78  80 '1;37;41'   # boton rojo   (VOLVER, SALIR DEL SCRIPT)
-    c_bt BTN_REDW 255 255 255  242  78  80 '1;37;41'   # boton rojo con texto blanco (menus SSH)
-    c_bt BTN_BLUE 226 227 232    8  99 159 '1;37;44'   # boton azul   (REBOOT VPS)
-    c_bt HL_GRY 255 255 255  141 145 165 '1;30;47'   # resaltado gris (PREPARACION DEL SISTEMA)
+    BTN_GRAY=$(c_bt 226 227 232  141 145 165 '30;47')     # boton gris   (SALIR DEL VPS)
+    BTN_RED=$(c_bt  226 227 232  242  78  80 '1;37;41')   # boton rojo   (VOLVER, SALIR DEL SCRIPT)
+    BTN_REDW=$(c_bt 255 255 255  242  78  80 '1;37;41')   # boton rojo con texto blanco (menus SSH)
+    BTN_BLUE=$(c_bt 226 227 232    8  99 159 '1;37;44')   # boton azul   (REBOOT VPS)
+    HL_GRY=$(c_bt   255 255 255  141 145 165 '1;30;47')   # resaltado gris (PREPARACION DEL SISTEMA)
   else
     RST=''; RED=''; GRN=''; BLU=''; DBL=''; WHT=''; YEL=''; LYE=''; PNK=''; GRY=''; MAG=''
     BTN_GRAY=''; BTN_RED=''; BTN_REDW=''; BTN_BLUE=''; HL_GRY=''
   fi
   MK_ON=$'\xe2\x97\x89'; MK_OFF=$'\xe2\x97\x8b'   # marcas de estado: activo / inactivo
-  rep EQ = "$ANCHO"; rep DASH - "$ANCHO"
+  EQ=$(rep = "$ANCHO"); DASH=$(rep - "$ANCHO")
 }
 
-rep()  { local s; printf -v s '%*s' "$3" ''; printf -v "$1" '%s' "${s// /$2}"; }   # variable caracter n -> lo repite n veces
-vlen() {   # texto  ->  VL = largo visible (sin colores)
-  local IFS=$'\e' p t
-  local -a a
-  [[ $1 == *$'\e'* ]] || { VL=${#1}; return 0; }
-  set -f; a=($1); set +f                          # un trozo por color: 40 veces mas rapido que quitarlos con un patron
-  VL=${#a[0]}
-  for p in "${a[@]:1}"; do
-    t=${p%%m*}
-    if [[ $t == '['*([0-9\;]) ]]; then VL=$(( VL + ${#p} - ${#t} - 1 )); else VL=$(( VL + ${#p} + 1 )); fi
-  done
-}
+rep()  { local s; printf -v s '%*s' "$2" ''; printf '%s' "${s// /$1}"; }   # repite un caracter n veces
+vlen() { local s=${1//$'\e['*([0-9;])m/}; VL=${#s}; }                      # largo visible (sin colores)
 cls()  { [[ -t 1 ]] && printf '\e[H\e[2J\e[3J'; return 0; }                # limpia la pantalla
 
 # ---- Lineas y titulos ------------------------------------------------
@@ -521,7 +432,7 @@ section() {   # texto  ->  ============ TEXTO ============
   local n=$(( ANCHO - ${#1} - 2 )) l r
   (( n < 2 )) && n=2
   l=$(( n / 2 )); r=$(( n - l ))
-  printf '%s%s%s %s %s%s%s\n' "$RED" "${EQ:0:l}" "$YEL" "$1" "$RED" "${EQ:0:r}" "$RST"
+  printf '%s%s%s %s %s%s%s\n' "$RED" "$(rep = "$l")" "$YEL" "$1" "$RED" "$(rep = "$r")" "$RST"
 }
 
 # ---- Menus -----------------------------------------------------------
@@ -533,16 +444,14 @@ item() {   # numero texto [color]  ->  "  [1] > TEXTO"   (submenus: numero aline
   printf ' %s%4s%s %s>%s %s%s%s\n' "$GRN" "[$1]" "$RST" "$RED" "$RST" "${3:-$WHT}" "$2" "$RST"
 }
 
-onoff() {   # comando [args]  ->  ST = [ON] verde si el comando tiene exito, [OFF] rojo si no
-  if "$@"; then ST="${GRN}[ON]${RST}"; else ST="${RED}[OFF]${RST}"; fi
+onoff() {   # comando [args]  ->  [ON] verde si el comando tiene exito, [OFF] rojo si no
+  if "$@"; then printf '%s[ON]%s' "$GRN" "$RST"; else printf '%s[OFF]%s' "$RED" "$RST"; fi
 }
 
 ON_W=0   # ancho del texto de item_on (para alinear los estados de un mismo menu)
 item_on() {   # numero texto comando [args]  ->  opcion con su estado al final
   local n=$1 t=$2; shift 2
-  printf -v t '%-*s' "$ON_W" "$t"
-  onoff "$@"
-  item "$n" "$t $ST"
+  item "$n" "$(printf '%-*s' "$ON_W" "$t") $(onoff "$@")"
 }
 
 menu_end() {   # [texto] [estilo]  ->  pie de los submenus: "[0] > VOLVER" (boton rojo)
@@ -557,10 +466,7 @@ menu_end1() {   # como menu_end, para cuando la barra del titulo ya esta justo a
 }
 
 # ---- Datos en columnas -----------------------------------------------
-prow() {   # ETIQUETA puerto [ETIQUETA puerto]  ->  fila con uno o dos puertos ("ETIQUETA: puerto", columnas 1 y 21)
-  if (( $# > 2 )); then cols "1:$RED$1:$RST $GRN$2$RST" "21:$RED$3:$RST $GRN$4$RST"
-  else cols "1:$RED$1:$RST $GRN$2$RST"; fi
-}
+pcell() { printf '%s%s:%s %s%s%s' "$RED" "$1" "$RST" "$GRN" "$2" "$RST"; }                  # ETIQUETA: puerto
 field() { printf ' %s%-*s%s %s%s%s\n' "$BLU" "$FW" "$1" "$RST" "${3:-$WHT}" "$2" "$RST"; }  # ETIQUETA valor [color]
 
 cols() {   # "col:celda" ...  ->  celdas colocadas en columnas fijas (col = posicion del primer caracter)
@@ -934,30 +840,21 @@ apt_i_run() {
 }
 
 # ----------------------- Funciones base -------------------------------
-svc_unit_v() {   # clave -> U = unidad de systemd real
-  U=${SVC[$1]}
-  [[ $1 == openvpn ]] || return 0
-  if [[ -f $OVPN_DIR/server.conf || ! -f /etc/openvpn/server.conf ]]; then
-    U=openvpn-server@server; else U=openvpn@server; fi                         # @server: instalacion antigua
-}
-svc_unit() { local U; svc_unit_v "$1"; echo "$U"; }
-
-unit_file() {   # unidad -> 0 si existe su archivo (las carpetas de systemd.unit, sin lanzar systemctl)
-  local d
-  for d in /etc/systemd/system /lib/systemd/system /usr/lib/systemd/system /run/systemd/system /usr/local/lib/systemd/system \
-           /run/systemd/generator /run/systemd/generator.late; do
-    [[ -e $d/$1.service ]] && return 0
-  done
-  return 1
+svc_unit() {   # clave -> unidad de systemd real
+  case $1 in
+    openvpn) if [[ -f $OVPN_DIR/server.conf || ! -f /etc/openvpn/server.conf ]]; then
+               echo openvpn-server@server; else echo openvpn@server; fi ;;     # @server: instalacion antigua
+    *) echo "${SVC[$1]}" ;;
+  esac
 }
 
 declare -A SVC_ON=()     # estados leidos de una vez mientras se pinta una pantalla (vacio fuera de eso)
 svc_snapshot() {   # una sola llamada a systemctl para todos los servicios de la pantalla
-  local k i U
+  local k i
   local -a u=() st=()
   SVC_ON=()
   for k in "${SHOW_KEYS[@]}"; do
-    svc_unit_v "$k"; u+=("$U")
+    if [[ $k == openvpn ]]; then u+=("$(svc_unit openvpn)"); else u+=("${SVC[$k]}"); fi
   done
   mapfile -t st < <(systemctl is-active "${u[@]}" 2>/dev/null)
   (( ${#st[@]} == ${#u[@]} )) || return 0           # respuesta inesperada: se consulta uno por uno
@@ -998,26 +895,14 @@ need_port() { # clave puerto [tcp|udp]
   fi
 }
 
-conf_val() {   # archivo palabra  ->  V = lo que sigue a esa palabra en la primera linea que empieza con ella
-  local a b
-  V=''
-  while read -r a b _ || [[ -n $a ]]; do [[ $a == "$2" ]] && { V=$b; return 0; }; done < "$1"
-  return 1
-}
-ovpn_file_v() { if [[ -f $OVPN_DIR/server.conf ]]; then V=$OVPN_DIR/server.conf
-                elif [[ -f /etc/openvpn/server.conf ]]; then V=/etc/openvpn/server.conf; else V=''; fi; }
-ovpn_conf_file() { local V; ovpn_file_v; [[ -z $V ]] || echo "$V"; }
-ovpn_port_v() { ovpn_file_v; [[ -n $V ]] && conf_val "$V" port; V=${V:-$PORT_OVPN}; }
-ovpn_port()  { local V; ovpn_port_v; echo "$V"; }
-ovpn_proto() { local V; ovpn_file_v; [[ -n $V ]] && conf_val "$V" proto
-               case ${V:-tcp} in udp*) echo udp ;; *) echo tcp ;; esac; }
-wg_port_v()  { local l re='^ListenPort *= *([^=]*)'
-               V=''; [[ -f $WG_CONF ]] && while IFS= read -r l || [[ -n $l ]]; do [[ $l =~ $re ]] && { V=${BASH_REMATCH[1]%% *}; break; }; done < "$WG_CONF"
-               V=${V:-$PORT_WG}; }
-wg_port()    { local V; wg_port_v; echo "$V"; }
+ovpn_conf_file() { if [[ -f $OVPN_DIR/server.conf ]]; then echo "$OVPN_DIR/server.conf"
+                   elif [[ -f /etc/openvpn/server.conf ]]; then echo /etc/openvpn/server.conf; fi; }
+ovpn_port()  { local f p=''; f=$(ovpn_conf_file); [[ -n $f ]] && p=$(awk '$1=="port"{print $2; exit}' "$f"); echo "${p:-$PORT_OVPN}"; }
+ovpn_proto() { local f p=''; f=$(ovpn_conf_file); [[ -n $f ]] && p=$(awk '$1=="proto"{print $2; exit}' "$f")
+               case ${p:-tcp} in udp*) echo udp ;; *) echo tcp ;; esac; }
+wg_port()    { local p; p=$(awk -F' *= *' '$1=="ListenPort"{print $2; exit}' "$WG_CONF" 2>/dev/null); echo "${p:-$PORT_WG}"; }
 ovpnudp_conf_file() { [[ -f $OVPN_DIR/server-udp.conf ]] && echo "$OVPN_DIR/server-udp.conf"; }   # OpenVPN UDP (aparte del TCP)
-ovpnudp_port_v() { V=''; [[ -f $OVPN_DIR/server-udp.conf ]] && conf_val "$OVPN_DIR/server-udp.conf" port; V=${V:-$PORT_OVPNUDP}; }
-ovpnudp_port() { local V; ovpnudp_port_v; echo "$V"; }
+ovpnudp_port() { local f p=''; f=$(ovpnudp_conf_file); [[ -n $f ]] && p=$(awk '$1=="port"{print $2; exit}' "$f"); echo "${p:-$PORT_OVPNUDP}"; }
 
 # ------------------------------ Firewall ------------------------------
 # El panel abre en el firewall del sistema los puertos de todo lo instalado: ufw y firewalld
@@ -1026,7 +911,6 @@ ovpnudp_port() { local V; ovpnudp_port_v; echo "$V"; }
 # esto los servicios quedan "activos" pero nadie puede conectarse. El servicio vps-firewall
 # vuelve a aplicar las reglas en cada arranque.
 fw_ports_of() {   # clave -> lineas puerto/proto que deben quedar abiertas
-  local V
   case $1 in
     dropbear) echo "$PORT_DROPBEAR/tcp" ;;
     ssl)      echo "$PORT_SSL/tcp" ;;
@@ -1037,22 +921,21 @@ fw_ports_of() {   # clave -> lineas puerto/proto que deben quedar abiertas
     v2ray)    echo "$PORT_V2RAY/tcp" ;;
     udp)      echo "$PORT_UDP/udp" ;;
     slowdns)  printf '53/udp\n%s/udp\n' "$PORT_SLOWDNS" ;;
-    openvpn)  ovpn_port_v; echo "$V/$(ovpn_proto)" ;;
-    ovpnudp)  ovpnudp_port_v; echo "$V/udp" ;;
-    wireguard) wg_port_v; echo "$V/udp" ;;
+    openvpn)  echo "$(ovpn_port)/$(ovpn_proto)" ;;
+    ovpnudp)  echo "$(ovpnudp_port)/udp" ;;
+    wireguard) echo "$(wg_port)/udp" ;;
     psiphon)  printf '%s/tcp\n%s/tcp\n' "$PORT_PSIPHON" "$(( PORT_PSIPHON + 1 ))" ;;
-    hcr)      echo "$PORT_HCR/tcp" ;;
   esac
 }
 
 # Lista de servicios que revisa el vigilante (vps-probe watch): "unidad|prueba|puerto|dato". Solo
 # actua sobre los habilitados: lo que se detiene desde el panel queda detenido.
 health_sync() {
-  local k t x tmp f=$BASE/health.list U V
+  local k t x tmp f=$BASE/health.list
   [[ -d $BASE ]] || return 0
   tmp=$(mktemp "$BASE/.tmp-XXXXXX") || return 0   # nombre propio: otra sesion puede estar escribiendo
   {
-    if unit_file ssh; then echo 'ssh|failed|0|'; else echo 'sshd|failed|0|'; fi
+    if systemctl cat ssh >/dev/null 2>&1; then echo 'ssh|failed|0|'; else echo 'sshd|failed|0|'; fi
     for k in "${PROTO_KEYS[@]}"; do
       proto_installed "$k" || continue
       x=''
@@ -1061,19 +944,17 @@ health_sync() {
         ssl)             t=tlshello ;;
         ws|socks|wsepro) t=hello ;;
         squid)           t=http ;;
-        v2ray)           if v2_tls_active; then t=v2wss; else t=v2ws; fi; x=$V2PATH ;;
+        v2ray)           t=v2ws; x=$V2PATH ;;
         badvpn)          t=udpgw ;;
         udp)             t=udp ;;
-        slowdns)         t=dns; { read -r x < "$BASE/slowdns/ns"; } 2>/dev/null ;;
+        slowdns)         t=dns; x=$(cat "$BASE/slowdns/ns" 2>/dev/null) ;;
         openvpn)         t=ovpn; x=$(ovpn_proto) ;;
         ovpnudp)         t=ovpn; x=udp ;;
         wireguard)       t=wg; x=wg0 ;;
         psiphon)         t=tcp ;;
-        hcr)             t=hcrping; hcr_load; x=$HCR_MODO ;;
         *)               t=failed ;;
       esac
-      svc_unit_v "$k"; svc_port_v "$k"
-      echo "$U|$t|$V|$x"
+      echo "$(svc_unit "$k")|$t|$(svc_port "$k")|$x"
     done
     echo 'vps-firewall|failed|0|'
   } > "$tmp" 2>/dev/null && chmod 644 "$tmp" && mv -f "$tmp" "$f"
@@ -1094,9 +975,8 @@ fw_sync() {   # recalcula los puertos abiertos segun lo instalado y los aplica
     proto_installed ovpnudp && echo "$OVPN_UDP_NET"
     proto_installed wireguard && echo "$WG_NET.0/24"
   } > "$BASE/fw.nat"
-  udp_reserve
   /usr/local/bin/vps-fw apply >> "$LOG" 2>&1
-  [[ -L /etc/systemd/system/multi-user.target.wants/vps-firewall.service ]] || systemctl enable vps-firewall >/dev/null 2>&1
+  systemctl enable vps-firewall >/dev/null 2>&1
   return 0
 }
 
@@ -1118,12 +998,11 @@ check_proto() {   # clave -> prueba real del protocolo; imprime el detalle o el 
     socks)     out=$(probe ws "$p") && out=$(probe socks5 "$p" "127.0.0.1:$SSH_PORT") ;;
     ssl)       out=$(probe tls "$p") ;;
     squid)     out=$(probe connect "$p" "127.0.0.1:$SSH_PORT") ;;
-    v2ray)     if v2_tls_active; then out=$(probe v2wss "$p" "$V2PATH"); else out=$(probe v2ws "$p" "$V2PATH"); fi ;;
+    v2ray)     out=$(probe v2ws "$p" "$V2PATH") ;;
     badvpn)    out=$(probe udpgw "$p") ;;
     slowdns)   out=$(probe dns "$p" "$(cat "$BASE/slowdns/ns" 2>/dev/null)") ;;
     openvpn|ovpnudp) out=$(probe ovpn "$p" "$pr") ;;
     wireguard) out=$(wg show wg0 listen-port 2>&1) && out="interfaz wg0 activa" ;;
-    hcr)       hcr_load; out=$(probe hcr "$p" "$HCR_MODO") ;;
     psiphon)   out=$(probe tcp "$p") && out=$(probe http $(( p + 1 ))) && out="OSSH $p y MEEK $(( p + 1 )) responden" ;;
     *)         out="escuchando" ;;
   esac
@@ -1138,11 +1017,10 @@ check_proto() {   # clave -> prueba real del protocolo; imprime el detalle o el 
 svc_report() {   # clave -> estado real del servicio, quien ocupa su puerto y su journal
   local k=$1 u pp o n
   local -a units=("$(svc_unit "$k")")
-  [[ $k == ssl && -f /etc/systemd/system/vps-sslws.service ]] && units+=(vps-sslws)
-  [[ $k == hcr && -f /etc/systemd/system/vps-hcrssh.service ]] && units+=(vps-hcrssh)
+  [[ $k == ssl ]] && units+=(vps-sslws)
   line_dash
   for u in "${units[@]}"; do
-    n=14; [[ $u == vps-sslws || $u == vps-hcrssh ]] && n=4
+    n=14; [[ $u == vps-sslws ]] && n=4
     printf ' %sSERVICIO:%s %s%s%s (%s, reinicios: %s)\n' "$BLU" "$RST" "$WHT" "$u" "$RST" \
       "$(systemctl show -p ActiveState,SubState --value "$u" 2>/dev/null | paste -sd/ -)" \
       "$(systemctl show -p NRestarts --value "$u" 2>/dev/null)"
@@ -1207,24 +1085,22 @@ verify() { # clave nombre  ->  espera a que quede activo, escuchando y respondie
 # (puertos, restaurar, optimizar) no corta a los usuarios sin motivo.
 svc_deps() {   # unidad -> archivos que carga al arrancar
   case $1 in
-    vps-dropbear)          printf '%s\n' "$(banner_path)" /etc/dropbear/dropbear_*_host_key "$MOTOR" "$MOTOR_LIB" ;;
-    vps-ws|vps-socks|vps-wsepro) printf '%s\n' /usr/local/bin/vps-proxy.py "$MOTOR" "$MOTOR_LIB" ;;
-    vps-stunnel)           printf '%s\n' "$BASE/stunnel.conf" "$CERT" /etc/systemd/system/vps-sslws.service /usr/local/bin/vps-proxy.py "$MOTOR" "$MOTOR_LIB" ;;
-    vps-badvpn)            printf '%s\n' /usr/local/bin/badvpn-udpgw "$MOTOR" ;;
+    vps-dropbear)          printf '%s\n' "$(banner_path)" /etc/dropbear/dropbear_*_host_key ;;
+    vps-ws|vps-socks|vps-wsepro) echo /usr/local/bin/vps-proxy.py ;;
+    vps-stunnel)           printf '%s\n' "$BASE/stunnel.conf" "$CERT" /etc/systemd/system/vps-sslws.service /usr/local/bin/vps-proxy.py ;;
+    vps-badvpn)            echo /usr/local/bin/badvpn-udpgw ;;
     vps-slowdns)           printf '%s\n' /usr/local/bin/dnstt-server "$BASE/slowdns/server.key" ;;
-    udp-custom)            printf '%s\n' /etc/udp-custom/config.json /etc/udp-custom/udp-custom "$UDP_ACEL" ;;
+    udp-custom)            printf '%s\n' /etc/udp-custom/config.json /etc/udp-custom/udp-custom ;;
     vps-psiphon)           printf '%s\n' "$PSI_DIR/psiphond.config" /usr/local/bin/psiphond ;;
-    vps-hcr)               printf '%s\n' "$HCR_BIN" "$HCR_DIR/fullchain.pem" "$HCR_DIR/privkey.pem" ;;
-    vps-hcrssh)            printf '%s\n' "$MOTOR" "$MOTOR_LIB" ;;
     squid)                 printf '%s\n' /etc/squid/squid.conf /etc/squid/conf.d/*.conf ;;
-    v2ray)                 printf '%s\n' "$V2CFG" /usr/local/bin/v2ray "$V2TLS_DIR/fullchain.pem" "$V2TLS_DIR/privkey.pem" ;;
+    v2ray)                 printf '%s\n' "$V2CFG" /usr/local/bin/v2ray ;;
     openvpn-server@server) printf '%s\n' "$OVPN_DIR"/{server.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     openvpn-server@server-udp) printf '%s\n' "$OVPN_DIR"/{server-udp.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     wg-quick@wg0)          echo "$WG_CONF" ;;
-    vpspanel-veil)         printf '%s\n' "$VEIL_DIR/veil.conf" /usr/local/bin/vps-veil.py /usr/local/bin/vps-veil-fw "$MOTOR" ;;
+    vpspanel-veil)         printf '%s\n' "$VEIL_DIR/veil.conf" /usr/local/bin/vps-veil.py /usr/local/bin/vps-veil-fw ;;
   esac
 }
-svc_units() { if [[ $1 == vps-stunnel && -f /etc/systemd/system/vps-sslws.service ]]; then echo "vps-stunnel vps-sslws"; else echo "$1"; fi; }
+svc_units() { case $1 in vps-stunnel) echo "vps-stunnel vps-sslws" ;; *) echo "$1" ;; esac; }
 svc_running() { local u; for u in $(svc_units "$1"); do systemctl is-active --quiet "$u" 2>/dev/null || return 1; done; }
 svc_stamp() {   # unidad -> huella de lo que carga y de su ejecucion actual (InvocationID)
   local u=$1 f
@@ -1245,7 +1121,7 @@ svc_restart() {   # unidad -> la habilita y la reinicia si hace falta (no hace n
   SVC_SKIP=''
   [[ -n ${NOSTART:-} ]] && return 0
   systemctl reset-failed "$1" >/dev/null 2>&1
-  [[ -L /etc/systemd/system/multi-user.target.wants/$1.service ]] || systemctl enable "$1" >> "$LOG" 2>&1
+  systemctl enable "$1" >> "$LOG" 2>&1
   if [[ -z ${FORCE:-}${FORCE_RESTART:-} && -s $f ]] && svc_running "$1" && [[ $(< "$f") == "$(svc_stamp "$1")" ]]; then
     logln "$1: sin cambios, no se reinicia"
     SVC_SKIP=$1
@@ -1256,19 +1132,9 @@ svc_restart() {   # unidad -> la habilita y la reinicia si hace falta (no hace n
   return 0
 }
 
-go_env() {   # porcentaje de la RAM  ->  memoria de los programas en Go (V2Ray, SlowDNS, Psiphon)
-  # GOMEMLIMIT: cerca de ese tope liberan memoria antes de que el sistema tenga que matar procesos. GOGC=200 con RAM de
-  # sobra: el recolector pasa la mitad de veces (medido en V2Ray: 7 a 18 % menos CPU por MB).
-  local r; r=$(ram_mb)
-  [[ $r =~ ^[0-9]+$ ]] && (( r >= 256 )) || return 0
-  if (( r >= 1500 )); then echo "Environment=GOGC=200 GOMEMLIMIT=$(( r * $1 / 100 ))MiB"
-  else echo "Environment=GOMEMLIMIT=$(( r * $1 / 100 ))MiB"; fi
-}
-
 mkunit() { # nombre descripcion exec [directivas extra de [Service]] [directivas extra de [Unit]]
-  local name=$1 desc=$2 exec=$3 extra=${4:-} uextra=${5:-} f txt
-  f=/etc/systemd/system/$name.service
-  txt=$(
+  local name=$1 desc=$2 exec=$3 extra=${4:-} uextra=${5:-}
+  {
     echo "[Unit]"
     echo "Description=$desc"
     echo "After=network-online.target"
@@ -1288,8 +1154,8 @@ mkunit() { # nombre descripcion exec [directivas extra de [Service]] [directivas
     echo
     echo "[Install]"
     echo "WantedBy=multi-user.target"
-  )
-  if [[ ! -f $f || $(< "$f") != "$txt" ]]; then printf '%s\n' "$txt" > "$f"; systemctl daemon-reload; fi
+  } > "/etc/systemd/system/$name.service"
+  systemctl daemon-reload
   svc_restart "$name"
 }
 
@@ -1339,10 +1205,7 @@ _db_filter() {   # archivo comando [args]  ->  el archivo pasa a ser la salida d
 }
 db_filter() { db_locked _db_filter "$@"; }
 
-_db_append() {   # si el archivo no termina en salto de linea (editado a mano o por otro programa) la cuenta nueva se pegaba a la ultima
-  [[ -s $1 && -n $(tail -c 1 "$1") ]] && echo >> "$1"
-  printf '%s\n' "$2" >> "$1"
-}
+_db_append() { printf '%s\n' "$2" >> "$1"; }
 db_add() { db_locked _db_append "$1" "$2"; }   # archivo linea
 
 db_set() { # usuario campo valor  (users.db)
@@ -1365,12 +1228,6 @@ panel_acct() {   # usuario -> 0 si existe y es del estilo del panel (UID normal 
   [[ $(getent passwd "$1" | cut -d: -f7) =~ ^(/bin/false|/usr/bin/false|/usr/sbin/nologin|/sbin/nologin|/bin/nologin)$ ]]
 }
 
-set_pass() {   # usuario clave  ->  SHA-512: yescrypt usa 16 MB de RAM por cada inicio de sesion
-  local h; h=$(openssl passwd -6 -stdin <<< "$2" 2>/dev/null)
-  [[ $h == '$6$'* ]] && printf '%s:%s\n' "$1" "$h" | chpasswd -e 2>/dev/null && return 0
-  printf '%s:%s\n' "$1" "$2" | chpasswd
-}
-
 acct_make() {   # usuario clave fecha [hash]  ->  crea la cuenta del sistema (o ajusta la existente)
   local u=$1 p=$2 e=$3 h=${4:-}
   if id "$u" >/dev/null 2>&1; then
@@ -1381,7 +1238,7 @@ acct_make() {   # usuario clave fecha [hash]  ->  crea la cuenta del sistema (o 
   fi
   # con el hash guardado la contrasena queda identica (aunque se haya cambiado fuera del panel)
   if [[ -n $h ]] && printf '%s:%s\n' "$u" "$h" | chpasswd -e 2>/dev/null; then return 0; fi
-  set_pass "$u" "$p" 2>/dev/null
+  printf '%s:%s\n' "$u" "$p" | chpasswd 2>/dev/null
 }
 
 # ------------------------------ Herramientas internas -----------------
@@ -1406,3161 +1263,7 @@ uvloop_install() {   # opcional: con python3-uvloop los proxies usan mucha menos
   uvloop_ok
 }
 
-# ---- Motor nativo --------------------------------------------------------------------
-# Un solo programa en C para WebSocket, SOCKS, WS-ePro, SSL, Dropbear, BadVPN-UDPGW y VEIL. Cada servicio conserva su
-# programa de siempre como respaldo: si el motor falla en uno, solo ese vuelve al anterior (motor.off.CLAVE).
-motor_ok() {    # la comprobacion interna corre una vez por arranque del VPS y por version del motor
-  [[ ! -f $BASE/motor.off && -x $MOTOR ]] || return 1
-  [[ $RUN_DIR/motor.ok -nt $MOTOR ]] && return 0
-  "$MOTOR" prueba >/dev/null 2>&1 || return 1
-  run_dir && : > "$RUN_DIR/motor.ok"
-  return 0
-}
-motor_use() { [[ ! -f $BASE/motor.off.$1 ]] && motor_ok; }      # clave del servicio
-motor_tls() { motor_use ssl && [[ $("$MOTOR" version 2>/dev/null) == *' tls'* ]]; }
-
-motor_build() (   # carpeta con vps-motor.c  ->  compila, comprueba e instala (sin libssl-dev: motor sin TLS)
-  cd "$1" || exit 1
-  o=(-std=gnu11 -O2 -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -Wl,-z,relro,-z,now)
-  gcc "${o[@]}" -fPIE -pie -DCON_TLS -o vps-motor vps-motor.c -lssl -lcrypto ||
-    { echo "se compila sin TLS"; gcc "${o[@]}" -fPIE -pie -o vps-motor vps-motor.c; } || exit 1
-  ./vps-motor prueba || exit 1
-  gcc "${o[@]}" -shared -fPIC -DVIVERO -o vivero.so vps-motor.c -ldl || { echo "sin vivero: un proceso por cliente"; rm -f vivero.so; }
-  mkdir -p "${MOTOR%/*}" && install -m 755 vps-motor "$MOTOR.new" && mv -f "$MOTOR.new" "$MOTOR" || exit 1
-  if [[ -f vivero.so ]]; then install -m 644 vivero.so "$MOTOR_LIB.new" && mv -f "$MOTOR_LIB.new" "$MOTOR_LIB"; else rm -f "$MOTOR_LIB"; fi
-  install -m 644 vps-motor.c "$MOTOR_SRC"
-)
-
-install_motor() {   # 0: queda un motor nativo que funciona; 1: los servicios siguen con sus programas de siempre
-  local d rc=1
-  [[ -n ${FORCE:-} ]] && rm -f "$BASE"/motor.off.*       # REPARAR: se vuelve a probar. motor.off lo pone el administrador
-  [[ -f $BASE/motor.off ]] && return 1
-  mkdir -p "${MOTOR_SRC%/*}" && d=$(mktemp -d "${MOTOR_SRC%/*}/.b-XXXXXX") || return 1
-  motor_src > "$d/vps-motor.c"
-  if cmp -s "$d/vps-motor.c" "$MOTOR_SRC" && motor_ok; then rc=0
-  else
-    if ! command -v gcc >/dev/null 2>&1 || [[ ! -f /usr/include/openssl/ssl.h || ! -f /usr/include/stdio.h ]]; then
-      if apt_busy; then logln "motor: apt esta ocupado; se compilara en otra ocasion"
-      else RUN_QUIET=1 apt_i gcc libc6-dev libssl-dev || logln "motor: sin compilador"; fi
-    fi
-    if command -v gcc >/dev/null 2>&1 && RUN_QUIET=1 run "Compilando el motor de los proxies" motor_build "$d"; then
-      rc=0; rm -f "$BASE"/motor.off.*              # version nueva del motor: se vuelve a probar donde fallo la anterior
-    fi
-  fi
-  rm -rf "$d"
-  (( rc == 0 )) && { id -u vpsmotor || useradd --system --no-create-home --shell /usr/sbin/nologin vpsmotor; } >/dev/null 2>&1
-  return $rc
-}
-
-dropbear_inetd() {   # programa -> orden de Dropbear para una sola conexion. Sin -E: desde 2022.83 rechaza "-i -E" y no arrancaba
-  printf '%s,-i,-R,-W,%s,-K,30' "$1" "$(dropbear_win)"
-  banner_on && printf ',-b,%s' "$BANNER"
-  return 0
-}
-motor_exec() {   # escucha destino respuesta(101|200) [opciones]  ->  orden del motor nativo
-  local l=$1 t=$2 st=$3 a='' r db sd; shift 3
-  sd=$(command -v sshd || echo /usr/sbin/sshd); db=$(command -v dropbear)
-  [[ -s $MOTOR_LIB ]] && a="--vivero $MOTOR_LIB "
-  a+="--entrega $SSH_PORT:$sd,-i"
-  if [[ -n $db ]] && proto_installed dropbear; then
-    a+=" --entrega $PORT_DROPBEAR:$(dropbear_inetd "$db")"
-    if [[ $t == "$SSH_PORT" ]]; then     # con poca RAM libre las sesiones nuevas van a Dropbear (gasta mucha menos)
-      r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
-      r=$(( r * 15 / 100 )); (( r > 400 )) && r=400
-      a+=" --alterno $PORT_DROPBEAR --ram-min $r"
-    else a+=" --alterno $SSH_PORT"; fi
-  fi
-  printf '%s proxy -n %s -l %s -t %s -a %s -s %s --self %s %s%s' "$MOTOR" "$MOTOR_UNIT" "$l" "$t" "$(proxy_allow)" "$st" \
-    "$(proxy_self)" "$a" "${*:+ $*}"
-}
-# Reiniciar el servicio no corta a quien ya esta conectado; detenerlo desde el panel, si (svc_cut)
-proxy_opts() { motor_use "$1" && echo KillMode=process; return 0; }   # clave
-svc_cut() {   # unidad (ya detenida)  ->  cierra las sesiones que siguen abiertas en su grupo de procesos
-  local f
-  case $1 in vps-ws|vps-socks|vps-wsepro|vps-stunnel|vps-badvpn) ;; *) return 0 ;; esac
-  for f in $(grep -lE "/$1\.service\$" /proc/[0-9]*/cgroup 2>/dev/null); do kill -9 "${f//[!0-9]/}" 2>/dev/null; done
-  return 0
-}
-
-motor_verify() {   # clave nombre funcion  ->  verifica; si el motor nativo falla en este VPS, ese servicio vuelve al programa de siempre
-  verify "$1" "$2" && return 0
-  motor_use "$1" || return 1
-  case $1 in
-    ws|socks|wsepro) warn "El motor nativo no funciona en este VPS: se usa el motor Python." ;;
-    *)               warn "El motor nativo no funciona en este VPS: se usa el programa original." ;;
-  esac
-  touch "$BASE/motor.off.$1"
-  "$3"
-}
-
-motor_src() { cat <<'CEOF'
-/* vps-motor: motor nativo de VPS PANEL (C y epoll; un proceso por nucleo, sin hilos).
- *
- *   vps-motor proxy    WebSocket, SOCKS Python, WS-ePro, SSL y Dropbear. Habla exactamente lo mismo que vps-proxy.py,
- *                      que queda instalado como respaldo. Con --tls atiende TLS el mismo (sin pasar por stunnel).
- *                      Con --entrega, tras el saludo pasa la conexion a un "sshd -i" y se quita de en medio: SSH
- *                      habla directamente con el cliente y ni un byte mas pasa por el proxy.
- *   vps-motor udpgw    BadVPN-UDPGW: el UDP de los clientes SSH, con el mismo protocolo que badvpn-udpgw
- *   vps-motor veil     rele VEIL de OpenVPN UDP: el mismo formato y el mismo veil.conf que vps-veil.py
- *   vps-motor prueba   comprobaciones internas (el panel no lo instala si fallan)
- *
- * Compilado con -DVIVERO -shared es la biblioteca del vivero (ver "Vivero"), no un programa.
- *
- * Por que: el reenvio no guarda nada mientras no hace falta. Un tunel quieto ocupa unos cientos de
- * bytes; los datos pasan por un unico bufer del proceso y solo se guarda lo que no cupo en el socket de salida.
- * Quien habla con Internet son procesos sin privilegios; el principal (root) solo lanza las ordenes fijas de --entrega.
- *
- * Reinicios sin cortes: al detener el proceso principal los de trabajo dejan de aceptar, cierran los puertos y
- * siguen atendiendo a quien ya estaba conectado hasta que se vaya (la unidad de systemd usa KillMode=process).
- */
-#define _GNU_SOURCE
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <glob.h>
-#include <grp.h>
-#include <limits.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <netinet/udp.h>
-#include <poll.h>
-#include <pwd.h>
-#include <sched.h>
-#include <signal.h>
-#include <stdarg.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <strings.h>
-#include <sys/epoll.h>
-#include <sys/mman.h>
-#include <sys/prctl.h>
-#include <sys/random.h>
-#include <sys/resource.h>
-#include <sys/signalfd.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <sys/un.h>
-#include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
-
-#ifdef VIVERO
-/* ------------------------------ Vivero ------------------------------
- * Arrancar un sshd por cliente es lo mas caro de una conexion: cargar 20 bibliotecas, la configuracion y las llaves, y
- * tener otra copia de todo eso en la RAM. El motor mantiene UN "sshd -i" (y un "dropbear -i") ya arrancado y parado justo
- * antes de tomar la conexion; por cada cliente se duplica y la copia sigue como si acabara de arrancar, compartiendo con
- * las demas la memoria que no cambia. Esta biblioteca, que solo cargan esos dos procesos (LD_PRELOAD), es quien los para.
- *   - sshd: en su primer dup(0), que es donde toma la conexion. OpenSSL y arc4random se resiembran solos al cambiar de
- *     proceso (es lo que hace el sshd de siempre en cada conexion) y aqui ademas se pide de forma explicita. Desde la 9.8
- *     "sshd -i" pasa el relevo a otro programa (sshd-session), que es quien llega a ese punto: hereda la biblioteca.
- *   - Dropbear: en su primer getrandom() (el 2019.78 y anteriores abren /dev/urandom), que es donde se siembra: cada copia
- *     lo hace por su cuenta y todavia no genero nada.
- * Si una version no pasa por ahi no avisa de que esta lista y el motor sigue arrancando un proceso por cliente. */
-#include <dlfcn.h>
-static int parado = 1, es_sshd, es_dropbear;   /* parado: 1 mientras no sea una sesion */
-
-static void sin_rastro(void) {          /* lo que lance una sesion no lleva esta biblioteca */
-  unsetenv("LD_PRELOAD");
-  unsetenv("VPS_VIVERO");
-}
-__attribute__((constructor)) static void vivero_preparar(void) {
-  const char *e = getenv("VPS_VIVERO");
-  es_sshd = e && !strcmp(e, "sshd");
-  es_dropbear = e && !strcmp(e, "dropbear");
-  if (!es_sshd) sin_rastro();
-}
-
-static int recibir_fd(int canal) {      /* -1: el motor cerro el canal (retira este vivero) */
-  for (;;) {
-    char c;
-    int fd = -1;
-    union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr alinear; } u;
-    struct iovec io = {&c, 1};
-    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof u.b};
-    ssize_t r = recvmsg(canal, &m, MSG_CMSG_CLOEXEC);
-    if (r < 0 && errno == EINTR) continue;
-    if (r != 1) return -1;
-    struct cmsghdr *k = CMSG_FIRSTHDR(&m);
-    if (k && k->cmsg_level == SOL_SOCKET && k->cmsg_type == SCM_RIGHTS && k->cmsg_len == CMSG_LEN(sizeof(int)))
-      memcpy(&fd, CMSG_DATA(k), sizeof fd);
-    if (fd >= 0) return fd;
-  }
-}
-
-static void criar(void) {               /* solo vuelve de aqui la copia que atiende a un cliente */
-  struct sigaction nada = {.sa_handler = SIG_IGN}, antes;
-  parado = 0;
-  int canal = fcntl(0, F_DUPFD_CLOEXEC, 100);
-  if (canal < 0 || write(canal, "L", 1) != 1) _exit(0);
-  sigaction(SIGCHLD, &nada, &antes);    /* las sesiones que terminan se recogen solas */
-  for (int fd; (fd = recibir_fd(canal)) >= 0; close(fd)) {
-    pid_t p = fork();
-    if (p) continue;                    /* sin memoria (-1) se pierde esta conexion, no el vivero */
-    close(canal);
-    sin_rastro();
-    sigaction(SIGCHLD, &antes, NULL);
-    setsid();
-    int a = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
-    if (a >= 0) { if (write(a, "0", 1) < 0) errno = 0; close(a); }     /* sin memoria se corta una sesion, no un servicio */
-    mkdir("/run/sshd", 0755);           /* sshd la exige y desaparece mientras se reinicia su servicio */
-    if (dup2(fd, 0) < 0 || dup2(fd, 1) < 0) _exit(126);
-    if (fd > 1) close(fd);
-    int (*sembrar)(void) = (int (*)(void))(uintptr_t)dlsym(RTLD_DEFAULT, "RAND_poll");
-    if (es_sshd && sembrar) sembrar();
-    return;
-  }
-  _exit(0);
-}
-
-int dup(int fd) {
-  if (parado && es_sshd && !fd) criar();
-  return (int)syscall(SYS_dup, fd);
-}
-ssize_t getrandom(void *b, size_t n, unsigned int f) {
-  if (parado && es_dropbear) criar();
-  return syscall(SYS_getrandom, b, n, f);
-}
-int open(const char *ruta, int f, ...) {
-  mode_t m = 0;
-  if (f & O_CREAT || (f & O_TMPFILE) == O_TMPFILE) {
-    va_list a;
-    va_start(a, f);
-    m = (mode_t)va_arg(a, int);
-    va_end(a);
-  }
-  if (es_dropbear && !strcmp(ruta, "/dev/urandom") && parado) criar();
-  /* Ademas del azar del kernel, Dropbear (hasta la 2022.83; despues lo quitaron) mezcla /proc/timer_list: una linea por
-   * cada proceso que espera algo. Con 1500 sesiones abiertas eran 40 ms de CPU en cada conexion nueva, y subiendo. */
-  if (es_dropbear && !strcmp(ruta, "/proc/timer_list")) { errno = ENOENT; return -1; }
-  return (int)syscall(SYS_openat, AT_FDCWD, ruta, f, m);
-}
-#else
-
-#ifdef CON_TLS
-#define OPENSSL_SUPPRESS_DEPRECATED
-#include <openssl/err.h>
-#include <openssl/sha.h>
-#include <openssl/ssl.h>
-#endif
-
-#define VERSION_MOTOR "2.0"
-#ifndef UDP_GRO
-#define UDP_GRO 104
-#endif
-#ifndef UDP_SEGMENT
-#define UDP_SEGMENT 103
-#endif
-#ifndef IP_BIND_ADDRESS_NO_PORT
-#define IP_BIND_ADDRESS_NO_PORT 24
-#endif
-#ifndef TCP_NOTSENT_LOWAT
-#define TCP_NOTSENT_LOWAT 25
-#endif
-
-#define de(ptr, tipo, campo) ((tipo *)((char *)(ptr) - offsetof(tipo, campo)))
-#define N(v) (sizeof(v) / sizeof((v)[0]))
-
-/* ------------------------------ Base ------------------------------ */
-static const char *yo = "vps-motor";
-static uint64_t ahora;                  /* reloj en ms; se lee una vez por vuelta */
-static char bufer[1 << 18];             /* unico bufer de datos del proceso */
-
-static void anotar(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void anotar(const char *fmt, ...) {
-  char b[1024];
-  int n = snprintf(b, sizeof b, "%s: ", yo);
-  va_list a;
-  va_start(a, fmt);
-  int m = vsnprintf(b + n, sizeof b - (size_t)n - 1, fmt, a);
-  va_end(a);
-  if (m < 0) return;
-  n += m;
-  if (n > (int)sizeof b - 2) n = sizeof b - 2;
-  b[n++] = '\n';
-  if (write(2, b, (size_t)n) < 0) return;
-}
-
-static void mirar_reloj(void) {
-  struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  ahora = (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
-}
-
-static void opcion(int fd, int nivel, int cual, int valor) { setsockopt(fd, nivel, cual, &valor, sizeof valor); }
-
-/* ---- Plazos: cada clase dura siempre lo mismo, asi basta una cola por clase (poner y quitar no cuestan nada) ---- */
-struct plazo { struct plazo *ant, *sig; uint64_t vence; void (*al)(struct plazo *); };
-struct cola { struct plazo c; uint32_t ms; };
-static struct cola *colas[16];
-static unsigned n_colas;
-
-static void cola_nueva(struct cola *q, uint32_t ms) {
-  q->c.ant = q->c.sig = &q->c;
-  q->ms = ms;
-  if (n_colas < N(colas)) colas[n_colas++] = q;
-}
-static void plazo_quitar(struct plazo *p) {
-  if (!p->sig) return;
-  p->ant->sig = p->sig;
-  p->sig->ant = p->ant;
-  p->sig = p->ant = NULL;
-}
-static void plazo_poner(struct plazo *p, struct cola *q, void (*al)(struct plazo *)) {
-  plazo_quitar(p);
-  p->vence = ahora + q->ms;
-  p->al = al;
-  p->ant = q->c.ant;
-  p->sig = &q->c;
-  q->c.ant->sig = p;
-  q->c.ant = p;
-}
-static int plazos_vencer(void) {        /* atiende lo vencido; devuelve los ms hasta el proximo (-1: ninguno) */
-  uint64_t prox = UINT64_MAX;
-  for (unsigned i = 0; i < n_colas; i++) {
-    struct cola *q = colas[i];
-    while (q->c.sig != &q->c && q->c.sig->vence <= ahora) {
-      struct plazo *p = q->c.sig;
-      plazo_quitar(p);
-      p->al(p);
-    }
-    if (q->c.sig != &q->c && q->c.sig->vence < prox) prox = q->c.sig->vence;
-  }
-  if (prox == UINT64_MAX) return -1;
-  return prox <= ahora ? 0 : prox - ahora > 60000 ? 60000 : (int)(prox - ahora);
-}
-
-/* ---- Fuentes de eventos ---- */
-struct fuente { void (*al)(struct fuente *, uint32_t); int fd; uint32_t ev; uint8_t puesta; };
-static int ep = -1;
-static void **basura;                   /* memoria que se libera al terminar la vuelta (puede haber eventos suyos en ella) */
-static size_t n_basura, cap_basura;
-
-static int vigilar(struct fuente *f, uint32_t ev) {
-  if (f->puesta && f->ev == ev) return 0;
-  struct epoll_event e = {.events = ev, .data.ptr = f};
-  if (epoll_ctl(ep, f->puesta ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, f->fd, &e)) return -1;
-  f->puesta = 1;
-  f->ev = ev;
-  return 0;
-}
-static void fuente_cerrar(struct fuente *f) {
-  if (f->fd >= 0) close(f->fd);
-  f->fd = -1;
-  f->puesta = 0;
-}
-static void tirar(void *p) {
-  if (n_basura == cap_basura) {
-    size_t c = cap_basura ? cap_basura * 2 : 256;
-    void **b = realloc(basura, c * sizeof *b);
-    if (!b) return;                     /* sin memoria: se pierde ese trozo, pero nunca se usa despues de liberado */
-    basura = b;
-    cap_basura = c;
-  }
-  basura[n_basura++] = p;
-}
-static void vaciar_basura(void) {
-  while (n_basura) free(basura[--n_basura]);
-}
-
-/* ------------------------------ Procesos ------------------------------ */
-struct grupo { struct fuente f[4]; int n; };      /* sockets de escucha de un proceso de trabajo */
-static struct grupo *grupos;
-static int n_grupos;
-static uid_t uid_trabajo;
-static gid_t gid_trabajo;
-static const char *usuario = "vpsmotor";
-static void (*trabajo_empezar)(struct grupo *);   /* prepara el proceso de trabajo (cada modo la suya) */
-static void (*trabajo_vuelta)(void);              /* al final de cada vuelta (puede no haber) */
-static int (*trabajo_quedan)(void);               /* conexiones vivas (para terminar cuando no quede ninguna) */
-static int (*recargar)(void);                     /* SIGHUP: vuelve a leer los certificados */
-static int (*principal_vuelta)(void);             /* tarea periodica del proceso principal; ms hasta la proxima */
-static struct grupo *mi_grupo;
-static int retirado;                              /* 1: ya no acepta; atiende lo que queda y termina */
-static int espera_ya;                             /* 1: hay trabajo pendiente, epoll no debe esperar */
-static int canal[2] = {-1, -1};                   /* pedidos al proceso principal: [0] los lee el, [1] escriben los de trabajo */
-
-static void retirarse(void) {
-  if (retirado) return;
-  retirado = 1;
-  for (int i = 0; i < mi_grupo->n; i++) {
-    struct fuente *f = &mi_grupo->f[i];
-    if (f->fd >= 0 && f->al) f->al(f, EPOLLIN);   /* lo que ya esperaba en la cola se atiende antes de cerrar el puerto */
-    fuente_cerrar(f);
-  }
-}
-
-static void bucle(void) {
-  static struct epoll_event e[512];
-  sigset_t s;
-  sigemptyset(&s);
-  sigaddset(&s, SIGTERM);
-  sigaddset(&s, SIGINT);
-  sigaddset(&s, SIGUSR1);
-  sigprocmask(SIG_BLOCK, &s, NULL);
-  int sf = signalfd(-1, &s, SFD_NONBLOCK | SFD_CLOEXEC);
-  struct epoll_event se = {.events = EPOLLIN, .data.ptr = NULL};
-  if (sf < 0 || epoll_ctl(ep, EPOLL_CTL_ADD, sf, &se)) _exit(3);
-  mirar_reloj();
-  uint64_t fin = 0;
-  for (;;) {
-    int ms = plazos_vencer();
-    vaciar_basura();
-    if (retirado) {
-      if (!fin) fin = ahora + 24ull * 3600 * 1000;          /* como mucho un dia */
-      if (!trabajo_quedan() || ahora > fin) return;
-      if (ms < 0 || ms > 5000) ms = 5000;
-    }
-    int n = epoll_wait(ep, e, N(e), espera_ya ? 0 : ms);
-    mirar_reloj();
-    if (n < 0 && errno != EINTR) { anotar("epoll: %s", strerror(errno)); return; }
-    espera_ya = 0;
-    for (int i = 0; i < n; i++) {
-      struct fuente *f = e[i].data.ptr;
-      if (!f) {
-        struct signalfd_siginfo si;
-        while (read(sf, &si, sizeof si) == (ssize_t)sizeof si) {
-          if (si.ssi_signo != SIGUSR1) return;
-          retirarse();
-        }
-      } else if (f->fd >= 0) f->al(f, e[i].events);
-    }
-    if (trabajo_vuelta) trabajo_vuelta();
-  }
-}
-
-static void sin_privilegios(void) {
-  if (geteuid() != 0 || !uid_trabajo) return;
-  if (setgroups(0, NULL) || setresgid(gid_trabajo, gid_trabajo, gid_trabajo) ||
-      setresuid(uid_trabajo, uid_trabajo, uid_trabajo)) {
-    anotar("no se pudo cambiar al usuario %s: %s", usuario, strerror(errno));
-    _exit(3);
-  }
-}
-
-static void viveros_soltar(void);
-static pid_t lanzar(int i) {
-  pid_t padre = getpid(), p = fork();
-  if (p) return p;
-  signal(SIGCHLD, SIG_DFL);
-  signal(SIGHUP, SIG_IGN);
-  sin_privilegios();
-  prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-  /* si el proceso principal termina (o lo matan), este se retira: atiende lo que tiene y deja el puerto libre */
-  prctl(PR_SET_PDEATHSIG, SIGUSR1);
-  sigset_t s;
-  sigfillset(&s);
-  sigprocmask(SIG_BLOCK, &s, NULL);
-  if (getppid() != padre) _exit(0);
-  if (canal[0] >= 0) close(canal[0]);
-  viveros_soltar();
-  for (int g = 0; g < n_grupos; g++)
-    if (g != i)
-      for (int k = 0; k < grupos[g].n; k++)
-        if (grupos[g].f[k].fd >= 0) {
-          int suyo = 0;                 /* un socket unix lo comparten todos los procesos */
-          for (int m = 0; m < grupos[i].n; m++) suyo |= grupos[i].f[m].fd == grupos[g].f[k].fd;
-          if (!suyo) close(grupos[g].f[k].fd);
-        }
-  ep = epoll_create1(EPOLL_CLOEXEC);
-  if (ep < 0) _exit(3);
-  mirar_reloj();
-  mi_grupo = &grupos[i];
-  trabajo_empezar(mi_grupo);
-  bucle();
-  _exit(0);
-}
-
-/* ---- Entrega: el proceso principal lanza "sshd -i" / "dropbear -i" sobre el socket que le pasa uno de trabajo ---- */
-#define VIVERO_USOS 200                 /* sesiones de un mismo vivero: despues se cambia por otro (memoria en otro sitio) */
-#define VIVERO_EDAD 600000              /* ms; idem por tiempo, y lo que dura sin clientes nuevos */
-struct entrega {
-  int puerto, sirve;
-  char *arg[24];
-  int canal, nuevo;                     /* hacia el vivero en uso y hacia el que se esta preparando (-1: no hay) */
-  pid_t pid_nuevo;
-  uint32_t usos, fallos;
-  uint64_t nacio, usado, mirado, huella;
-};
-static struct entrega entregas[4];
-static int n_entregas;
-static const char *vivero;              /* biblioteca del vivero (--vivero); sin ella se arranca un proceso por cliente */
-
-static void senales_normales(void) {
-  sigset_t s;
-  sigemptyset(&s);
-  signal(SIGPIPE, SIG_DFL);
-  signal(SIGCHLD, SIG_DFL);
-  signal(SIGHUP, SIG_DFL);
-  sigprocmask(SIG_SETMASK, &s, NULL);
-}
-static pid_t ejecutar(struct entrega *e, int fd) {
-  pid_t p = fork();
-  if (p) return p;
-  senales_normales();
-  setsid();
-  int a = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
-  if (a >= 0 && write(a, "0", 1) < 0) close(a);   /* sin memoria se corta una sesion, no un servicio */
-  mkdir("/run/sshd", 0755);                       /* sshd la exige y desaparece mientras se reinicia su servicio */
-  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
-  if (dup2(fd, 0) < 0 || dup2(fd, 1) < 0) _exit(126);
-  execv(e->arg[0], e->arg);
-  _exit(127);
-}
-
-static int mandar_fd(int canal, char c, int fd) { /* 0 si el otro lado ya lo tiene */
-  union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr alinear; } u;
-  struct iovec io = {&c, 1};
-  struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof u.b};
-  memset(&u, 0, sizeof u);
-  struct cmsghdr *k = CMSG_FIRSTHDR(&m);
-  k->cmsg_level = SOL_SOCKET;
-  k->cmsg_type = SCM_RIGHTS;
-  k->cmsg_len = CMSG_LEN(sizeof(int));
-  memcpy(CMSG_DATA(k), &fd, sizeof fd);
-  return sendmsg(canal, &m, MSG_NOSIGNAL | MSG_DONTWAIT) == 1 ? 0 : -1;
-}
-
-/* Huella de lo que el vivero ya cargo: programa, configuracion, llaves, banner y bibliotecas (ld.so.cache cambia con cada
- * actualizacion de una biblioteca). Si cambia algo, las conexiones nuevas dejan de usarlo en el acto. */
-static uint64_t huella_archivo(uint64_t h, const char *ruta) {
-  struct stat s;
-  uint64_t v[5] = {0};
-  if (!stat(ruta, &s)) {
-    v[0] = (uint64_t)s.st_ino;
-    v[1] = (uint64_t)s.st_size;
-    v[2] = (uint64_t)s.st_mtim.tv_sec;
-    v[3] = (uint64_t)s.st_mtim.tv_nsec;
-    v[4] = (uint64_t)s.st_dev;
-  }
-  for (unsigned i = 0; i < 5; i++) h = (h ^ v[i]) * 0x100000001b3ull;
-  return h;
-}
-static uint64_t huella_de(struct entrega *e) {
-  static const char *const V[] = {"/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d", "/etc/ssh/sshd_config.d/*.conf",
-                                  "/etc/ssh/ssh_host_*_key", "/etc/dropbear/dropbear_*_host_key", "/etc/ld.so.cache"};
-  uint64_t h = huella_archivo(0xcbf29ce484222325ull, vivero);
-  for (char **a = e->arg; *a; a++)
-    if (**a == '/') h = huella_archivo(h, *a);
-  for (unsigned i = 0; i < N(V); i++) {
-    glob_t g;
-    if (glob(V[i], 0, NULL, &g)) continue;
-    for (size_t k = 0; k < g.gl_pathc; k++) h = huella_archivo(h, g.gl_pathv[k]);
-    globfree(&g);
-  }
-  return h;
-}
-
-static void vivero_lanzar(struct entrega *e) {
-  int s[2];
-  const char *b = strrchr(e->arg[0], '/');
-  if (e->fallos > 2 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s)) return;
-  uint64_t h = huella_de(e);            /* antes de que lea nada: si algo cambia mientras arranca, se nota despues */
-  pid_t p = fork();
-  if (!p) {
-    senales_normales();
-    setsid();
-    mkdir("/run/sshd", 0755);
-    int nulo = open("/dev/null", O_RDWR | O_CLOEXEC);
-    if (dup2(s[1], 0) < 0 || nulo < 0 || dup2(nulo, 1) < 0) _exit(126);
-    setenv("LD_PRELOAD", vivero, 1);
-    setenv("VPS_VIVERO", b ? b + 1 : e->arg[0], 1);
-    execv(e->arg[0], e->arg);
-    _exit(127);
-  }
-  close(s[1]);
-  if (p < 0) { close(s[0]); return; }
-  e->nuevo = s[0];
-  e->pid_nuevo = p;
-  if (e->canal < 0) e->huella = h;
-  else if (h != e->huella) { close(e->canal); e->canal = -1; e->huella = h; }
-}
-static void vivero_responde(struct entrega *e) {  /* el que se preparaba: listo ("L"), terminado, o un programa que no paro */
-  char c = 0;
-  if (recv(e->nuevo, &c, 1, MSG_DONTWAIT) == 1 && c == 'L') {
-    if (e->canal >= 0) close(e->canal); /* el anterior termina solo; sus sesiones siguen */
-    e->canal = e->nuevo;
-    e->nacio = e->usado = ahora;
-    e->usos = e->fallos = 0;
-  } else {
-    close(e->nuevo);
-    if (++e->fallos == 3) anotar("%s: sin vivero en este sistema, se arranca un proceso por conexion", e->arg[0]);
-  }
-  e->nuevo = -1;
-}
-static void viveros_soltar(void) {      /* en un proceso de trabajo: si se quedara con el canal, el vivero nunca veria su cierre */
-  for (int i = 0; i < n_entregas; i++) {
-    if (entregas[i].canal >= 0) close(entregas[i].canal);
-    if (entregas[i].nuevo >= 0) close(entregas[i].nuevo);
-  }
-}
-static int viveros_cuidar(void) {       /* retira los que llevan rato sin clientes; ms hasta la proxima revision */
-  int queda = -1;
-  for (int i = 0; i < n_entregas; i++) {
-    struct entrega *e = &entregas[i];
-    if (e->canal < 0) continue;
-    if (ahora - e->usado > VIVERO_EDAD) { close(e->canal); e->canal = -1; }
-    else queda = 60000;
-  }
-  return queda;
-}
-static void entregar(struct entrega *e, int fd) {
-  if (e->canal >= 0 && ahora - e->mirado > 1000) {
-    e->mirado = ahora;
-    if (huella_de(e) != e->huella) { close(e->canal); e->canal = -1; }
-  }
-  if (e->canal >= 0) {
-    int f = fcntl(fd, F_GETFL);
-    fcntl(fd, F_SETFL, f & ~O_NONBLOCK);
-    if (mandar_fd(e->canal, 's', fd)) { close(e->canal); e->canal = -1; }
-  }
-  if (e->canal < 0 && ejecutar(e, fd) < 0) anotar("fork: %s", strerror(errno));
-  e->usos++;
-  e->usado = ahora;
-  if (vivero && e->nuevo < 0 && (e->canal < 0 || e->usos >= VIVERO_USOS || ahora - e->nacio > VIVERO_EDAD)) vivero_lanzar(e);
-}
-static int pedir(int cual, int fd) { return mandar_fd(canal[1], (char)cual, fd); }    /* desde un proceso de trabajo */
-static void atender_pedidos(void) {
-  for (int i = 0; i < 64; i++) {
-    char c = 0;
-    int fd = -1;
-    union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr alinear; } u;
-    struct iovec io = {&c, 1};
-    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = u.b, .msg_controllen = sizeof u.b};
-    if (recvmsg(canal[0], &m, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) != 1) return;
-    struct cmsghdr *k = CMSG_FIRSTHDR(&m);
-    if (k && k->cmsg_level == SOL_SOCKET && k->cmsg_type == SCM_RIGHTS && k->cmsg_len == CMSG_LEN(sizeof(int)))
-      memcpy(&fd, CMSG_DATA(k), sizeof fd);
-    if (fd < 0) continue;
-    if (c >= 0 && c < n_entregas) entregar(&entregas[(int)c], fd);
-    close(fd);
-  }
-}
-static int entrega_probar(struct entrega *e) {    /* la orden tiene que contestar con un banner SSH */
-  int s[2], ok = 0, est;
-  char b[8];
-  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s)) return 0;
-  pid_t p = ejecutar(e, s[1]);
-  close(s[1]);
-  struct pollfd q = {s[0], POLLIN, 0};
-  if (p > 0 && poll(&q, 1, 5000) == 1) ok = recv(s[0], b, 4, MSG_WAITALL) == 4 && !memcmp(b, "SSH-", 4);
-  close(s[0]);
-  if (p > 0) {
-    kill(p, SIGKILL);
-    waitpid(p, &est, 0);
-  }
-  return ok;
-}
-
-/* Proceso principal: mantiene vivos a los de trabajo. Si caen sin parar, sale y systemd lo reinicia todo. */
-static int dirigir(void) {
-  sigset_t s;
-  sigemptyset(&s);
-  sigaddset(&s, SIGCHLD);
-  sigaddset(&s, SIGTERM);
-  sigaddset(&s, SIGINT);
-  sigaddset(&s, SIGHUP);
-  sigprocmask(SIG_BLOCK, &s, NULL);
-  struct pollfd q[2 + N(entregas)] = {{signalfd(-1, &s, SFD_NONBLOCK | SFD_CLOEXEC), POLLIN, 0}, {-1, POLLIN, 0}};
-  if (n_entregas) {
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, canal)) return 1;
-    q[1].fd = canal[0];
-  }
-  static pid_t hijos[64];
-  if (q[0].fd < 0) return 1;
-  for (int i = 0; i < n_grupos; i++)
-    if ((hijos[i] = lanzar(i)) < 0) { anotar("fork: %s", strerror(errno)); return 1; }
-  uint64_t caidas[6] = {0};
-  unsigned nc = 0;
-  mirar_reloj();
-  for (;;) {
-    int ms = viveros_cuidar(), otro = principal_vuelta ? principal_vuelta() : -1;
-    if (otro >= 0 && (ms < 0 || otro < ms)) ms = otro;
-    for (int i = 0; i < n_entregas; i++) q[2 + i] = (struct pollfd){entregas[i].nuevo, POLLIN, 0};
-    poll(q, 2 + (nfds_t)n_entregas, ms);
-    mirar_reloj();
-    for (int i = 0; i < n_entregas; i++)
-      if (entregas[i].nuevo >= 0 && q[2 + i].fd == entregas[i].nuevo && q[2 + i].revents) vivero_responde(&entregas[i]);
-    if (q[1].fd >= 0) atender_pedidos();
-    struct signalfd_siginfo si;
-    while (read(q[0].fd, &si, sizeof si) == (ssize_t)sizeof si) {
-      if (si.ssi_signo == SIGTERM || si.ssi_signo == SIGINT) return 0;    /* los de trabajo se retiran solos */
-      if (si.ssi_signo != SIGHUP || !recargar || recargar()) continue;
-      for (int i = 0; i < n_grupos; i++) {
-        pid_t viejo = hijos[i], nuevo = lanzar(i);
-        if (nuevo < 0) continue;
-        hijos[i] = nuevo;
-        kill(viejo, SIGUSR1);
-      }
-      anotar("certificados recargados sin cortar a nadie");
-    }
-    int est;
-    pid_t p;
-    while ((p = waitpid(-1, &est, WNOHANG)) > 0)
-      for (int i = 0; i < n_grupos; i++) {
-        if (hijos[i] != p) continue;
-        caidas[nc % 6] = ahora;
-        nc++;
-        if (nc >= 6 && ahora - caidas[nc % 6] < 60000) {
-          anotar("los procesos de trabajo fallan sin parar: se detiene");
-          return 1;
-        }
-        anotar("el proceso de trabajo %d termino (estado %d): se inicia otro", i, est);
-        usleep(200000);
-        hijos[i] = lanzar(i);
-      }
-  }
-}
-
-static void preparar_proceso(void) {
-  struct rlimit r;
-  if (!getrlimit(RLIMIT_NOFILE, &r) && r.rlim_cur < r.rlim_max) {
-    r.rlim_cur = r.rlim_max;
-    setrlimit(RLIMIT_NOFILE, &r);
-  }
-  signal(SIGPIPE, SIG_IGN);
-  struct passwd *p = getpwnam(usuario);
-  if (!p) p = getpwnam("nobody");
-  if (p) { uid_trabajo = p->pw_uid; gid_trabajo = p->pw_gid; }
-  setvbuf(stderr, NULL, _IONBF, 0);
-}
-
-static int nucleos(void) {
-  cpu_set_t c;
-  int n = sched_getaffinity(0, sizeof c, &c) ? (int)sysconf(_SC_NPROCESSORS_ONLN) : CPU_COUNT(&c);
-  return n < 1 ? 1 : n > 32 ? 32 : n;
-}
-
-/* Socket TCP de escucha. Las opciones del socket que escucha las heredan las conexiones que acepta. */
-static int escuchar(const char *host, int puerto, int fam, int compartido, int cola) {
-  struct sockaddr_storage d = {0};
-  socklen_t l;
-  if (fam == AF_INET) {
-    struct sockaddr_in *a = (void *)&d;
-    a->sin_family = AF_INET;
-    a->sin_port = htons((uint16_t)puerto);
-    if (inet_pton(AF_INET, host, &a->sin_addr) != 1) { errno = EINVAL; return -1; }
-    l = sizeof *a;
-  } else {
-    struct sockaddr_in6 *a = (void *)&d;
-    a->sin6_family = AF_INET6;
-    a->sin6_port = htons((uint16_t)puerto);
-    if (inet_pton(AF_INET6, host, &a->sin6_addr) != 1) { errno = EINVAL; return -1; }
-    l = sizeof *a;
-  }
-  int fd = socket(fam, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  if (fd < 0) return -1;
-  opcion(fd, SOL_SOCKET, SO_REUSEADDR, 1);
-  if (compartido) opcion(fd, SOL_SOCKET, SO_REUSEPORT, 1);
-  if (fam == AF_INET6) opcion(fd, IPPROTO_IPV6, IPV6_V6ONLY, 1);
-  opcion(fd, IPPROTO_TCP, TCP_NODELAY, 1);
-  if (bind(fd, (void *)&d, l) || listen(fd, cola)) {
-    int e = errno;
-    close(fd);
-    errno = e;
-    return -1;
-  }
-  return fd;
-}
-
-/* Un proceso de trabajo que quedo de la ejecucion anterior suelta el puerto al instante. Si uno de este mismo servicio
- * (mismo grupo de systemd y mismo programa) lo retiene pasados 2 s, esta colgado: se termina, o el servicio no volveria. */
-static int leer(const char *ruta, char *b, size_t n) {
-  int fd = open(ruta, O_RDONLY | O_CLOEXEC);
-  ssize_t r = fd < 0 ? -1 : read(fd, b, n - 1);
-  if (fd >= 0) close(fd);
-  b[r > 0 ? r : 0] = 0;
-  return r > 0;
-}
-static void echar_colgados(int puerto) {
-  char mio[1024], suyo[1024], nombre[64], otro[64], ruta[64], l[512], enlace[64];
-  unsigned long oyen[256];
-  size_t n = 0;
-  glob_t g, h;
-  for (int v6 = 0; v6 < 2; v6++) {
-    FILE *f = fopen(v6 ? "/proc/net/tcp6" : "/proc/net/tcp", "re");
-    while (f && n < N(oyen) && fgets(l, sizeof l, f)) {
-      unsigned p, st;
-      unsigned long ino;
-      if (sscanf(l, " %*d: %*[0-9A-Fa-f]:%x %*s %x %*s %*s %*s %*s %*s %lu", &p, &st, &ino) == 3 && st == 10 && (int)p == puerto) oyen[n++] = ino;
-    }
-    if (f) fclose(f);
-  }
-  if (!n || !leer("/proc/self/cgroup", mio, sizeof mio) || !leer("/proc/self/comm", nombre, sizeof nombre)) return;
-  if (!strstr(mio, ".service") || glob("/proc/[0-9]*", GLOB_NOSORT, NULL, &g)) return;
-  for (size_t i = 0; i < g.gl_pathc; i++) {
-    pid_t p = atoi(g.gl_pathv[i] + 6);
-    if (p == getpid()) continue;
-    snprintf(ruta, sizeof ruta, "/proc/%d/cgroup", (int)p);
-    if (!leer(ruta, suyo, sizeof suyo) || strcmp(mio, suyo)) continue;
-    snprintf(ruta, sizeof ruta, "/proc/%d/comm", (int)p);
-    if (!leer(ruta, otro, sizeof otro) || strcmp(nombre, otro)) continue;
-    snprintf(ruta, sizeof ruta, "/proc/%d/fd/*", (int)p);
-    if (glob(ruta, GLOB_NOSORT, NULL, &h)) continue;
-    int es = 0;
-    for (size_t k = 0; k < h.gl_pathc && !es; k++) {
-      ssize_t r = readlink(h.gl_pathv[k], enlace, sizeof enlace - 1);
-      unsigned long ino;
-      enlace[r > 0 ? r : 0] = 0;
-      if (sscanf(enlace, "socket:[%lu]", &ino) != 1) continue;
-      for (size_t j = 0; j < n; j++) es |= oyen[j] == ino;
-    }
-    globfree(&h);
-    if (!es) continue;
-    anotar("el proceso %d no respondia y retenia el puerto %d: se termina", (int)p, puerto);
-    kill(p, SIGKILL);
-  }
-  globfree(&g);
-}
-
-/* Abre el mismo puerto para todos los procesos. Primero comprueba que no lo tenga otro programa (con SO_REUSEPORT no
- * daria error); si lo tiene la version anterior de este mismo servicio, espera a que lo suelte (es cosa de ms). */
-static int abrir_puerto(const char *host, int puerto, int fam, int cola) {
-  int fd = -1;
-  for (int i = 0; i < 60 && fd < 0; i++) {
-    fd = escuchar(host, puerto, fam, 0, cola);
-    if (fd < 0) {
-      if (errno != EADDRINUSE) return -1;
-      if (i == 40) echar_colgados(puerto);
-      usleep(50000);
-    }
-  }
-  if (fd < 0) return -1;
-  if (n_grupos == 1) {
-    grupos[0].f[grupos[0].n++].fd = fd;
-    return 0;
-  }
-  close(fd);
-  for (int g = 0; g < n_grupos; g++) {
-    fd = escuchar(host, puerto, fam, 1, cola);
-    if (fd < 0) return -1;
-    grupos[g].f[grupos[g].n++].fd = fd;
-  }
-  return 0;
-}
-
-static void crear_grupos(int n) {
-  n_grupos = n;
-  grupos = calloc((size_t)n, sizeof *grupos);
-  if (!grupos) { anotar("sin memoria"); exit(1); }
-}
-
-/* ------------------------------ Resumenes (SHA-1, base64, CRC-32) ------------------------------ */
-static void sha1(const void *dato, size_t n, uint8_t out[20]) {
-  uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
-  const uint8_t *p = dato;
-  uint8_t b[64];
-  size_t resto = n;
-  int estado = 0;                       /* 0: datos; 1: falta el relleno; 2: terminado */
-  while (estado < 2) {
-    size_t k = resto < 64 ? resto : 64;
-    memcpy(b, p, k);
-    p += k;
-    resto -= k;
-    if (k < 64) {
-      memset(b + k, 0, 64 - k);
-      if (!estado) b[k] = 0x80;
-      if (k < 56 || estado) {
-        uint64_t bits = (uint64_t)n * 8;
-        for (int i = 0; i < 8; i++) b[63 - i] = (uint8_t)(bits >> (8 * i));
-        estado = 2;
-      } else estado = 1;
-    }
-    uint32_t w[80], a = h[0], c = h[1], d = h[2], e = h[3], f = h[4];
-    for (int i = 0; i < 16; i++)
-      w[i] = (uint32_t)b[i * 4] << 24 | (uint32_t)b[i * 4 + 1] << 16 | (uint32_t)b[i * 4 + 2] << 8 | b[i * 4 + 3];
-    for (int i = 16; i < 80; i++) {
-      uint32_t x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
-      w[i] = x << 1 | x >> 31;
-    }
-    for (int i = 0; i < 80; i++) {
-      uint32_t g, k2;
-      if (i < 20) { g = (c & d) | (~c & e); k2 = 0x5A827999; }
-      else if (i < 40) { g = c ^ d ^ e; k2 = 0x6ED9EBA1; }
-      else if (i < 60) { g = (c & d) | (c & e) | (d & e); k2 = 0x8F1BBCDC; }
-      else { g = c ^ d ^ e; k2 = 0xCA62C1D6; }
-      uint32_t x = (a << 5 | a >> 27) + g + f + k2 + w[i];
-      f = e;
-      e = d;
-      d = c << 30 | c >> 2;
-      c = a;
-      a = x;
-    }
-    h[0] += a;
-    h[1] += c;
-    h[2] += d;
-    h[3] += e;
-    h[4] += f;
-  }
-  for (int i = 0; i < 20; i++) out[i] = (uint8_t)(h[i / 4] >> (24 - 8 * (i % 4)));
-}
-
-static void base64(const uint8_t *d, size_t n, char *o) {
-  static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  for (size_t i = 0; i < n; i += 3) {
-    uint32_t v = (uint32_t)d[i] << 16 | (i + 1 < n ? (uint32_t)d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
-    *o++ = T[v >> 18];
-    *o++ = T[v >> 12 & 63];
-    *o++ = i + 1 < n ? T[v >> 6 & 63] : '=';
-    *o++ = i + 2 < n ? T[v & 63] : '=';
-  }
-  *o = 0;
-}
-
-static uint32_t crc32_de(const char *s, size_t n) {
-  uint32_t c = 0xFFFFFFFF;
-  while (n--) {
-    c ^= (uint8_t)*s++;
-    for (int i = 0; i < 8; i++) c = c & 1 ? c >> 1 ^ 0xEDB88320 : c >> 1;
-  }
-  return ~c;
-}
-
-/* ------------------------------ Proxy: lectura del saludo ------------------------------ */
-#define MAX_RONDAS 8                    /* payloads seguidos que se aceptan en una conexion */
-#define MAX_CABECERA 32768              /* un payload normal no llega a 2 KB */
-#define ES_BLANCO(c) ((c) == ' ' || ((c) >= 9 && (c) <= 13))
-
-static int p_defecto = 22, p_alterno;
-static uint8_t permitido[65536];
-static int respuesta = 101, con_socks, repartir = 1, reparto_ok, acuse_ya;
-static int directo;                     /* puerto de Dropbear: la conexion se entrega nada mas aceptarla, sin leer nada */
-static long ram_piso_mb;                /* con menos RAM libre que esto las sesiones nuevas esperan: se cuida a las que ya estan */
-static long ram_min_mb;                 /* con menos RAM libre que esto, las sesiones nuevas van a p_alterno (Dropbear) */
-static char *propios[80];
-static int n_propios;
-
-static int es_propio(const char *h, size_t n) {
-  while (n && ES_BLANCO(h[0])) { h++; n--; }
-  while (n && ES_BLANCO(h[n - 1])) n--;
-  while (n && (h[0] == '[' || h[0] == ']')) { h++; n--; }
-  while (n && (h[n - 1] == '[' || h[n - 1] == ']')) n--;
-  for (int i = 0; i < n_propios; i++)
-    if (strlen(propios[i]) == n && !strncasecmp(propios[i], h, n)) return 1;
-  return 0;
-}
-static void propio(const char *h) {
-  size_t n = strlen(h);
-  while (n && ES_BLANCO(h[0])) { h++; n--; }
-  while (n && ES_BLANCO(h[n - 1])) n--;
-  if (n && n_propios < (int)N(propios)) propios[n_propios++] = strndup(h, n);
-}
-
-/* "host:puerto", "[ipv6]:puerto" -> puerto (0 si no hay o no es valido) y el host en *h / *hn */
-static int partir_destino(const char *v, size_t n, const char **h, size_t *hn) {
-  while (n && ES_BLANCO(v[0])) { v++; n--; }
-  while (n && ES_BLANCO(v[n - 1])) n--;
-  const char *p = NULL;
-  size_t pn = 0;
-  *h = v;
-  *hn = n;
-  if (n && v[0] == '[') {
-    const char *c = memchr(v, ']', n);
-    *h = v + 1;
-    *hn = c ? (size_t)(c - v - 1) : n - 1;
-    if (c && c + 1 < v + n && c[1] == ':') { p = c + 2; pn = (size_t)(v + n - p); }
-  } else {
-    const char *c = memrchr(v, ':', n);
-    if (c && !memchr(v, ':', (size_t)(c - v))) {
-      *hn = (size_t)(c - v);
-      p = c + 1;
-      pn = (size_t)(v + n - p);
-    }
-  }
-  long x = 0;
-  while (pn && ES_BLANCO(*p)) { p++; pn--; }
-  if (!pn || pn > 9) return 0;
-  for (size_t i = 0; i < pn; i++) {
-    if (p[i] < '0' || p[i] > '9') return 0;
-    x = x * 10 + (p[i] - '0');
-  }
-  return x > 0 && x < 65536 ? (int)x : 0;
-}
-
-static int destino_local(const char *v, size_t n) {      /* puerto local permitido o 0 */
-  const char *h;
-  size_t hn;
-  int p = partir_destino(v, n, &h, &hn);
-  return p && (p == p_defecto || permitido[p]) && es_propio(h, hn) ? p : 0;
-}
-
-/* Payload: toda primera linea de texto sin caracteres de control (GET, CF-RAY, BMOVE, "HTTP/2.0  200"...). Lo binario
- * (TLS, SOCKS5...) y el banner SSH no lo son: van directos al SSH. */
-static int es_payload(const char *b, size_t n) {
-  static const char *const METODOS[] = {"GET ", "POST ", "PUT ", "HEAD ", "CONNECT ", "OPTIONS ", "PATCH ", "DELETE ",
-                                        "TRACE ", "PROPFIND ", "MOVE ", "COPY ", "LOCK ", "UNLOCK ", "MKCOL ", "ACL "};
-  while (n && (*b == '\r' || *b == '\n')) { b++; n--; }
-  if (n > 2048) n = 2048;
-  if (!n || !memcmp(b, "SSH-", n < 4 ? n : 4)) return 0;
-  for (size_t i = 0; i < N(METODOS); i++) {
-    size_t l = strlen(METODOS[i]);
-    if (n >= l && !memcmp(b, METODOS[i], l)) return 1;
-  }
-  const char *nl = memchr(b, '\n', n);
-  size_t k = nl ? (size_t)(nl - b) : n, i = 0;
-  while (k && b[k - 1] == '\r') k--;
-  while (i < k && (b[i] == ' ' || b[i] == '\t')) i++;
-  if (i == k || (uint8_t)b[i] < 0x21 || (uint8_t)b[i] > 0x7e) return 0;
-  for (i++; i < k; i++) {
-    uint8_t c = (uint8_t)b[i];
-    if ((c < 0x20 && c != '\t' && c != '\r') || c == 0x7f) return 0;
-  }
-  return 1;
-}
-
-/* Fin de la cabecera: linea vacia (CRLF o solo LF) o un banner SSH pegado al final. Devuelve 1 y [ini, fin). */
-static int fin_cabecera(const char *b, size_t n, size_t desde, size_t *ini, size_t *fin) {
-  for (const char *p = b + desde; (p = memchr(p, '\n', (size_t)(b + n - p))); p++) {
-    size_t i = (size_t)(p - b), k = i + 1;
-    if (k < n && b[k] == '\r') k++;
-    if (k < n && b[k] == '\n') {
-      *ini = i > desde && b[i - 1] == '\r' ? i - 1 : i;
-      *fin = k + 1;
-      return 1;
-    }
-    if (n - i > 4 && !memcmp(p + 1, "SSH-", 4)) {
-      *ini = i;
-      *fin = i + 1;
-      return 1;
-    }
-  }
-  return 0;
-}
-
-/* Lee la cabecera ya completa: arma la respuesta, elige destino y, si viene de una CDN, la IP real del cliente. */
-static size_t responder(const char *b, size_t n, int *puerto, uint32_t *clave, char out[256]) {
-  int conecta = 0, sube = 0, visto = 0;
-  const char *ws = NULL, *ip = NULL;
-  size_t wsn = 0, ipn = 0;
-  for (size_t i = 0, num = 0; i <= n; num++) {
-    const char *l = b + i, *e = memchr(l, '\n', n - i);
-    size_t m = e ? (size_t)(e - l) : n - i;
-    i += m + 1;
-    if (e && m && l[m - 1] == '\r') m--;
-    if (!num) {                         /* "CONNECT host:puerto ..." */
-      size_t k = 0, a, c;
-      while (k < m && ES_BLANCO(l[k])) k++;
-      for (a = k; k < m && !ES_BLANCO(l[k]);) k++;
-      if (k - a == 7 && !strncasecmp(l + a, "CONNECT", 7)) {
-        conecta = 1;
-        while (k < m && ES_BLANCO(l[k])) k++;
-        for (c = k; k < m && !ES_BLANCO(l[k]);) k++;
-        int p = destino_local(l + c, k - c);
-        if (p) { *puerto = p; visto = 1; }
-      }
-      continue;
-    }
-    const char *dp = memchr(l, ':', m);
-    if (!dp) continue;
-    size_t kn = (size_t)(dp - l);
-    const char *v = dp + 1;
-    size_t vn = m - kn - 1;
-    if (!visto && kn == 11 && !strncasecmp(l, "x-real-host", 11)) {     /* solo cuenta la primera */
-      int p = destino_local(v, vn);
-      if (p) *puerto = p;
-      visto = 1;
-    }
-    while (kn && ES_BLANCO(l[0])) { l++; kn--; }
-    while (kn && ES_BLANCO(l[kn - 1])) kn--;
-    while (vn && ES_BLANCO(v[0])) { v++; vn--; }
-    while (vn && ES_BLANCO(v[vn - 1])) vn--;
-    if (kn == 7 && !strncasecmp(l, "upgrade", 7)) sube = 1;
-    else if (kn == 17 && !strncasecmp(l, "sec-websocket-key", 17)) { ws = v; wsn = vn; }
-    else if (kn == 16 && !strncasecmp(l, "cf-connecting-ip", 16)) { ip = v; ipn = vn; }
-    else if (!ip && kn == 15 && !strncasecmp(l, "x-forwarded-for", 15)) {
-      const char *c = memchr(v, ',', vn);
-      ip = v;
-      ipn = c ? (size_t)(c - v) : vn;
-    }
-  }
-  /* Detras de una CDN (Cloudflare) todos los clientes llegan desde pocas IP: se usa la del cliente para repartir */
-  if (ip && ipn && ipn < 64) *clave = crc32_de(ip, ipn);
-  if (conecta || (!sube && respuesta != 101)) {
-    static const char R[] = "HTTP/1.1 200 Connection established\r\n\r\n";
-    memcpy(out, R, sizeof R - 1);
-    return sizeof R - 1;
-  }
-  int k = snprintf(out, 256, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n");
-  if (ws && wsn && wsn <= 512) {
-    char t[600], acc[32];
-    uint8_t r[20];
-    memcpy(t, ws, wsn);
-    memcpy(t + wsn, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", 36);
-    sha1(t, wsn + 36, r);
-    base64(r, 20, acc);
-    k += snprintf(out + k, 256 - (size_t)k, "Sec-WebSocket-Accept: %s\r\n", acc);
-  }
-  k += snprintf(out + k, 256 - (size_t)k, "\r\n");
-  return (size_t)k;
-}
-
-/* ------------------------------ Proxy: conexiones ------------------------------ */
-enum { E_TLS, E_PRIMERO, E_LINEA, E_CABECERA, E_MAS, E_S_METODOS, E_S_PIDE, E_PAUSA, E_CONECTA, E_TUNEL, E_CIERRA, E_FIN };
-struct salida { char *b; uint32_t n, o; };        /* lo que no cupo en un socket */
-struct tunel {
-  struct fuente cli, des;                         /* cliente y destino local (SSH, Dropbear u OpenVPN) */
-  struct plazo paso, total;
-  struct salida a_cli, a_des;
-  char *h;                                        /* datos del cliente aun sin entregar (o por si hay que repetir) */
-  uint32_t hn, hcap, visto, clave;                /* visto: hasta donde ya se busco el fin de la cabecera */
-  uint16_t puerto;
-  uint8_t estado, rondas, intento;
-  uint16_t turnos;
-  uint8_t fin_cli : 1, sin_origen : 1, con_origen : 1, hablo : 1, otro : 1;
-#ifdef CON_TLS
-  SSL *ssl;
-#endif
-};
-static struct cola q_primero, q_seguir, q_paso, q_saludo, q_turno, q_pausa1, q_pausa2, q_pausa3, q_conecta, q_prueba, q_cierre, q_aceptar;
-static struct plazo p_aceptar;
-static long n_tuneles;
-static struct { uint64_t ventana; uint32_t n; } *cupo;       /* compartido entre procesos: SSH nuevos por cuarto de segundo */
-static uint32_t cupo_max;
-#ifdef CON_TLS
-/* OpenSSL no toca los sockets: lee de tls_ent (lo que trajo un unico recv) y escribe en tls_sal (que sale con un unico
- * send). Son del proceso, no de cada conexion: solo tienen algo mientras se atiende un evento. */
-static SSL_CTX *tls;
-static BIO *tls_bio;
-static char tls_ent[1 << 16], tls_sal[sizeof bufer + (1 << 16)];
-static size_t tls_en, tls_eo, tls_sn;
-#define ES_TLS(t) ((t)->ssl != NULL)
-#else
-#define ES_TLS(t) 0
-#endif
-
-static void seguir_saludo(struct tunel *t, int agotado);
-static void dar_destino(struct tunel *t);
-
-static void salida_libre(struct salida *s) {
-  free(s->b);
-  s->b = NULL;
-  s->n = s->o = 0;
-}
-static int salida_guardar(struct salida *s, const char *b, size_t n) {      /* anade n bytes; -1 sin memoria */
-  if (!n) return 0;
-  uint32_t vivo = s->n - s->o;
-  char *x = malloc(vivo + n);
-  if (!x) return -1;
-  if (vivo) memcpy(x, s->b + s->o, vivo);
-  memcpy(x + vivo, b, n);
-  free(s->b);
-  s->b = x;
-  s->o = 0;
-  s->n = vivo + (uint32_t)n;
-  return 0;
-}
-
-/* bytes que cupieron (0: ninguno), -1 error */
-static ssize_t mandar(int fd, const char *b, size_t n) {
-  ssize_t r = send(fd, b, n, MSG_NOSIGNAL);
-  return r >= 0 ? r : errno == EAGAIN || errno == EINTR ? 0 : -1;
-}
-
-#ifdef CON_TLS
-static int bio_leer(BIO *b, char *p, int n) {
-  size_t k = tls_en - tls_eo;
-  BIO_clear_retry_flags(b);
-  if (!k) { BIO_set_retry_read(b); return -1; }
-  if (k > (size_t)n) k = (size_t)n;
-  memcpy(p, tls_ent + tls_eo, k);
-  tls_eo += k;
-  return (int)k;
-}
-static int bio_escribir(BIO *b, const char *p, int n) {
-  BIO_clear_retry_flags(b);
-  if (n < 0 || (size_t)n > sizeof tls_sal - tls_sn) return -1;
-  memcpy(tls_sal + tls_sn, p, (size_t)n);
-  tls_sn += (size_t)n;
-  return n;
-}
-static long bio_control(BIO *b, int orden, long n, void *p) {
-  (void)b; (void)n; (void)p;
-  return orden == BIO_CTRL_FLUSH;
-}
-static int tls_vaciar(struct tunel *t) {          /* manda lo que OpenSSL dejo escrito; -1: el cliente ya no esta */
-  size_t n = tls_sn;
-  tls_sn = 0;
-  ssize_t w = !n || t->a_cli.n ? 0 : mandar(t->cli.fd, tls_sal, n);
-  return w < 0 || salida_guardar(&t->a_cli, tls_sal + w, n - (size_t)w) ? -1 : 0;
-}
-static int tls_recibir(struct tunel *t) {         /* 1 hay datos en tls_ent, 0 el cliente cerro, -1 esperar, -2 error */
-  ssize_t r = recv(t->cli.fd, tls_ent, sizeof tls_ent, 0);
-  tls_eo = 0;
-  tls_en = r > 0 ? (size_t)r : 0;
-  return r > 0 ? 1 : !r ? 0 : errno == EAGAIN || errno == EINTR ? -1 : -2;
-}
-/* Descifra todo lo que haya en tls_ent (siempre cabe en bufer). >0 bytes, 0 fin, -1 esperar, -2 error */
-static ssize_t tls_descifrar(struct tunel *t, char *b, size_t n) {
-  size_t k = 0;
-  for (;;) {
-    ERR_clear_error();
-    int r = SSL_read(t->ssl, b + k, (int)(n - k));
-    if (r > 0) { k += (size_t)r; if (k < n) continue; }
-    int e = r > 0 ? SSL_ERROR_WANT_READ : SSL_get_error(t->ssl, r);
-    if (tls_vaciar(t)) return -2;                 /* respuestas propias de TLS (cambio de claves, avisos) */
-    if (k) return (ssize_t)k;                     /* un cierre detras de los datos: ver tls_cerrado */
-    return e == SSL_ERROR_WANT_READ ? -1 : e == SSL_ERROR_ZERO_RETURN ? 0 : -2;
-  }
-}
-static int tls_cerrado(struct tunel *t) { return ES_TLS(t) && (SSL_get_shutdown(t->ssl) & SSL_RECEIVED_SHUTDOWN); }
-#else
-#define tls_cerrado(t) 0
-#endif
-
-static void cerrar_cli(struct tunel *t) {
-#ifdef CON_TLS
-  if (t->ssl) {
-    if (t->cli.fd >= 0 && !t->a_cli.n && SSL_is_init_finished(t->ssl)) {
-      ERR_clear_error();
-      SSL_shutdown(t->ssl);
-      if (tls_sn && mandar(t->cli.fd, tls_sal, tls_sn) < 0) errno = 0;
-      tls_sn = 0;
-    }
-    SSL_free(t->ssl);
-    t->ssl = NULL;
-  }
-#endif
-  fuente_cerrar(&t->cli);
-}
-static void cerrar(struct tunel *t) {
-  if (t->estado == E_FIN) return;
-  t->estado = E_FIN;
-  plazo_quitar(&t->paso);
-  plazo_quitar(&t->total);
-  cerrar_cli(t);
-  fuente_cerrar(&t->des);
-  salida_libre(&t->a_cli);
-  salida_libre(&t->a_des);
-  free(t->h);
-  t->h = NULL;
-  n_tuneles--;
-  tirar(t);
-}
-static void vence_cerrar(struct plazo *p) { cerrar(de(p, struct tunel, total)); }
-
-/* >0 leidos, 0 fin, -1 hay que esperar, -2 error */
-static ssize_t cli_leer(struct tunel *t, char *b, size_t n) {
-#ifdef CON_TLS
-  if (t->ssl) {
-    int r = tls_recibir(t);
-    return r > 0 ? tls_descifrar(t, b, n) : r;
-  }
-#endif
-  ssize_t r = recv(t->cli.fd, b, n, 0);
-  if (r >= 0) return r;
-  return errno == EAGAIN || errno == EINTR ? -1 : -2;
-}
-
-/* Que eventos interesan segun el estado: no se lee de un lado mientras el otro no de abasto */
-static void ajustar(struct tunel *t) {
-  uint32_t c = 0, d = 0;
-  switch (t->estado) {
-    case E_FIN: return;
-#ifdef CON_TLS
-    case E_TLS: c = t->a_cli.n ? EPOLLIN | EPOLLOUT : EPOLLIN; break;
-#endif
-    case E_CIERRA:
-      if (t->a_cli.n) c = EPOLLOUT;
-      if (t->a_des.n) d = EPOLLOUT;
-      break;
-    case E_TUNEL:
-      if (!t->a_des.n && !t->fin_cli) c = EPOLLIN;
-      if (t->a_cli.n) c |= EPOLLOUT; else d = EPOLLIN;
-      if (t->a_des.n) d |= EPOLLOUT;
-      break;
-    default:                                      /* saludo, pausa o conectando */
-      if (!t->fin_cli && t->hn < MAX_CABECERA) c = EPOLLIN;
-      /* sin TLS el saludo solo se mira, no se saca del socket: hace falta que avise una vez por cada dato nuevo */
-      if (!ES_TLS(t)) c |= EPOLLRDHUP | EPOLLET;
-      if (t->a_cli.n) c |= EPOLLOUT;
-      if (t->estado == E_CONECTA) d = EPOLLOUT;
-  }
-  if (t->cli.fd >= 0 && vigilar(&t->cli, c)) { cerrar(t); return; }
-  if (t->des.fd >= 0 && vigilar(&t->des, d)) cerrar(t);
-}
-
-/* Cierre ordenado: se entrega lo que ya estaba guardado y despues se cierra cada lado */
-static void terminar(struct tunel *t, int cli_roto, int des_roto) {
-  if (t->estado == E_FIN) return;
-  if (t->estado != E_CIERRA) {
-    t->estado = E_CIERRA;
-    plazo_quitar(&t->paso);
-    plazo_poner(&t->total, &q_cierre, vence_cerrar);
-  }
-  if (cli_roto) salida_libre(&t->a_cli);
-  if (des_roto) salida_libre(&t->a_des);
-  if (!t->a_des.n) fuente_cerrar(&t->des);
-  if (!t->a_cli.n) cerrar_cli(t);
-  if (!t->a_cli.n && !t->a_des.n) cerrar(t);
-  else ajustar(t);
-}
-
-static int a_cliente(struct tunel *t, const char *b, size_t n) {      /* 0 bien; -1 el cliente ya no esta */
-#ifdef CON_TLS
-  if (t->ssl) {
-    while (n) {
-      ERR_clear_error();
-      int r = SSL_write(t->ssl, b, n > 16384 ? 16384 : (int)n);
-      if (r <= 0) { tls_sn = 0; return -1; }
-      b += r;
-      n -= (size_t)r;
-    }
-    return tls_vaciar(t);                         /* lo que quede guardado en a_cli ya va cifrado */
-  }
-#endif
-  ssize_t w = t->a_cli.n ? 0 : mandar(t->cli.fd, b, n);
-  if (w < 0 || salida_guardar(&t->a_cli, b + w, n - (size_t)w)) return -1;
-  return 0;
-}
-static int a_destino(struct tunel *t, const char *b, size_t n) {
-  ssize_t w = t->a_des.n ? 0 : mandar(t->des.fd, b, n);
-  return w < 0 ? -1 : salida_guardar(&t->a_des, b + w, n - (size_t)w);
-}
-static int soltar(struct salida *s, int fd) {     /* reintenta lo guardado; -1 error */
-  while (s->n) {
-    ssize_t w = mandar(fd, s->b + s->o, s->n - s->o);
-    if (w < 0) return -1;
-    if (!w) return 0;
-    s->o += (uint32_t)w;
-    if (s->o == s->n) salida_libre(s);
-  }
-  return 0;
-}
-
-static int guardar(struct tunel *t, const char *b, size_t n) {        /* anade datos del cliente a t->h */
-  if (t->hn + n > t->hcap) {
-    uint32_t c = t->hcap ? t->hcap : 512;
-    while (c < t->hn + n) c *= 2;
-    char *x = realloc(t->h, c);
-    if (!x) return -1;
-    t->h = x;
-    t->hcap = c;
-  }
-  memcpy(t->h + t->hn, b, n);
-  t->hn += (uint32_t)n;
-  return 0;
-}
-static void olvidar(struct tunel *t) {            /* el destino ya hablo: no habra que repetir nada */
-  t->hablo = 1;
-  free(t->h);
-  t->h = NULL;
-  t->hn = t->hcap = 0;
-}
-
-/* ---- Del cliente al destino y al reves ---- */
-static void pasa_cli(struct tunel *t) {
-  ssize_t r = cli_leer(t, bufer, sizeof bufer);
-  if (r == -1) return;
-  if (r <= 0) {
-    t->fin_cli = 1;
-    terminar(t, r < 0, 0);
-    return;
-  }
-  if (!t->hablo) {                                /* copia por si el destino cierra sin saludar y hay que repetir */
-    if (t->hn + (size_t)r > MAX_CABECERA) olvidar(t);
-    else if (guardar(t, bufer, (size_t)r)) { cerrar(t); return; }
-  }
-  if (a_destino(t, bufer, (size_t)r)) terminar(t, 0, 1);
-  else if (tls_cerrado(t)) { t->fin_cli = 1; terminar(t, 0, 0); }
-}
-
-static void reintentar(struct tunel *t);
-static int rechazo(const char *b, ssize_t n) {    /* sshd avisa asi cuando no puede atender una conexion mas */
-  static const char *const M[] = {"Exceeded MaxStartups", "Not allowed at this time"};
-  for (size_t i = 0; i < N(M); i++)
-    if (n >= (ssize_t)strlen(M[i]) && !memcmp(b, M[i], strlen(M[i]))) return 1;
-  return 0;
-}
-static void pasa_des(struct tunel *t) {
-  ssize_t r = recv(t->des.fd, bufer, sizeof bufer, 0);
-  if (r < 0 && (errno == EAGAIN || errno == EINTR)) return;
-  if (!t->hablo) {
-    /* SSH o Dropbear cerraron sin dar su banner (demasiados inicios de sesion a la vez, o se estan reiniciando):
-     * el cliente no se entera, se repite en un momento */
-    if ((r <= 0 || rechazo(bufer, r)) && !t->fin_cli) { reintentar(t); return; }
-    olvidar(t);
-  }
-  if (r <= 0) { terminar(t, 0, 1); return; }
-  if (acuse_ya && r < 16384) opcion(t->des.fd, IPPROTO_TCP, TCP_QUICKACK, 1);     /* sshd espera el acuse para seguir */
-  if (a_cliente(t, bufer, (size_t)r)) terminar(t, 1, 0);
-}
-
-static void ev_des(struct fuente *f, uint32_t ev);
-
-static void conectado(struct tunel *t) {
-  plazo_quitar(&t->paso);
-  if (t->con_origen) reparto_ok = 1;
-  else if (t->sin_origen && repartir && !reparto_ok) {
-    repartir = 0;                                 /* desde 127.x.y.z no se puede; desde 127.0.0.1 si */
-    anotar("no se puede salir desde 127.x.y.z: se usa 127.0.0.1");
-  }
-  t->estado = E_TUNEL;
-  if (t->hn && a_destino(t, t->h, t->hn)) { reintentar(t); return; }
-  if (t->fin_cli) { terminar(t, 0, 0); return; }  /* el cliente ya cerro: se entrega y se cierra */
-  ajustar(t);
-}
-
-static void vence_pausa(struct plazo *p) { dar_destino(de(p, struct tunel, paso)); }
-static void pausa(struct tunel *t, struct cola *q) {
-  t->estado = E_PAUSA;
-  plazo_poner(&t->paso, q, vence_pausa);
-  ajustar(t);
-}
-static void reintentar(struct tunel *t) {
-  static struct cola *const PAUSA[] = {&q_pausa1, &q_pausa1, &q_pausa2, &q_pausa2, &q_pausa3};
-  fuente_cerrar(&t->des);
-  salida_libre(&t->a_des);
-  plazo_quitar(&t->paso);
-  if (t->intento >= N(PAUSA) || t->fin_cli) { terminar(t, 0, 1); return; }
-  t->otro ^= 1;                                   /* si hay un destino alterno, se turnan */
-  if (!t->intento++ && p_alterno) dar_destino(t);
-  else pausa(t, PAUSA[t->intento - 1]);
-}
-static void fallo_conexion(struct tunel *t, int err) {
-  fuente_cerrar(&t->des);
-  if (t->con_origen && err != ECONNREFUSED && !reparto_ok && !t->sin_origen) {
-    t->sin_origen = 1;                            /* quiza no se pueda salir desde 127.x.y.z: se prueba sin eso */
-    dar_destino(t);
-  } else reintentar(t);
-}
-static void vence_conexion(struct plazo *p) { fallo_conexion(de(p, struct tunel, paso), ETIMEDOUT); }
-
-static long ram_libre_mb(void) {                  /* MemAvailable; se mira como mucho una vez por segundo */
-  static int fd = -1;
-  static uint64_t cuando;
-  static long mb = LONG_MAX;
-  if (fd < 0) fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
-  if (fd < 0 || (cuando && ahora - cuando < 1000)) return mb;
-  char b[512];
-  ssize_t n = pread(fd, b, sizeof b - 1, 0);
-  cuando = ahora;
-  if (n <= 0) return mb;
-  b[n] = 0;
-  char *p = strstr(b, "MemAvailable:");
-  if (p) mb = strtol(p + 13, NULL, 10) / 1024;
-  return mb;
-}
-
-static int cpu_libre(void) {                      /* /proc/loadavg dice cuantos procesos quieren CPU en este momento */
-  static int fd = -1, sitio;
-  static uint64_t cuando;
-  if (fd < 0) fd = open("/proc/loadavg", O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return 0;
-  if (cuando != ahora) {
-    char b[128], *p = b;
-    ssize_t n = pread(fd, b, sizeof b - 1, 0);
-    cuando = ahora;
-    b[n > 0 ? n : 0] = 0;
-    for (int i = 0; i < 3 && p; i++) if ((p = strchr(p, ' '))) p++;
-    sitio = p ? 2 * nucleos() + 1 - atoi(p) : 0;  /* este proceso cuenta como uno */
-  }
-  return sitio-- > 0;
-}
-
-/* Una avalancha de reconexiones (reinicio del VPS, corte de red) se atiende por orden y a un ritmo que los nucleos
- * aguantan: esperar aqui no cuesta nada; cientos de SSH negociando a la vez agotan la RAM y tardan mas todos. Con los
- * nucleos libres no espera nadie; ocupados, siempre pasan al menos cupo_max por cuarto de segundo. */
-static int hay_turno(struct tunel *t) {
-  if (!t->turnos && q_turno.c.sig != &q_turno.c) return 0;        /* hay cola: detras del ultimo */
-  if (cpu_libre()) return 1;
-  uint64_t v = ahora / 250;
-  if (__atomic_load_n(&cupo->ventana, __ATOMIC_RELAXED) != v) {
-    __atomic_store_n(&cupo->ventana, v, __ATOMIC_RELAXED);
-    __atomic_store_n(&cupo->n, 0, __ATOMIC_RELAXED);
-  }
-  return __atomic_fetch_add(&cupo->n, 1, __ATOMIC_RELAXED) < cupo_max;
-}
-
-/* Terminado el saludo: 1) se entrega la conexion a un SSH nuevo (--entrega), o 2) se conecta con el puerto local */
-static void dar_destino(struct tunel *t) {
-  plazo_quitar(&t->paso);
-  plazo_quitar(&t->total);
-  int puerto = t->puerto;
-  if (p_alterno && puerto == p_defecto) {
-    int ligero = ram_min_mb && ram_libre_mb() < ram_min_mb;
-    if (ligero ^ t->otro) puerto = p_alterno;
-  }
-  for (int i = 0; i < n_entregas && t->intento < 2 && !t->a_cli.n && !t->fin_cli; i++) {
-    if (entregas[i].puerto != puerto || !entregas[i].sirve) continue;
-    if (t->turnos < 600 && (ram_libre_mb() < ram_piso_mb || !hay_turno(t))) { t->turnos++; pausa(t, &q_turno); return; }
-    if (ram_libre_mb() < ram_piso_mb / 2) { cerrar(t); return; }        /* 12 s sin RAM: antes esto que perder a los demas */
-    if (!ES_TLS(t) && !t->hn) {                   /* SSH se queda con el socket del cliente: aqui se acabo el trabajo */
-      if (t->cli.puesta) epoll_ctl(ep, EPOLL_CTL_DEL, t->cli.fd, NULL);     /* cerrarlo no basta: lo seguira teniendo SSH */
-      t->cli.puesta = 0;
-      if (pedir(i, t->cli.fd)) break;
-      cerrar(t);
-      return;
-    }
-    int s[2];                                     /* TLS: el proxy sigue en medio, pero sin pasar por la red local */
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, s)) break;
-    opcion(s[0], SOL_SOCKET, SO_SNDBUF, 131072);
-    opcion(s[1], SOL_SOCKET, SO_SNDBUF, 131072);
-    int mal = pedir(i, s[1]);
-    close(s[1]);
-    if (mal) { close(s[0]); break; }
-    t->des = (struct fuente){.al = ev_des, .fd = s[0]};
-    t->con_origen = 0;
-    conectado(t);
-    return;
-  }
-  if (directo) {                                  /* no hay otro servicio detras de este puerto */
-    if (t->intento++ < 5) pausa(t, &q_pausa1); else cerrar(t);
-    return;
-  }
-  int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  if (fd < 0) { cerrar(t); return; }
-  t->des = (struct fuente){.al = ev_des, .fd = fd};
-  opcion(fd, IPPROTO_TCP, TCP_NODELAY, 1);
-  opcion(fd, SOL_SOCKET, SO_RCVBUF, 131072);      /* cola corta entre SSH y el proxy: menos RAM y menos retraso */
-  t->con_origen = repartir && !t->sin_origen;
-  if (t->con_origen) {                            /* cada cliente sale de su propia 127.x.y.z (limites por IP de Dropbear) */
-    uint32_t h = t->clave;
-    struct sockaddr_in o = {.sin_family = AF_INET};
-    o.sin_addr.s_addr = htonl(127u << 24 | (1 + h % 254) << 16 | (h >> 8 & 255) << 8 | (1 + (h >> 16) % 254));
-    opcion(fd, IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, 1);
-    if (bind(fd, (void *)&o, sizeof o)) { fallo_conexion(t, errno); return; }
-  }
-  struct sockaddr_in d = {.sin_family = AF_INET, .sin_port = htons((uint16_t)puerto)};
-  d.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  if (!connect(fd, (void *)&d, sizeof d)) { conectado(t); return; }
-  if (errno != EINPROGRESS) { fallo_conexion(t, errno); return; }
-  t->estado = E_CONECTA;
-  plazo_poner(&t->paso, t->con_origen && !reparto_ok ? &q_prueba : &q_conecta, vence_conexion);
-  ajustar(t);
-}
-
-/* ---- Saludo: el mismo guion que vps-proxy.py. Sin TLS los datos se miran sin sacarlos del socket (MSG_PEEK) y solo se
- * retira la cabecera: lo que venga detras (el banner del cliente) lo lee SSH cuando reciba la conexion ---- */
-struct vista { char *b; size_t n; };
-static int mirar(struct tunel *t, struct vista *v) {      /* 0 bien, -1 el cliente ya no esta */
-  if (ES_TLS(t)) { v->b = t->h; v->n = t->hn; return 0; }
-  ssize_t r = recv(t->cli.fd, bufer, MAX_CABECERA + 1, MSG_PEEK);
-  if (r < 0 && errno != EAGAIN && errno != EINTR) return -1;
-  if (!r) t->fin_cli = 1;
-  v->b = bufer;
-  v->n = r > 0 ? (size_t)r : 0;
-  return 0;
-}
-static void gastar(struct tunel *t, struct vista *v, size_t n) {
-  if (!n) return;
-  t->visto = 0;
-  if (!ES_TLS(t)) {
-    for (size_t k = 0; k < n;) {
-      ssize_t r = recv(t->cli.fd, v->b, n - k, MSG_TRUNC);      /* TCP: descarta sin copiar */
-      if (r <= 0) break;
-      k += (size_t)r;
-    }
-    ssize_t r = recv(t->cli.fd, bufer, MAX_CABECERA + 1, MSG_PEEK);
-    v->n = r > 0 ? (size_t)r : 0;
-    return;
-  }
-  t->hn -= (uint32_t)n;
-  if (t->hn) memmove(t->h, t->h + n, t->hn);
-  v->n = t->hn;
-}
-static void sin_blancos(struct tunel *t, struct vista *v) {   /* saltos y espacios sueltos antes de un payload o del banner */
-  size_t k = 0;
-  while (k < v->n && (v->b[k] == '\r' || v->b[k] == '\n' || v->b[k] == ' ' || v->b[k] == '\t')) k++;
-  gastar(t, v, k);
-}
-static void vence_paso(struct plazo *p) { seguir_saludo(de(p, struct tunel, paso), 1); }
-static void esperar(struct tunel *t, struct cola *q) { plazo_poner(&t->paso, q, vence_paso); ajustar(t); }
-
-static void seguir_saludo(struct tunel *t, int agotado) {
-  struct vista v;
-  if (mirar(t, &v)) { cerrar(t); return; }
-  for (;;) switch (t->estado) {
-    case E_PRIMERO:
-      if (!v.n) {
-        if (t->fin_cli) { cerrar(t); return; }
-        if (!agotado) { ajustar(t); return; }
-        dar_destino(t);                           /* SSH directo: el servidor habla primero */
-        return;
-      }
-      agotado = 0;
-      t->estado = con_socks && v.b[0] == 5 ? E_S_METODOS : E_LINEA;
-      continue;
-    case E_LINEA:
-      sin_blancos(t, &v);
-      if (!v.n && !t->rondas && !t->fin_cli) {    /* hasta ahora solo blancos: el payload viene detras */
-        t->estado = E_MAS;
-        esperar(t, &q_seguir);
-        return;
-      }
-      if (!es_payload(v.b, v.n)) {
-        /* un banner SSH (o su comienzo) sigue; lo binario no es SSH: no se gasta un proceso de SSH en rechazarlo */
-        if (v.n && memcmp(v.b, "SSH-", v.n < 4 ? v.n : 4)) { terminar(t, 0, 1); return; }
-        dar_destino(t);
-        return;
-      }
-      if (t->rondas >= MAX_RONDAS) { terminar(t, 0, 1); return; }
-      t->estado = E_CABECERA;
-      agotado = 0;
-      continue;
-    case E_CABECERA: {
-      size_t ini, fin;
-      if (!fin_cabecera(v.b, v.n, t->visto > 8 && t->visto <= v.n ? t->visto - 8 : 0, &ini, &fin)) {
-        t->visto = (uint32_t)v.n;
-        if (!agotado) {
-          if (t->fin_cli || v.n > MAX_CABECERA) { cerrar(t); return; }
-          esperar(t, &q_seguir);
-          return;
-        }
-        ini = fin = v.n;                          /* ya no llega nada: lo recibido es el payload completo */
-      }
-      char r[256];
-      int puerto = t->puerto;
-      size_t n = responder(v.b, ini, &puerto, &t->clave, r);
-      t->puerto = (uint16_t)puerto;
-      gastar(t, &v, fin);
-      if (a_cliente(t, r, n)) { cerrar(t); return; }
-      t->rondas++;
-      agotado = 0;
-      sin_blancos(t, &v);
-      if (v.n) { t->estado = E_LINEA; continue; }
-      t->estado = E_MAS;                          /* espera el siguiente payload o el banner SSH */
-      if (t->fin_cli) { terminar(t, 0, 1); return; }
-      esperar(t, &q_seguir);
-      return;
-    }
-    case E_MAS:
-      if (!v.n) {
-        if (t->fin_cli) { terminar(t, 0, 1); return; }
-        if (!agotado) { ajustar(t); return; }
-        dar_destino(t);
-        return;
-      }
-      agotado = 0;
-      sin_blancos(t, &v);
-      if (!v.n) { dar_destino(t); return; }
-      t->estado = E_LINEA;
-      continue;
-    case E_S_METODOS: {
-      if (v.n < 2 || v.n < 2u + (uint8_t)v.b[1]) goto falta;
-      int libre = memchr(v.b + 2, 0, (uint8_t)v.b[1]) != NULL;
-      gastar(t, &v, 2u + (uint8_t)v.b[1]);
-      if (a_cliente(t, libre ? "\5\0" : "\5\xff", 2)) { cerrar(t); return; }
-      if (!libre) { terminar(t, 0, 1); return; }
-      t->estado = E_S_PIDE;
-      agotado = 0;
-      continue;
-    }
-    case E_S_PIDE: {
-      char host[256];
-      size_t n;
-      if (v.n < 4) goto falta;
-      uint8_t orden = (uint8_t)v.b[1], tipo = (uint8_t)v.b[3], cod = 0;
-      if (tipo == 1) {
-        n = 10;
-        if (v.n < n) goto falta;
-        inet_ntop(AF_INET, v.b + 4, host, sizeof host);
-      } else if (tipo == 4) {
-        n = 22;
-        if (v.n < n) goto falta;
-        inet_ntop(AF_INET6, v.b + 4, host, sizeof host);
-      } else if (tipo == 3) {
-        if (v.n < 5) goto falta;
-        size_t k = (uint8_t)v.b[4];
-        n = 7 + k;
-        if (v.n < n) goto falta;
-        memcpy(host, v.b + 5, k);
-        host[k] = 0;
-        if (strlen(host) != k) host[0] = 0;
-      } else { cod = 8; n = v.n; host[0] = 0; }
-      if (!cod) {
-        int p = (uint8_t)v.b[n - 2] << 8 | (uint8_t)v.b[n - 1];
-        if (orden != 1) cod = 7;
-        else if (!p || !(p == p_defecto || permitido[p]) || !es_propio(host, strlen(host))) cod = 2;
-        else t->puerto = (uint16_t)p;
-      }
-      gastar(t, &v, n);
-      char r[10] = {5, (char)cod, 0, 1, 0, 0, 0, 0, 0, 0};
-      if (a_cliente(t, r, 10)) { cerrar(t); return; }
-      if (cod) { terminar(t, 0, 1); return; }
-      dar_destino(t);
-      return;
-    }
-    falta:
-      if (t->fin_cli || agotado) { cerrar(t); return; }
-      esperar(t, &q_paso);
-      return;
-    default:
-      return;
-  }
-}
-
-static void recibir_saludo(struct tunel *t, int ya) {      /* datos del cliente antes de tener destino; ya: TLS los tiene en tls_ent */
-#ifdef CON_TLS
-  if (ES_TLS(t)) {
-    ssize_t r = ya ? tls_descifrar(t, bufer, sizeof bufer) : cli_leer(t, bufer, sizeof bufer);
-    if (r == -1) { ajustar(t); return; }
-    if (r == -2) { cerrar(t); return; }
-    if (r && guardar(t, bufer, (size_t)r)) { cerrar(t); return; }
-    if (!r || tls_cerrado(t)) t->fin_cli = 1;
-  }
-#else
-  (void)ya;
-#endif
-  if (t->estado == E_PAUSA || t->estado == E_CONECTA) ajustar(t);     /* ya hay destino: se entrega al conectar */
-  else seguir_saludo(t, 0);
-}
-
-#ifdef CON_TLS
-static void saludo_tls(struct tunel *t) {
-  int r = tls_recibir(t);
-  if (r == -1) return;
-  if (r <= 0) { cerrar(t); return; }
-  ERR_clear_error();
-  r = SSL_accept(t->ssl);
-  int e = r == 1 ? SSL_ERROR_NONE : SSL_get_error(t->ssl, r);
-  if (tls_vaciar(t) || (e != SSL_ERROR_NONE && e != SSL_ERROR_WANT_READ)) { cerrar(t); return; }
-  if (r != 1) { ajustar(t); return; }
-  t->estado = E_PRIMERO;
-  plazo_poner(&t->paso, &q_primero, vence_paso);
-  if (tls_eo < tls_en) recibir_saludo(t, 1);      /* los datos llegaron junto al final del saludo TLS */
-  else ajustar(t);
-}
-#endif
-
-static void ev_cli(struct fuente *f, uint32_t ev) {
-  struct tunel *t = de(f, struct tunel, cli);
-  int leer = (ev & (EPOLLIN | EPOLLRDHUP | EPOLLERR | EPOLLHUP)) != 0;
-  if (t->a_cli.n && (ev & EPOLLOUT) && soltar(&t->a_cli, t->cli.fd)) { terminar(t, 1, 0); return; }
-#ifdef CON_TLS
-  if (t->estado == E_TLS) {
-    if (leer) saludo_tls(t); else ajustar(t);
-    return;
-  }
-#endif
-  if (t->estado == E_CIERRA) {
-    if (t->a_cli.n && (ev & (EPOLLERR | EPOLLHUP))) salida_libre(&t->a_cli);
-    terminar(t, 0, 0);
-    return;
-  }
-  if (t->estado != E_TUNEL) {
-    if (ev & (EPOLLERR | EPOLLHUP)) { cerrar(t); return; }
-    if ((ev & EPOLLRDHUP) && (t->estado == E_PAUSA || t->estado == E_CONECTA)) { cerrar(t); return; }
-    if (leer && !t->fin_cli) recibir_saludo(t, 0); else ajustar(t);
-    return;
-  }
-  if (t->a_des.n || t->fin_cli) {                 /* no se lee: el destino no da abasto */
-    if (ev & (EPOLLERR | EPOLLHUP)) { terminar(t, 1, 0); return; }
-  } else if (leer) pasa_cli(t);
-  ajustar(t);
-}
-
-static void ev_des(struct fuente *f, uint32_t ev) {
-  struct tunel *t = de(f, struct tunel, des);
-  if (t->estado == E_CONECTA) {
-    int e = 0;
-    socklen_t l = sizeof e;
-    getsockopt(f->fd, SOL_SOCKET, SO_ERROR, &e, &l);
-    if (e) fallo_conexion(t, e);
-    else if (ev & EPOLLOUT) conectado(t);
-    return;
-  }
-  if (t->a_des.n && (ev & EPOLLOUT) && soltar(&t->a_des, t->des.fd)) {
-    if (t->hablo || t->estado != E_TUNEL) terminar(t, 0, 1); else reintentar(t);
-    return;
-  }
-  if (t->estado == E_CIERRA) {
-    if (t->a_des.n && (ev & (EPOLLERR | EPOLLHUP))) salida_libre(&t->a_des);
-    terminar(t, 0, 0);
-    return;
-  }
-  if (t->estado != E_TUNEL) return;
-  if (ev & (EPOLLIN | EPOLLERR | EPOLLHUP)) {
-    if (!t->a_cli.n) pasa_des(t);
-    else if (ev & (EPOLLERR | EPOLLHUP)) { terminar(t, 0, 1); return; }
-  }
-  if (t->estado == E_TUNEL) ajustar(t);
-}
-
-static void vence_total(struct plazo *p) {
-  struct tunel *t = de(p, struct tunel, total);
-  if (t->estado < E_PAUSA) cerrar(t);             /* un cliente que gotea bytes no ocupa sitio para siempre */
-}
-
-static void vence_aceptar(struct plazo *p) {
-  (void)p;
-  if (retirado) return;
-  for (int i = 0; i < mi_grupo->n; i++)
-    if (mi_grupo->f[i].fd >= 0) vigilar(&mi_grupo->f[i], EPOLLIN);
-}
-
-static void ev_acepta(struct fuente *f, uint32_t ev) {
-  (void)ev;
-  for (int i = 0; i < 256; i++) {
-    struct sockaddr_storage d;
-    socklen_t l = sizeof d;
-    int fd = accept4(f->fd, (void *)&d, &l, SOCK_NONBLOCK | SOCK_CLOEXEC);
-    struct tunel *t = NULL;
-    if (fd < 0) {
-      if (errno == EAGAIN) return;
-      if (errno == EINTR || errno == ECONNABORTED || errno == EPROTO) continue;
-    } else if (!(t = calloc(1, sizeof *t))) close(fd);
-    if (!t) {                                     /* sin descriptores o sin memoria: se respira un momento */
-      if (retirado) return;
-      for (int k = 0; k < mi_grupo->n; k++) vigilar(&mi_grupo->f[k], 0);
-      plazo_poner(&p_aceptar, &q_aceptar, vence_aceptar);
-      return;
-    }
-    n_tuneles++;
-    t->cli = (struct fuente){.al = ev_cli, .fd = fd};
-    t->des.fd = -1;
-    t->puerto = (uint16_t)p_defecto;
-    char ip[INET6_ADDRSTRLEN] = "";
-    if (d.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)&d)->sin_addr, ip, sizeof ip);
-    else if (d.ss_family == AF_INET6) inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&d)->sin6_addr, ip, sizeof ip);
-    else {                                        /* socket unix (detras de stunnel): no se sabe la IP */
-      static uint32_t serie;
-      snprintf(ip, sizeof ip, "%d-%u", (int)getpid(), serie++);
-    }
-    t->clave = crc32_de(ip, strlen(ip));
-    if (directo) { dar_destino(t); continue; }
-    plazo_poner(&t->total, &q_saludo, vence_total);
-#ifdef CON_TLS
-    if (tls) {
-      t->estado = E_TLS;
-      t->ssl = SSL_new(tls);
-      if (!t->ssl) { cerrar(t); continue; }
-      BIO_up_ref(tls_bio);
-      SSL_set_bio(t->ssl, tls_bio, tls_bio);
-      SSL_set_accept_state(t->ssl);
-      ajustar(t);
-      continue;
-    }
-#endif
-    t->estado = E_PRIMERO;
-    plazo_poner(&t->paso, &q_primero, vence_paso);
-    ajustar(t);
-  }
-}
-
-static int proxy_quedan(void) { return n_tuneles > 0; }
-
-static void proxy_empezar(struct grupo *g) {
-  cola_nueva(&q_primero, 3000);         /* cliente SSH que espera el banner del servidor */
-  cola_nueva(&q_seguir, 1000);          /* despues de responder un payload, espera mas datos */
-  cola_nueva(&q_paso, 10000);           /* cada paso de SOCKS5 */
-  cola_nueva(&q_saludo, 60000);         /* tiempo total del saludo */
-  cola_nueva(&q_turno, 20);             /* espera de turno para abrir una sesion (hasta 12 s) */
-  cola_nueva(&q_pausa1, 300);           /* reintentos hacia SSH o Dropbear */
-  cola_nueva(&q_pausa2, 1000);
-  cola_nueva(&q_pausa3, 2000);
-  cola_nueva(&q_conecta, 8000);
-  cola_nueva(&q_prueba, 3000);          /* primera salida desde 127.x.y.z */
-  cola_nueva(&q_cierre, 120000);        /* cliente que dejo de recibir */
-  cola_nueva(&q_aceptar, 200);
-  for (int i = 0; i < g->n; i++) {
-    g->f[i].al = ev_acepta;
-    vigilar(&g->f[i], EPOLLIN);
-  }
-}
-
-#ifdef CON_TLS
-static char *certificados;
-static int tls_preparar(void) {
-  BIO_METHOD *m = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "vps-motor");
-  if (!m || !BIO_meth_set_read(m, bio_leer) || !BIO_meth_set_write(m, bio_escribir) || !BIO_meth_set_ctrl(m, bio_control)) return -1;
-  tls_bio = BIO_new(m);
-  if (!tls_bio) return -1;
-  BIO_set_init(tls_bio, 1);
-  return 0;
-}
-/* Un PEM con certificado y clave, o varios separados por comas (RSA y ECDSA a la vez: cada cliente usa el que entienda) */
-static SSL_CTX *tls_contexto(void) {
-  SSL_CTX *x = SSL_CTX_new(TLS_server_method());
-  if (!x) return NULL;
-  SSL_CTX_set_mode(x, SSL_MODE_RELEASE_BUFFERS);
-  SSL_CTX_set_options(x, SSL_OP_NO_COMPRESSION | SSL_OP_NO_RENEGOTIATION | SSL_OP_CIPHER_SERVER_PREFERENCE |
-                             SSL_OP_PRIORITIZE_CHACHA);
-  SSL_CTX_set_dh_auto(x, 1);
-  SSL_CTX_set_session_id_context(x, (const unsigned char *)"vpspanel", 8);
-  SSL_CTX_set_session_cache_mode(x, SSL_SESS_CACHE_SERVER);
-  SSL_CTX_sess_set_cache_size(x, 2048);
-  SSL_CTX_set_timeout(x, 3600);
-  SSL_CTX_set_num_tickets(x, 1);
-  int aes = 1;
-#if defined(__x86_64__) || defined(__i386__)
-  aes = __builtin_cpu_supports("aes") != 0;
-#endif
-  /* los mismos cifrados que ofrece OpenSSL por defecto, con los mas rapidos para este procesador primero */
-  if (aes) {
-    SSL_CTX_set_ciphersuites(x, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256");
-    SSL_CTX_set_cipher_list(x, "ECDHE+AES128+AESGCM:ECDHE+AESGCM:ECDHE+CHACHA20:ALL:!COMPLEMENTOFDEFAULT:!eNULL");
-  } else {
-    SSL_CTX_set_ciphersuites(x, "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384");
-    SSL_CTX_set_cipher_list(x, "ECDHE+CHACHA20:ECDHE+AES128+AESGCM:ECDHE+AESGCM:ALL:!COMPLEMENTOFDEFAULT:!eNULL");
-  }
-  char *l = strdup(certificados), *sv = NULL;
-  int ok = 0;
-  for (char *f = strtok_r(l, ",", &sv); f; f = strtok_r(NULL, ",", &sv)) {
-    if (SSL_CTX_use_certificate_chain_file(x, f) == 1 && SSL_CTX_use_PrivateKey_file(x, f, SSL_FILETYPE_PEM) == 1 &&
-        SSL_CTX_check_private_key(x) == 1) { ok++; continue; }
-    char e[200];
-    ERR_error_string_n(ERR_get_error(), e, sizeof e);
-    ERR_clear_error();
-    anotar("certificado %s: %s", f, e);
-    if (!ok) break;                               /* el primero es obligatorio; los demas, no */
-  }
-  free(l);
-  if (ok) return x;
-  SSL_CTX_free(x);
-  return NULL;
-}
-static int tls_recargar(void) {
-  SSL_CTX *x = tls_contexto();
-  if (!x) { anotar("no se cambian los certificados"); return -1; }
-  unsigned char k[256];
-  long n = SSL_CTX_get_tlsext_ticket_keys(tls, NULL, 0);      /* mismas claves de sesion: se sigue reanudando */
-  if (n > 0 && n <= (long)sizeof k && SSL_CTX_get_tlsext_ticket_keys(tls, k, n) == 1) SSL_CTX_set_tlsext_ticket_keys(x, k, n);
-  SSL_CTX_free(tls);
-  tls = x;
-  return 0;
-}
-#endif
-
-static void lista_puertos(const char *s) {
-  while (*s) {
-    char *e;
-    long v = strtol(s, &e, 10);
-    if (e != s && v > 0 && v < 65536) permitido[v] = 1;
-    s = *e ? e + 1 : e;
-    if (e == s) break;
-  }
-}
-
-static int modo_proxy(int argc, char **argv) {
-  const char *l = NULL;
-  int w = 0;
-  static const char *const YO[] = {"127.0.0.1", "localhost", "::1", "0.0.0.0", "::", "ip6-localhost"};
-  for (size_t i = 0; i < N(YO); i++) propio(YO[i]);
-  for (int i = 2; i < argc; i++) {
-    const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
-    if (!strcmp(a, "--socks")) { con_socks = 1; continue; }
-    if (!strcmp(a, "--no-spread")) { repartir = 0; continue; }
-    if (!strcmp(a, "--quickack")) { acuse_ya = 1; continue; }
-    if (!strcmp(a, "--directo")) { directo = 1; continue; }
-    if (!v) { anotar("falta el valor de %s", a); return 2; }
-    i++;
-    if (!strcmp(a, "-l")) l = v;
-    else if (!strcmp(a, "-n")) yo = v;
-    else if (!strcmp(a, "-t")) p_defecto = atoi(v);
-    else if (!strcmp(a, "-a")) lista_puertos(v);
-    else if (!strcmp(a, "-s")) respuesta = atoi(v);
-    else if (!strcmp(a, "-w")) w = atoi(v);
-    else if (!strcmp(a, "--alterno")) p_alterno = atoi(v);
-    else if (!strcmp(a, "--ram-min")) ram_min_mb = atol(v);
-    else if (!strcmp(a, "--vivero")) { if (!access(v, R_OK)) vivero = v; }
-    else if (!strcmp(a, "--entrega") && n_entregas < (int)N(entregas)) {        /* PUERTO:orden,argumento,argumento... */
-      struct entrega *e = &entregas[n_entregas];
-      char *c = strdup(v), *sv = NULL, *x = c ? strtok_r(c, ":", &sv) : NULL;
-      size_t k = 0;
-      e->puerto = x ? atoi(x) : 0;
-      e->canal = e->nuevo = -1;
-      while ((x = strtok_r(NULL, ",", &sv)) && k < N(e->arg) - 1) e->arg[k++] = x;
-      if (e->puerto && k && !access(e->arg[0], X_OK)) n_entregas++;
-      else anotar("--entrega no valida: %s", v);
-    }
-    else if (!strcmp(a, "--self")) {
-      char *c = strdup(v), *sv = NULL;
-      for (char *x = strtok_r(c, ",", &sv); x; x = strtok_r(NULL, ",", &sv)) propio(x);
-      free(c);
-    }
-#ifdef CON_TLS
-    else if (!strcmp(a, "--tls")) certificados = strdup(v);
-#endif
-    else { anotar("opcion desconocida: %s", a); return 2; }
-  }
-  char nombre[256] = "";
-  if (!gethostname(nombre, sizeof nombre - 1)) propio(nombre);
-  if (!l || p_defecto < 1 || p_defecto > 65535 || (respuesta != 101 && respuesta != 200)) {
-    anotar("uso: vps-motor proxy -l ESCUCHA -t PUERTO [-a PUERTOS] [-s 101|200] [--self IPS] [--socks] [--tls PEM]");
-    return 2;
-  }
-  if (p_alterno == p_defecto) p_alterno = 0;
-  preparar_proceso();
-#ifdef CON_TLS
-  if (certificados) {
-    if (tls_preparar() || !(tls = tls_contexto())) return 1;
-    recargar = tls_recargar;
-  }
-#endif
-  crear_grupos(w > 0 ? (w > 64 ? 64 : w) : nucleos());
-  if (!strncmp(l, "unix:", 5)) {
-    struct sockaddr_un d = {.sun_family = AF_UNIX};
-    if (strlen(l + 5) >= sizeof d.sun_path) { anotar("ruta demasiado larga"); return 2; }
-    strcpy(d.sun_path, l + 5);
-    unlink(d.sun_path);
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0 || bind(fd, (void *)&d, sizeof d) || chmod(d.sun_path, 0660) || listen(fd, 4096)) {
-      anotar("no se pudo escuchar en %s: %s", l, strerror(errno));
-      return 1;
-    }
-    for (int g = 0; g < n_grupos; g++) grupos[g].f[grupos[g].n++].fd = fd;
-  } else {
-    const char *h, *dp = strrchr(l, ':');
-    size_t hn;
-    int p = dp ? partir_destino(l, strlen(l), &h, &hn) : atoi(l);
-    if (p < 1 || p > 65535) { anotar("puerto no valido: %s", l); return 2; }
-    if (dp) {
-      char host[64];
-      snprintf(host, sizeof host, "%.*s", (int)hn, h);
-      if (abrir_puerto(host, p, strchr(host, ':') ? AF_INET6 : AF_INET, 4096)) {
-        anotar("no se pudo escuchar en %s: %s", l, strerror(errno));
-        return 1;
-      }
-    } else {
-      if (abrir_puerto("0.0.0.0", p, AF_INET, 4096)) {
-        anotar("no se pudo escuchar en el puerto %d: %s", p, strerror(errno));
-        return 1;
-      }
-      if (abrir_puerto("::", p, AF_INET6, 4096)) anotar("sin IPv6 en el puerto %d (%s): solo IPv4", p, strerror(errno));
-    }
-    /* mantiene el NAT movil y suelta a los clientes que desaparecieron; lo heredan las conexiones aceptadas */
-    for (int g = 0; g < n_grupos; g++)
-      for (int i = 0; i < grupos[g].n; i++) {
-        int fd = grupos[g].f[i].fd;
-        opcion(fd, SOL_SOCKET, SO_KEEPALIVE, 1);
-        opcion(fd, IPPROTO_TCP, TCP_KEEPIDLE, 60);
-        opcion(fd, IPPROTO_TCP, TCP_KEEPINTVL, 30);
-        opcion(fd, IPPROTO_TCP, TCP_KEEPCNT, 8);
-        opcion(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, 131072);
-      }
-  }
-  if (n_entregas) {
-    cupo = mmap(NULL, sizeof *cupo, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (cupo == MAP_FAILED) return 1;
-    cupo_max = 12u * (uint32_t)nucleos();
-    long total = (long)((unsigned long long)sysconf(_SC_PHYS_PAGES) * (unsigned long long)sysconf(_SC_PAGESIZE) >> 20);
-    ram_piso_mb = total / 32 > 96 ? 96 : total / 32;
-    for (int i = 0; i < n_entregas; i++)
-      if (!(entregas[i].sirve = entrega_probar(&entregas[i])))
-        anotar("%s %s no responde: se conecta al puerto %d", entregas[i].arg[0], entregas[i].arg[1], entregas[i].puerto);
-  }
-  if (directo && (!n_entregas || entregas[0].puerto != p_defecto || !entregas[0].sirve)) {
-    anotar("--directo necesita una --entrega que funcione para el puerto %d", p_defecto);
-    return 1;
-  }
-  anotar("escuchando en %s -> puerto %d (procesos: %d%s%s)", l, p_defecto, n_grupos,
-#ifdef CON_TLS
-         tls ? ", TLS" :
-#endif
-         "", n_entregas && entregas[0].sirve ? ", entrega directa a SSH" : "");
-  trabajo_empezar = proxy_empezar;
-  trabajo_quedan = proxy_quedan;
-  return dirigir();
-}
-
-/* ------------------------------ UDPGW ------------------------------
- * El UDP de los clientes de un tunel SSH, con el protocolo de badvpn-udpgw: [largo LE16][marcas][numero LE16][ip][puerto][datos].
- * Frente a badvpn-udpgw:
- *   - Una conversacion UDP ocupa unos cientos de bytes, no varios buferes del tamano maximo, y caduca cuando nadie la usa.
- *   - Lo que llega junto sale junto: varios datagramas en una sola escritura (menos trabajo aqui y tambien en sshd, que
- *     cifra un paquete en vez de diez). Los datagramas que el kernel ya junto (UDP_GRO) se leen de una vez.
- *   - Un cliente lento no acumula 1 MB de respuestas viejas por delante de un juego o una llamada: la cola es corta, las
- *     conversaciones se turnan y la que llevaba un rato callada pasa primero. */
-#define GW_KEEPALIVE 1
-#define GW_NUEVA 2
-#define GW_DNS 4
-#define GW_IPV6 8
-#define GW_LISTAS 16                    /* tabla pequena dentro del usuario; crece si abre muchas */
-
-struct usuario;
-struct flujo {                          /* una conversacion: un socket UDP */
-  struct fuente f;
-  struct plazo vida;
-  struct usuario *u;
-  struct flujo *hsig, *rant, *rsig, *uant, *usig;       /* tabla por numero, anillo de listos, orden de uso */
-  uint64_t uso, servido;
-  union { struct sockaddr s; struct sockaddr_in v4; struct sockaddr_in6 v6; } d;
-  socklen_t dl;
-  uint16_t num;
-  uint8_t listo, corto, ncab;
-  uint8_t cab[23];                      /* cabecera ya armada para las respuestas (el largo se pone al final) */
-};
-struct usuario {                        /* una conexion TCP desde sshd */
-  struct fuente f;
-  struct plazo vida;
-  struct salida sal;                    /* respuesta a medio mandar */
-  char *resto;                          /* paquete a medio recibir */
-  uint32_t nresto, n, mascara;
-  struct flujo **tabla, *listos, *viejo, *nuevo, *base[GW_LISTAS];
-  struct usuario *psig;
-  uint8_t pend, muerto;
-};
-static struct cola q_usuario, q_flujo, q_corto;
-static struct usuario *pendientes;
-static uint32_t max_flujos = 256;
-static int bufer_flujo;                 /* 0: el del sistema (lo ajusta la optimizacion de red) */
-static long n_usuarios, n_flujos, tope_flujos = LONG_MAX;     /* de este proceso */
-static struct { struct flujo *f; int n; struct mmsghdr m[64]; struct iovec v[64]; } tanda;
-
-static void gw_pendiente(struct usuario *u) {
-  if (u->pend || u->muerto) return;
-  u->pend = 1;
-  u->psig = pendientes;
-  pendientes = u;
-}
-static void listo_quitar(struct flujo *f) {
-  if (!f->listo) return;
-  f->listo = 0;
-  if (f->rsig == f) f->u->listos = NULL;
-  else {
-    f->rant->rsig = f->rsig;
-    f->rsig->rant = f->rant;
-    if (f->u->listos == f) f->u->listos = f->rsig;
-  }
-}
-static void listo_poner(struct flujo *f) {
-  struct usuario *u = f->u;
-  if (f->listo) return;
-  f->listo = 1;
-  if (!u->listos) { u->listos = f->rant = f->rsig = f; return; }
-  f->rsig = u->listos;
-  f->rant = u->listos->rant;
-  f->rant->rsig = f->rsig->rant = f;
-  if (ahora - f->servido > 20) u->listos = f;     /* llevaba un rato callada (DNS, juego, voz): pasa delante de las descargas */
-}
-static void uso_quitar(struct flujo *f) {
-  struct usuario *u = f->u;
-  if (f->uant) f->uant->usig = f->usig; else u->viejo = f->usig;
-  if (f->usig) f->usig->uant = f->uant; else u->nuevo = f->uant;
-}
-static void uso_poner(struct flujo *f) {          /* al final: la mas reciente */
-  struct usuario *u = f->u;
-  f->uant = u->nuevo;
-  f->usig = NULL;
-  if (u->nuevo) u->nuevo->usig = f; else u->viejo = f;
-  u->nuevo = f;
-}
-static void usar(struct flujo *f) {
-  f->uso = ahora;
-  if (f->u->nuevo != f) { uso_quitar(f); uso_poner(f); }
-}
-static void flujo_cerrar(struct flujo *f) {
-  struct usuario *u = f->u;
-  struct flujo **p = &u->tabla[f->num & u->mascara];
-  while (*p != f) p = &(*p)->hsig;
-  *p = f->hsig;
-  u->n--;
-  n_flujos--;
-  listo_quitar(f);
-  uso_quitar(f);
-  plazo_quitar(&f->vida);
-  fuente_cerrar(&f->f);
-  tirar(f);
-}
-static void flujo_vence(struct plazo *p) {        /* el plazo no se mueve con cada paquete: al vencer se mira el ultimo uso */
-  struct flujo *f = de(p, struct flujo, vida);
-  struct cola *q = f->corto ? &q_corto : &q_flujo;
-  if (ahora - f->uso >= q->ms) flujo_cerrar(f); else plazo_poner(p, q, flujo_vence);
-}
-static void usuario_cerrar(struct usuario *u) {
-  if (u->muerto) return;
-  while (u->viejo) flujo_cerrar(u->viejo);
-  if (u->tabla != u->base) free(u->tabla);
-  plazo_quitar(&u->vida);
-  fuente_cerrar(&u->f);
-  salida_libre(&u->sal);
-  free(u->resto);
-  u->resto = NULL;
-  u->muerto = 1;
-  n_usuarios--;
-  if (!u->pend) tirar(u);                         /* si esta en la lista de pendientes, lo suelta ella */
-}
-static void usuario_vence(struct plazo *p) { usuario_cerrar(de(p, struct usuario, vida)); }
-
-static void tanda_mandar(void) {                  /* los datagramas seguidos de una misma conversacion, con una sola llamada */
-  int k = 0;
-  while (k < tanda.n) {
-    int r = tanda.n - k == 1 ? (sendmsg(tanda.f->f.fd, &tanda.m[k].msg_hdr, MSG_DONTWAIT | MSG_NOSIGNAL) < 0 ? -1 : 1)
-                             : sendmmsg(tanda.f->f.fd, tanda.m + k, (unsigned)(tanda.n - k), MSG_DONTWAIT | MSG_NOSIGNAL);
-    if (r <= 0) {
-      if (errno == EINTR) continue;
-      if (errno == EAGAIN || errno == ENOBUFS) break;
-      r = 1;                                      /* ese datagrama no puede salir (destino imposible, demasiado grande) */
-    }
-    k += r;
-  }
-  tanda.n = 0;
-  tanda.f = NULL;
-}
-
-static int servidor_dns(struct sockaddr_in *d) {  /* el primero (IPv4) de /etc/resolv.conf; se relee como mucho cada 10 s */
-  static struct sockaddr_in s;
-  static uint64_t cuando;
-  if (!cuando || ahora - cuando > 10000) {
-    FILE *a = fopen("/etc/resolv.conf", "re");
-    char l[256], ip[64];
-    cuando = ahora;
-    s.sin_family = 0;
-    while (a && !s.sin_family && fgets(l, sizeof l, a))
-      if (sscanf(l, " nameserver %63s", ip) == 1 && inet_pton(AF_INET, ip, &s.sin_addr) == 1) s.sin_family = AF_INET;
-    if (a) fclose(a);
-    s.sin_port = htons(53);
-  }
-  *d = s;
-  return s.sin_family ? 0 : -1;
-}
-
-static void ev_flujo(struct fuente *f, uint32_t ev) {      /* por flanco: queda en la lista de listos hasta que se vacie */
-  struct flujo *x = de(f, struct flujo, f);
-  (void)ev;
-  listo_poner(x);
-  gw_pendiente(x->u);
-}
-
-/* Entre todos los usuarios se esta cerca de agotar los puertos de salida del VPS (o la RAM): sale una conversacion que
- * lleve callada un rato, primero las de DNS. Sin esto, al llegar al limite nadie podia abrir ninguna mas. */
-static void hacer_sitio(struct usuario *u) {
-  struct cola *q[] = {&q_corto, &q_flujo};
-  for (int i = 0; i < 2; i++)
-    for (int k = 0; k < 64 && q[i]->c.sig != &q[i]->c; k++) {
-      struct flujo *f = de(q[i]->c.sig, struct flujo, vida);
-      if (ahora - f->uso >= (i ? 5000 : 1000)) { flujo_cerrar(f); return; }
-      plazo_poner(&f->vida, q[i], flujo_vence);           /* en uso: al final de la cola, para no volver a mirarla enseguida */
-    }
-  if (u->viejo) flujo_cerrar(u->viejo);                   /* todas en uso: la mas antigua de quien pide otra */
-}
-
-static struct flujo *flujo_abrir(struct usuario *u, uint16_t num, uint8_t marcas, const char *dir) {
-  int v6 = marcas & GW_IPV6 ? 1 : 0;
-  if (u->n >= max_flujos) flujo_cerrar(u->viejo);
-  else if (n_flujos >= tope_flujos) hacer_sitio(u);
-  if (u->n > 2 * u->mascara && u->mascara < 1023) {       /* mas cajones: buscar por numero sigue siendo inmediato */
-    uint32_t m = (u->mascara + 1) * 4 - 1;
-    struct flujo **t = calloc(m + 1, sizeof *t);
-    if (t) {
-      for (uint32_t i = 0; i <= u->mascara; i++)
-        for (struct flujo *f = u->tabla[i], *s; f; f = s) { s = f->hsig; f->hsig = t[f->num & m]; t[f->num & m] = f; }
-      if (u->tabla != u->base) free(u->tabla);
-      u->tabla = t;
-      u->mascara = m;
-    }
-  }
-  struct flujo *f = calloc(1, sizeof *f);
-  if (!f) return NULL;
-  f->u = u;
-  f->num = num;
-  if (v6) {
-    f->d.v6.sin6_family = AF_INET6;
-    memcpy(&f->d.v6.sin6_addr, dir, 16);
-    memcpy(&f->d.v6.sin6_port, dir + 16, 2);
-    f->dl = sizeof f->d.v6;
-  } else {
-    f->d.v4.sin_family = AF_INET;
-    memcpy(&f->d.v4.sin_addr, dir, 4);
-    memcpy(&f->d.v4.sin_port, dir + 4, 2);
-    f->dl = sizeof f->d.v4;
-  }
-  f->corto = (v6 ? f->d.v6.sin6_port : f->d.v4.sin_port) == htons(53);
-  if ((marcas & GW_DNS) && !servidor_dns(&f->d.v4)) { f->dl = sizeof f->d.v4; f->corto = 1; }
-  f->cab[2] = (uint8_t)(v6 ? GW_IPV6 : 0);
-  f->cab[3] = (uint8_t)num;
-  f->cab[4] = (uint8_t)(num >> 8);
-  memcpy(f->cab + 5, dir, v6 ? 18 : 6);
-  f->ncab = v6 ? 23 : 11;
-  int fd = socket(f->d.s.sa_family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  f->f = (struct fuente){.al = ev_flujo, .fd = fd};
-  if (fd < 0 || vigilar(&f->f, EPOLLIN | EPOLLET)) { fuente_cerrar(&f->f); free(f); return NULL; }
-  if (bufer_flujo) opcion(fd, SOL_SOCKET, SO_RCVBUF, bufer_flujo);
-  opcion(fd, IPPROTO_UDP, UDP_GRO, 1);
-  f->uso = ahora;
-  f->hsig = u->tabla[num & u->mascara];
-  u->tabla[num & u->mascara] = f;
-  u->n++;
-  n_flujos++;
-  uso_poner(f);
-  plazo_poner(&f->vida, f->corto ? &q_corto : &q_flujo, flujo_vence);
-  return f;
-}
-
-static void paquete(struct usuario *u, const char *p, size_t n) {      /* del cliente a Internet */
-  if (n < 3) return;
-  uint8_t marcas = (uint8_t)p[0];
-  uint16_t num = (uint16_t)((uint8_t)p[1] | (uint8_t)p[2] << 8);
-  if (marcas & GW_KEEPALIVE) return;
-  size_t dir = marcas & GW_IPV6 ? 18 : 6;
-  if (n < 3 + dir) return;
-  struct flujo *f = u->tabla[num & u->mascara];
-  while (f && f->num != num) f = f->hsig;
-  if (f && ((marcas & GW_NUEVA) || f->ncab != 5 + dir || memcmp(f->cab + 5, p + 3, dir))) {
-    if (tanda.f == f) tanda_mandar();
-    flujo_cerrar(f);
-    f = NULL;
-  }
-  if (tanda.n && (tanda.f != f || tanda.n == (int)N(tanda.m))) tanda_mandar();
-  if (!f && !(f = flujo_abrir(u, num, marcas, p + 3))) return;
-  usar(f);
-  tanda.f = f;
-  tanda.v[tanda.n] = (struct iovec){(void *)(uintptr_t)(p + 3 + dir), n - 3 - dir};
-  tanda.m[tanda.n].msg_hdr = (struct msghdr){.msg_name = &f->d, .msg_namelen = f->dl, .msg_iov = &tanda.v[tanda.n], .msg_iovlen = 1};
-  tanda.n++;
-}
-
-static void gw_vigilar(struct usuario *u) {
-  if (vigilar(&u->f, u->sal.n ? EPOLLIN | EPOLLOUT : EPOLLIN)) usuario_cerrar(u);
-}
-static void ev_usuario(struct fuente *f, uint32_t ev) {
-  struct usuario *u = de(f, struct usuario, f);
-  if (u->sal.n && (ev & EPOLLOUT)) {
-    if (soltar(&u->sal, u->f.fd)) { usuario_cerrar(u); return; }
-    if (!u->sal.n) { gw_vigilar(u); gw_pendiente(u); }
-  }
-  if (!(ev & (EPOLLIN | EPOLLERR | EPOLLHUP)) || u->muerto) return;
-  size_t k = u->nresto, o = 0;
-  if (k) memcpy(bufer, u->resto, k);
-  ssize_t r = recv(u->f.fd, bufer + k, 65536, 0);
-  if (r < 0 && (errno == EAGAIN || errno == EINTR)) return;
-  if (r <= 0) { usuario_cerrar(u); return; }
-  k += (size_t)r;
-  plazo_poner(&u->vida, &q_usuario, usuario_vence);
-  while (k - o >= 2) {
-    size_t l = (uint8_t)bufer[o] | (size_t)(uint8_t)bufer[o + 1] << 8;
-    if (k - o - 2 < l) break;
-    paquete(u, bufer + o + 2, l);
-    o += 2 + l;
-  }
-  if (tanda.n) tanda_mandar();
-  if (k - o != u->nresto) {
-    free(u->resto);
-    u->resto = k > o ? malloc(k - o) : NULL;
-    if (k > o && !u->resto) { usuario_cerrar(u); return; }
-  }
-  u->nresto = (uint32_t)(k - o);
-  if (u->nresto) memcpy(u->resto, bufer + o, u->nresto);
-}
-
-/* De Internet al cliente: un turno por conversacion hasta llenar una escritura */
-static void servir(struct usuario *u) {
-  static struct iovec v[1024];
-  static uint8_t cabs[1024][24];
-  size_t usado = 0, total = 0;
-  int nv = 0, nc = 0;
-  if (u->sal.n) return;                           /* no cabe mas: se sigue cuando avise EPOLLOUT */
-  while (u->listos && usado + 65536 + 64 <= sizeof bufer && nv < (int)N(v) - 200 && total < 131072) {
-    struct flujo *f = u->listos;
-    union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr alinear; } c;
-    struct iovec io = {bufer + usado + f->ncab, 65535};
-    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = c.b, .msg_controllen = sizeof c.b};
-    ssize_t r = recvmsg(f->f.fd, &m, MSG_DONTWAIT);
-    if (r < 0) {
-      if (errno == EAGAIN) listo_quitar(f);
-      continue;                                   /* otro error (un ICMP): ya no esta en la cola */
-    }
-    u->listos = f->rsig;                          /* le toca a la siguiente */
-    f->servido = ahora;
-    usar(f);
-    size_t trozo = (size_t)r, hecho = 0;
-    for (struct cmsghdr *k = CMSG_FIRSTHDR(&m); k; k = CMSG_NXTHDR(&m, k))
-      if (k->cmsg_level == IPPROTO_UDP && k->cmsg_type == UDP_GRO) {
-        int g;
-        memcpy(&g, CMSG_DATA(k), sizeof g);
-        if (g > 0) trozo = (size_t)g;
-      }
-    char *cab = bufer + usado;                    /* la primera cabecera va pegada a sus datos */
-    do {
-      size_t l = (size_t)r - hecho < trozo ? (size_t)r - hecho : trozo, w = l + f->ncab - 2;
-      memcpy(cab, f->cab, f->ncab);
-      cab[0] = (char)w;
-      cab[1] = (char)(w >> 8);
-      if (nv && (char *)v[nv - 1].iov_base + v[nv - 1].iov_len == cab) v[nv - 1].iov_len += f->ncab;
-      else v[nv++] = (struct iovec){cab, f->ncab};
-      if ((char *)v[nv - 1].iov_base + v[nv - 1].iov_len == (char *)io.iov_base + hecho) v[nv - 1].iov_len += l;
-      else v[nv++] = (struct iovec){(char *)io.iov_base + hecho, l};
-      hecho += l;
-      total += l + f->ncab;
-      cab = (char *)cabs[nc++];
-    } while (hecho < (size_t)r);
-    usado += f->ncab + (size_t)r;
-  }
-  if (nv) {
-    struct msghdr m = {.msg_iov = v, .msg_iovlen = (size_t)nv};
-    ssize_t w = sendmsg(u->f.fd, &m, MSG_NOSIGNAL | MSG_DONTWAIT);
-    if (w < 0) {
-      if (errno != EAGAIN && errno != EINTR) { usuario_cerrar(u); return; }
-      w = 0;
-    }
-    if ((size_t)w < total) {                      /* a medias: se guarda el final (un paquete no se puede cortar) */
-      char *g = malloc(total - (size_t)w);
-      if (!g) { usuario_cerrar(u); return; }
-      size_t salta = (size_t)w, k = 0;
-      for (int i = 0; i < nv; i++) {
-        if (salta >= v[i].iov_len) { salta -= v[i].iov_len; continue; }
-        memcpy(g + k, (char *)v[i].iov_base + salta, v[i].iov_len - salta);
-        k += v[i].iov_len - salta;
-        salta = 0;
-      }
-      u->sal = (struct salida){g, (uint32_t)k, 0};
-      gw_vigilar(u);
-      return;
-    }
-  }
-  if (u->listos) { gw_pendiente(u); espera_ya = 1; }      /* queda mas: despues de atender a los demas */
-}
-static void udpgw_vuelta(void) {
-  struct usuario *u = pendientes;
-  pendientes = NULL;
-  while (u) {
-    struct usuario *s = u->psig;
-    u->pend = 0;
-    if (u->muerto) tirar(u); else servir(u);
-    u = s;
-  }
-}
-
-static void ev_acepta_gw(struct fuente *f, uint32_t ev) {
-  (void)ev;
-  for (int i = 0; i < 256; i++) {
-    int fd = accept4(f->fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
-    if (fd < 0) {
-      if (errno == EINTR || errno == ECONNABORTED) continue;
-      if (errno != EAGAIN && !retirado) { vigilar(f, 0); plazo_poner(&p_aceptar, &q_aceptar, vence_aceptar); }
-      return;
-    }
-    struct usuario *u = calloc(1, sizeof *u);
-    if (!u) { close(fd); continue; }
-    u->tabla = u->base;
-    u->mascara = GW_LISTAS - 1;
-    u->f = (struct fuente){.al = ev_usuario, .fd = fd};
-    n_usuarios++;
-    plazo_poner(&u->vida, &q_usuario, usuario_vence);
-    gw_vigilar(u);
-  }
-}
-static int udpgw_quedan(void) { return n_usuarios > 0; }
-static void udpgw_empezar(struct grupo *g) {
-  long a = 32768, b = 60999, ram = sysconf(_SC_PHYS_PAGES) / 1024 * (sysconf(_SC_PAGESIZE) / 1024);       /* MB */
-  FILE *r = fopen("/proc/sys/net/ipv4/ip_local_port_range", "re");
-  if (r) { if (fscanf(r, "%ld %ld", &a, &b) != 2 || b <= a) { a = 32768; b = 60999; } fclose(r); }
-  tope_flujos = (b - a + 1) * 4 / 5;                      /* mas llenos, encontrar uno libre empieza a costar */
-  if (tope_flujos > ram * 40) tope_flujos = ram * 40;     /* unos 5 KB cada una: como mucho una quinta parte de la RAM */
-  tope_flujos = tope_flujos / n_grupos + 1;
-  int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), v = 0;
-  socklen_t l = sizeof v;
-  if (fd >= 0 && !getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &v, &l) && v < 524288) bufer_flujo = 262144;     /* rafagas de una descarga */
-  if (fd >= 0) close(fd);
-  cola_nueva(&q_usuario, 90000);        /* los clientes mandan una senal cada 10 s; un corte de cobertura no pierde las conversaciones */
-  cola_nueva(&q_flujo, 240000);         /* conversacion sin trafico (el NAT del VPS tampoco la recuerda mas de 3 minutos) */
-  cola_nueva(&q_corto, 15000);          /* consultas DNS */
-  cola_nueva(&q_aceptar, 200);
-  for (int i = 0; i < g->n; i++) {
-    g->f[i].al = ev_acepta_gw;
-    vigilar(&g->f[i], EPOLLIN);
-  }
-}
-
-static int modo_udpgw(int argc, char **argv) {
-  const char *l = "127.0.0.1:7300", *h;
-  size_t hn;
-  int w = 0;
-  for (int i = 2; i + 1 < argc; i += 2) {
-    const char *a = argv[i], *v = argv[i + 1];
-    if (!strcmp(a, "-l")) l = v;
-    else if (!strcmp(a, "-n")) yo = v;
-    else if (!strcmp(a, "-w")) w = atoi(v);
-    else if (!strcmp(a, "--flujos")) max_flujos = (uint32_t)atoi(v);
-    else { anotar("opcion desconocida: %s", a); return 2; }
-  }
-  int p = partir_destino(l, strlen(l), &h, &hn);
-  char host[64];
-  snprintf(host, sizeof host, "%.*s", (int)hn, h);
-  if (!p || max_flujos < 1 || max_flujos > 65536) { anotar("uso: vps-motor udpgw -l IP:PUERTO [--flujos N]"); return 2; }
-  preparar_proceso();
-  crear_grupos(w > 0 ? (w > 64 ? 64 : w) : nucleos());
-  if (abrir_puerto(host, p, strchr(host, ':') ? AF_INET6 : AF_INET, 4096)) {
-    anotar("no se pudo escuchar en %s: %s", l, strerror(errno));
-    return 1;
-  }
-  for (int g = 0; g < n_grupos; g++)
-    for (int i = 0; i < grupos[g].n; i++) {       /* cola corta hacia el cliente: lo heredan las conexiones aceptadas */
-      opcion(grupos[g].f[i].fd, SOL_SOCKET, SO_SNDBUF, 131072);
-      opcion(grupos[g].f[i].fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, 32768);
-    }
-  anotar("UDPGW en %s (procesos: %d, hasta %u conversaciones por cliente)", l, n_grupos, max_flujos);
-  trabajo_empezar = udpgw_empezar;
-  trabajo_vuelta = udpgw_vuelta;
-  trabajo_quedan = udpgw_quedan;
-  return dirigir();
-}
-
-/* ------------------------------ SHA-256 (VEIL) ------------------------------
- * Con las instrucciones SHA del procesador si las tiene; si no, de a 8 bloques con AVX2; si no, en C normal. */
-static const uint32_t K256[64] __attribute__((aligned(64))) = {
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
-    0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
-    0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
-    0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
-    0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
-    0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
-static const uint32_t H256[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-#define ROR(x, n) ((x) >> (n) | (x) << (32 - (n)))
-static uint32_t be32(const void *p) { uint32_t v; memcpy(&v, p, 4); return ntohl(v); }
-static void pon32(void *p, uint32_t v) { v = htonl(v); memcpy(p, &v, 4); }
-
-static void bloques_c(uint32_t h[8], const uint8_t *p, size_t n) {
-  for (; n; n--, p += 64) {
-    uint32_t w[16], s[8];
-    for (int i = 0; i < 16; i++) w[i] = be32(p + 4 * i);
-    memcpy(s, h, 32);
-    for (int i = 0; i < 64; i++) {
-      if (i > 15) {
-        uint32_t a = w[(i + 1) & 15], b = w[(i + 14) & 15];
-        w[i & 15] += (ROR(a, 7) ^ ROR(a, 18) ^ a >> 3) + w[(i + 9) & 15] + (ROR(b, 17) ^ ROR(b, 19) ^ b >> 10);
-      }
-#define V(x) s[((x) - i) & 7]
-      uint32_t e = V(4), a = V(0), t = V(7) + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + (V(6) ^ (e & (V(5) ^ V(6)))) + K256[i] + w[i & 15];
-      V(3) += t;
-      V(7) = t + (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & V(1)) | (V(2) & (a | V(1))));
-#undef V
-    }
-    for (int i = 0; i < 8; i++) h[i] += s[i];
-  }
-}
-/* Flujo de cifrado: bloque i = SHA256(ek | nonce | i), siempre un unico bloque de SHA-256; salen k seguidos en o */
-static void flujo_c(const uint32_t m[16], uint32_t i, size_t k, uint8_t *o, void (*f)(uint32_t *, const uint8_t *, size_t)) {
-  uint8_t b[64];
-  for (int j = 0; j < 16; j++) pon32(b + 4 * j, m[j]);
-  for (; k; k--, i++, o += 32) {
-    uint32_t h[8];
-    pon32(b + 40, i);
-    memcpy(h, H256, 32);
-    f(h, b, 1);
-    for (int j = 0; j < 8; j++) pon32(o + 4 * j, h[j]);
-  }
-}
-static void (*bloques)(uint32_t h[8], const uint8_t *p, size_t n) = bloques_c;
-#ifdef CON_TLS
-static void bloques_ssl(uint32_t h[8], const uint8_t *p, size_t n) {      /* el ensamblador de OpenSSL: el doble de rapido que C */
-  SHA256_CTX c;
-  if (!n) return;
-  SHA256_Init(&c);
-  for (int i = 0; i < 8; i++) c.h[i] = h[i];
-  SHA256_Update(&c, p, 64 * n);
-  for (int i = 0; i < 8; i++) h[i] = (uint32_t)c.h[i];
-}
-#else
-#define bloques_ssl bloques_c
-#endif
-static int de_a_ocho;                   /* 1: sin instrucciones SHA pero con AVX2 */
-
-#if defined(__x86_64__)
-#include <cpuid.h>
-#include <immintrin.h>
-__attribute__((target("sha,sse4.1,ssse3"))) static void bloques_ni(uint32_t h[8], const uint8_t *p, size_t n) {
-  const __m128i orden = _mm_set_epi64x(0x0c0d0e0f08090a0bull, 0x0405060700010203ull);
-  __m128i t = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)h), 0xB1);
-  __m128i b = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)(h + 4)), 0x1B);
-  __m128i a = _mm_alignr_epi8(t, b, 8);
-  b = _mm_blend_epi16(b, t, 0xF0);
-  for (; n; n--, p += 64) {
-    __m128i a0 = a, b0 = b, w[4];
-    for (int i = 0; i < 4; i++) w[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16 * i)), orden);
-    for (int i = 0; i < 16; i++) {
-      if (i > 3) {
-        __m128i x = _mm_add_epi32(_mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]), _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4));
-        w[i & 3] = _mm_sha256msg2_epu32(x, w[(i + 3) & 3]);
-      }
-      __m128i k = _mm_add_epi32(w[i & 3], _mm_load_si128((const __m128i *)(K256 + 4 * i)));
-      b = _mm_sha256rnds2_epu32(b, a, k);
-      a = _mm_sha256rnds2_epu32(a, b, _mm_shuffle_epi32(k, 0x0E));
-    }
-    a = _mm_add_epi32(a, a0);
-    b = _mm_add_epi32(b, b0);
-  }
-  t = _mm_shuffle_epi32(a, 0x1B);
-  b = _mm_shuffle_epi32(b, 0xB1);
-  _mm_storeu_si128((__m128i *)h, _mm_blend_epi16(t, b, 0xF0));
-  _mm_storeu_si128((__m128i *)(h + 4), _mm_alignr_epi8(b, t, 8));
-}
-/* Dos bloques del flujo a la vez: la unidad SHA del procesador admite una operacion nueva antes de terminar la anterior */
-__attribute__((target("sha,sse4.1,ssse3"))) static void flujo_ni(const uint32_t m[16], uint32_t i0, uint8_t *o) {
-  const __m128i orden = _mm_set_epi64x(0x0c0d0e0f08090a0bull, 0x0405060700010203ull);
-  const __m128i a0 = _mm_set_epi32((int)H256[0], (int)H256[1], (int)H256[4], (int)H256[5]);
-  const __m128i b0 = _mm_set_epi32((int)H256[2], (int)H256[3], (int)H256[6], (int)H256[7]);
-  __m128i a = a0, b = b0, c = a0, d = b0, w[4], x[4];
-  for (int i = 0; i < 4; i++) w[i] = x[i] = _mm_loadu_si128((const __m128i *)(m + 4 * i));
-  w[2] = _mm_insert_epi32(w[2], (int)i0, 2);
-  x[2] = _mm_insert_epi32(x[2], (int)i0 + 1, 2);
-  for (int i = 0; i < 16; i++) {
-    if (i > 3) {
-      __m128i y = _mm_add_epi32(_mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]), _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4));
-      __m128i z = _mm_add_epi32(_mm_sha256msg1_epu32(x[i & 3], x[(i + 1) & 3]), _mm_alignr_epi8(x[(i + 3) & 3], x[(i + 2) & 3], 4));
-      w[i & 3] = _mm_sha256msg2_epu32(y, w[(i + 3) & 3]);
-      x[i & 3] = _mm_sha256msg2_epu32(z, x[(i + 3) & 3]);
-    }
-    __m128i k = _mm_load_si128((const __m128i *)(K256 + 4 * i)), y = _mm_add_epi32(w[i & 3], k), z = _mm_add_epi32(x[i & 3], k);
-    b = _mm_sha256rnds2_epu32(b, a, y);
-    d = _mm_sha256rnds2_epu32(d, c, z);
-    a = _mm_sha256rnds2_epu32(a, b, _mm_shuffle_epi32(y, 0x0E));
-    c = _mm_sha256rnds2_epu32(c, d, _mm_shuffle_epi32(z, 0x0E));
-  }
-  for (int i = 0; i < 2; i++) {
-    __m128i t = _mm_shuffle_epi32(_mm_add_epi32(i ? c : a, a0), 0x1B), u = _mm_shuffle_epi32(_mm_add_epi32(i ? d : b, b0), 0xB1);
-    _mm_storeu_si128((__m128i *)(o + 32 * i), _mm_shuffle_epi8(_mm_blend_epi16(t, u, 0xF0), orden));
-    _mm_storeu_si128((__m128i *)(o + 32 * i + 16), _mm_shuffle_epi8(_mm_alignr_epi8(u, t, 8), orden));
-  }
-}
-#define R8(x, n) _mm256_or_si256(_mm256_srli_epi32(x, n), _mm256_slli_epi32(x, 32 - (n)))
-#define X8(a, b, c) _mm256_xor_si256(_mm256_xor_si256(a, b), c)
-#define S8(a, b) _mm256_add_epi32(a, b)
-__attribute__((target("avx2"))) static void flujo_avx2(const uint32_t m[16], uint32_t i0, uint8_t *o) {      /* 8 bloques a la vez */
-  __m256i w[16], s[8];
-  for (int i = 0; i < 16; i++) w[i] = _mm256_set1_epi32((int)m[i]);
-  w[10] = S8(_mm256_set1_epi32((int)i0), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
-  for (int i = 0; i < 8; i++) s[i] = _mm256_set1_epi32((int)H256[i]);
-  for (int i = 0; i < 64; i++) {
-    if (i > 15) {
-      __m256i a = w[(i + 1) & 15], b = w[(i + 14) & 15];
-      w[i & 15] = S8(S8(w[i & 15], w[(i + 9) & 15]), S8(X8(R8(a, 7), R8(a, 18), _mm256_srli_epi32(a, 3)), X8(R8(b, 17), R8(b, 19), _mm256_srli_epi32(b, 10))));
-    }
-#define V(x) s[((x) - i) & 7]
-    __m256i e = V(4), a = V(0), c = _mm256_xor_si256(V(6), _mm256_and_si256(e, _mm256_xor_si256(V(5), V(6))));
-    __m256i t = S8(S8(S8(V(7), X8(R8(e, 6), R8(e, 11), R8(e, 25))), S8(c, w[i & 15])), _mm256_set1_epi32((int)K256[i]));
-    __m256i j = _mm256_or_si256(_mm256_and_si256(a, V(1)), _mm256_and_si256(V(2), _mm256_or_si256(a, V(1))));
-    V(3) = S8(V(3), t);
-    V(7) = S8(t, S8(X8(R8(a, 2), R8(a, 13), R8(a, 22)), j));
-#undef V
-  }
-  uint32_t r[8][8] __attribute__((aligned(32)));
-  for (int i = 0; i < 8; i++) _mm256_store_si256((__m256i *)r[i], S8(s[i], _mm256_set1_epi32((int)H256[i])));
-  for (int b = 0; b < 8; b++)
-    for (int i = 0; i < 8; i++) pon32(o + 32 * b + 4 * i, r[i][b]);
-}
-static void sha_elegir(void) {
-  unsigned a, b, c, d;
-  __builtin_cpu_init();
-  if (__get_cpuid_count(7, 0, &a, &b, &c, &d) && (b >> 29 & 1) && __builtin_cpu_supports("sse4.1")) bloques = bloques_ni;
-  else { bloques = bloques_ssl; de_a_ocho = __builtin_cpu_supports("avx2") != 0; }
-}
-#elif defined(__aarch64__)
-#include <arm_neon.h>
-#include <sys/auxv.h>
-#ifndef HWCAP_SHA2
-#define HWCAP_SHA2 (1 << 6)
-#endif
-#ifdef __clang__
-__attribute__((target("sha2")))
-#else
-__attribute__((target("+crypto")))
-#endif
-static void bloques_ni(uint32_t h[8], const uint8_t *p, size_t n) {
-  uint32x4_t a = vld1q_u32(h), e = vld1q_u32(h + 4);
-  for (; n; n--, p += 64) {
-    uint32x4_t a0 = a, e0 = e, w[4];
-    for (int i = 0; i < 4; i++) w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16 * i)));
-    for (int i = 0; i < 16; i++) {
-      if (i > 3) w[i & 3] = vsha256su1q_u32(vsha256su0q_u32(w[i & 3], w[(i + 1) & 3]), w[(i + 2) & 3], w[(i + 3) & 3]);
-      uint32x4_t k = vaddq_u32(w[i & 3], vld1q_u32(K256 + 4 * i)), x = a;
-      a = vsha256hq_u32(a, e, k);
-      e = vsha256h2q_u32(e, x, k);
-    }
-    a = vaddq_u32(a, a0);
-    e = vaddq_u32(e, e0);
-  }
-  vst1q_u32(h, a);
-  vst1q_u32(h + 4, e);
-}
-static void sha_elegir(void) { bloques = getauxval(AT_HWCAP) & HWCAP_SHA2 ? bloques_ni : bloques_ssl; }
-#else
-static void sha_elegir(void) { bloques = bloques_ssl; }
-#endif
-
-/* SHA-256 a partir de un estado que ya consumio "previos" bytes (multiplo de 64) */
-static void sha256_fin(const uint32_t h0[8], size_t previos, const uint8_t *p, size_t n, uint8_t out[32]) {
-  uint32_t h[8];
-  uint8_t b[128] = {0};
-  size_t k = n / 64, r = n % 64, l = r < 56 ? 64 : 128;
-  uint64_t bits = (uint64_t)(previos + n) * 8;
-  memcpy(h, h0, 32);
-  bloques(h, p, k);
-  memcpy(b, p + 64 * k, r);
-  b[r] = 0x80;
-  pon32(b + l - 8, (uint32_t)(bits >> 32));
-  pon32(b + l - 4, (uint32_t)bits);
-  bloques(h, b, l / 64);
-  for (int i = 0; i < 8; i++) pon32(out + 4 * i, h[i]);
-}
-
-/* ------------------------------ VEIL ------------------------------
- * Formato (el de vps-veil.py y Tunelo): nonce(8) | cifrado[ sesion(4) | largo(2) | datos | relleno ] | etiqueta(4) */
-#define VEIL_NONCE 8
-#define VEIL_CAB (VEIL_NONCE + 6)
-#define VEIL_EXTRA (VEIL_CAB + 4)
-#define VEIL_LOTE 32                    /* datagramas por llamada */
-#define VEIL_HUECO 4096                 /* lugar de cada uno en bufer */
-static struct { uint32_t flujo[16], dentro[8], fuera[8]; } vk;     /* clave preparada: plantilla del flujo y HMAC a medio hacer */
-
-static void veil_clave(const uint8_t *k, size_t n) {
-  uint8_t b[128], ek[32], mk[32], p[64];
-  if (n > 64) n = 64;
-  memcpy(b, "tunelo-veil-enc", 15);
-  memcpy(b + 15, k, n);
-  sha256_fin(H256, 0, b, 15 + n, ek);
-  memcpy(b, "tunelo-veil-mac", 15);
-  sha256_fin(H256, 0, b, 15 + n, mk);
-  memset(&vk, 0, sizeof vk);
-  for (int i = 0; i < 8; i++) vk.flujo[i] = be32(ek + 4 * i);
-  vk.flujo[11] = 0x80000000;
-  vk.flujo[15] = 44 * 8;
-  for (int i = 0; i < 64; i++) p[i] = (uint8_t)(0x36 ^ (i < 32 ? mk[i] : 0));
-  memcpy(vk.dentro, H256, 32);
-  bloques(vk.dentro, p, 1);
-  for (int i = 0; i < 64; i++) p[i] ^= 0x36 ^ 0x5c;
-  memcpy(vk.fuera, H256, 32);
-  bloques(vk.fuera, p, 1);
-}
-static void veil_xor(const uint8_t *nonce, uint8_t *d, size_t n) {
-  uint32_t m[16];
-  uint8_t f[256];
-  memcpy(m, vk.flujo, sizeof m);
-  m[8] = be32(nonce);
-  m[9] = be32(nonce + 4);
-  for (uint32_t i = 0; n;) {
-    size_t t = n < sizeof f ? n : sizeof f, k = (t + 31) / 32;
-#if defined(__x86_64__)
-    if (de_a_ocho && k > 2) flujo_avx2(m, i, f);
-    else if (bloques == bloques_ni) for (size_t j = 0; j < k; j += 2) flujo_ni(m, i + (uint32_t)j, f + 32 * j);
-    else
-#endif
-      flujo_c(m, i, k, f, bloques);
-    size_t j = 0;
-    for (; j + 8 <= t; j += 8) {
-      uint64_t a, b;
-      memcpy(&a, d + j, 8);
-      memcpy(&b, f + j, 8);
-      a ^= b;
-      memcpy(d + j, &a, 8);
-    }
-    for (; j < t; j++) d[j] ^= f[j];
-    d += t;
-    n -= t;
-    i += (uint32_t)k;
-  }
-}
-static uint32_t veil_etiqueta(const uint8_t *p, size_t n) {
-  uint8_t d[32];
-  sha256_fin(vk.dentro, 64, p, n, d);
-  sha256_fin(vk.fuera, 64, d, 32, d);
-  return be32(d);
-}
-static uint32_t azar32(void) {          /* del kernel, de a 4 KB */
-  static uint8_t b[4096];
-  static size_t o = sizeof b;
-  if (o + 4 > sizeof b) {
-    size_t k = 0;
-    while (k < sizeof b) {
-      ssize_t r = getrandom(b + k, sizeof b - k, 0);
-      if (r > 0) k += (size_t)r;
-      else if (errno != EINTR) _exit(3);
-    }
-    o = 0;
-  }
-  uint32_t v;
-  memcpy(&v, b + o, 4);
-  o += 4;
-  return v;
-}
-/* p tiene los datos en p + VEIL_CAB; escribe lo demas alrededor y devuelve el largo total */
-static size_t veil_sellar(uint8_t *p, uint32_t sesion, size_t n) {
-  size_t base = n + VEIL_EXTRA, r = 0;
-  if (base < 128) { r = 48 + azar32() % 113; r = r > base ? r - base : 0; }
-  else if (base < 1200) r = azar32() % 16;
-  pon32(p, azar32());
-  pon32(p + 4, azar32());
-  pon32(p + VEIL_NONCE, sesion);
-  p[VEIL_NONCE + 4] = (uint8_t)(n >> 8);
-  p[VEIL_NONCE + 5] = (uint8_t)n;
-  memset(p + VEIL_CAB + n, 0, r);
-  veil_xor(p, p + VEIL_NONCE, 6 + n + r);
-  pon32(p + VEIL_CAB + n + r, veil_etiqueta(p, VEIL_CAB + n + r));
-  return base + r;
-}
-static int veil_abrir(uint8_t *p, size_t n, uint32_t *sesion, size_t *largo) {      /* 1: es veil; datos en p + VEIL_CAB */
-  if (n < VEIL_EXTRA || be32(p + n - 4) != veil_etiqueta(p, n - 4)) return 0;
-  veil_xor(p, p + VEIL_NONCE, n - VEIL_NONCE - 4);
-  *sesion = be32(p + VEIL_NONCE);
-  *largo = (size_t)p[VEIL_NONCE + 4] << 8 | p[VEIL_NONCE + 5];
-  return *largo <= n - VEIL_EXTRA;
-}
-
-/* Un cliente: de VEIL (se le conoce por su numero de sesion, aunque cambie de IP o de puerto) o ajeno (UDP Custom que cayo
- * en la ventana; se le conoce por su direccion y va tal cual a FALLBACK) */
-struct cliente {
-  struct fuente f;                      /* socket hacia OpenVPN o UDP Custom */
-  struct plazo vida;
-  struct cliente *hsig;
-  struct sockaddr_in dir;
-  uint64_t uso;
-  uint32_t id;
-  int puerta;                           /* socket de la ventana por el que se le contesta */
-  uint8_t ajeno;
-};
-struct mesa { struct cliente *t[1024]; uint32_t n, max; };
-static struct mesa sesiones = {.max = 4096}, ajenos = {.max = 2048};
-static struct cola q_sesion, q_ajeno, q_cuenta;
-static struct plazo p_cuenta;
-static struct fuente *puertas;
-static int n_puertas, sin_gso;
-static struct sockaddr_in a_openvpn, a_ajenos;
-static struct { uint64_t entra, sale, no_veil, nuevas, aj_entra, aj_sale, aj_nuevos; } cuenta;
-static struct mmsghdr lote[VEIL_LOTE];
-static struct iovec lote_v[VEIL_LOTE];
-static struct sockaddr_in lote_d[VEIL_LOTE];
-static const char *ayuda_fw;            /* FW_HELPER: repone la regla de iptables cada 20 s (lo hace el proceso principal, que es root) */
-
-static uint32_t clave_dir(const struct sockaddr_in *d) { return (ntohl(d->sin_addr.s_addr) * 2654435761u) ^ d->sin_port; }
-static struct cliente **cajon(struct mesa *m, uint32_t k) { return &m->t[(k ^ k >> 10 ^ k >> 20) & (N(m->t) - 1)]; }
-static void cliente_cerrar(struct cliente *c) {
-  struct mesa *m = c->ajeno ? &ajenos : &sesiones;
-  struct cliente **p = cajon(m, c->id);
-  while (*p != c) p = &(*p)->hsig;
-  *p = c->hsig;
-  m->n--;
-  plazo_quitar(&c->vida);
-  fuente_cerrar(&c->f);
-  tirar(c);
-}
-static void cliente_vence(struct plazo *p) {
-  struct cliente *c = de(p, struct cliente, vida);
-  struct cola *q = c->ajeno ? &q_ajeno : &q_sesion;
-  if (ahora - c->uso >= q->ms) cliente_cerrar(c); else plazo_poner(p, q, cliente_vence);
-}
-static void ev_vuelta(struct fuente *f, uint32_t ev);
-
-static struct cliente *cliente_de(int ajeno, uint32_t id, const struct sockaddr_in *dir) {
-  struct mesa *m = ajeno ? &ajenos : &sesiones;
-  struct cliente *c = *cajon(m, id);
-  while (c && (c->id != id || (ajeno && (c->dir.sin_port != dir->sin_port || c->dir.sin_addr.s_addr != dir->sin_addr.s_addr)))) c = c->hsig;
-  if (c) return c;
-  if (m->n >= m->max) {                 /* lleno: cede el sitio el mas callado, si lleva 30 s sin hablar (la basura de Internet no bloquea) */
-    struct cliente *v = NULL;
-    for (size_t i = 0; i < N(m->t); i++)
-      for (struct cliente *x = m->t[i]; x; x = x->hsig)
-        if (!v || x->uso < v->uso) v = x;
-    if (!v || ahora - v->uso < 30000) return NULL;
-    cliente_cerrar(v);
-  }
-  if (!(c = calloc(1, sizeof *c))) return NULL;
-  int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  struct sockaddr_in *d = ajeno ? &a_ajenos : &a_openvpn;
-  c->f = (struct fuente){.al = ev_vuelta, .fd = fd};
-  if (fd < 0 || connect(fd, (void *)d, sizeof *d) || vigilar(&c->f, EPOLLIN)) { fuente_cerrar(&c->f); free(c); return NULL; }
-  opcion(fd, SOL_SOCKET, SO_RCVBUF, 1 << 20);
-  c->id = id;
-  c->ajeno = (uint8_t)ajeno;
-  c->hsig = *cajon(m, id);
-  *cajon(m, id) = c;
-  m->n++;
-  if (ajeno) cuenta.aj_nuevos++; else cuenta.nuevas++;
-  plazo_poner(&c->vida, ajeno ? &q_ajeno : &q_sesion, cliente_vence);
-  return c;
-}
-
-static void lote_mandar(int fd, int n) {          /* los n primeros de "lote", ya preparados */
-  for (int k = 0; k < n;) {
-    int r = sendmmsg(fd, lote + k, (unsigned)(n - k), MSG_DONTWAIT | MSG_NOSIGNAL);
-    if (r > 0) { k += r; continue; }
-    if (errno == EINTR) continue;
-    if (errno == EAGAIN || errno == ENOBUFS) return;
-    k++;                                          /* ese no puede salir: sigue con los demas */
-  }
-}
-
-static void ev_puerta(struct fuente *f, uint32_t ev) {     /* de Internet a OpenVPN (o a UDP Custom) */
-  (void)ev;
-  for (int i = 0; i < VEIL_LOTE; i++) {
-    lote_v[i] = (struct iovec){bufer + i * VEIL_HUECO, VEIL_HUECO};
-    lote[i].msg_hdr = (struct msghdr){.msg_name = &lote_d[i], .msg_namelen = sizeof lote_d[i], .msg_iov = &lote_v[i], .msg_iovlen = 1};
-  }
-  int n = recvmmsg(f->fd, lote, VEIL_LOTE, MSG_DONTWAIT, NULL), k = 0;
-  struct cliente *antes = NULL;
-  for (int i = 0; i < n; i++) {
-    uint8_t *p = (uint8_t *)bufer + i * VEIL_HUECO;
-    size_t l = lote[i].msg_len, largo = 0;
-    struct sockaddr_in dir = lote_d[i];
-    struct cliente *c;
-    uint32_t id = 0;
-    if (lote[i].msg_hdr.msg_flags & MSG_TRUNC) continue;
-    int es = veil_abrir(p, l, &id, &largo);
-    if (es) { cuenta.entra++; c = cliente_de(0, id, &dir); p += VEIL_CAB; l = largo; }
-    else {
-      cuenta.no_veil++;
-      if (!a_ajenos.sin_port) continue;
-      cuenta.aj_entra++;
-      c = cliente_de(1, clave_dir(&dir), &dir);
-    }
-    if (!c) continue;
-    c->dir = dir;
-    c->puerta = f->fd;
-    c->uso = ahora;
-    if (es && !l) continue;
-    if (k && antes != c) { lote_mandar(antes->f.fd, k); k = 0; }
-    antes = c;
-    lote_v[k] = (struct iovec){p, l};             /* k <= i: esa entrada ya se leyo */
-    lote[k].msg_hdr = (struct msghdr){.msg_iov = &lote_v[k], .msg_iovlen = 1};
-    k++;
-  }
-  if (k) lote_mandar(antes->f.fd, k);
-}
-
-static void ev_vuelta(struct fuente *f, uint32_t ev) {     /* de OpenVPN (o UDP Custom) al cliente */
-  struct cliente *c = de(f, struct cliente, f);
-  size_t cab = c->ajeno ? 0 : VEIL_CAB;
-  (void)ev;
-  for (int i = 0; i < VEIL_LOTE; i++) {
-    lote_v[i] = (struct iovec){bufer + i * VEIL_HUECO + cab, VEIL_HUECO - (c->ajeno ? 0 : VEIL_EXTRA + 160)};
-    lote[i].msg_hdr = (struct msghdr){.msg_iov = &lote_v[i], .msg_iovlen = 1};
-  }
-  int n = recvmmsg(f->fd, lote, VEIL_LOTE, MSG_DONTWAIT, NULL), k = 0;
-  if (n <= 0) return;                             /* ECONNREFUSED: OpenVPN se esta reiniciando */
-  for (int i = 0; i < n; i++) {
-    uint8_t *p = (uint8_t *)bufer + i * VEIL_HUECO;
-    size_t l = lote[i].msg_len;
-    if (lote[i].msg_hdr.msg_flags & MSG_TRUNC) continue;
-    if (!c->ajeno) l = veil_sellar(p, c->id, l);
-    lote_v[k] = (struct iovec){p, l};
-    lote[k].msg_hdr = (struct msghdr){.msg_name = &c->dir, .msg_namelen = sizeof c->dir, .msg_iov = &lote_v[k], .msg_iovlen = 1};
-    k++;
-  }
-  if (c->ajeno) cuenta.aj_sale += (uint64_t)k; else cuenta.sale += (uint64_t)k;
-  /* una descarga son muchos datagramas iguales al mismo cliente: el kernel los reparte de una sola vez (UDP_SEGMENT) */
-  for (int i = 0; i < k;) {
-    int j = i + 1;
-    size_t t = lote_v[i].iov_len, total = t;
-    while (!sin_gso && t >= 500 && t <= 1472 && j < k && lote_v[j].iov_len <= t && lote_v[j - 1].iov_len == t && total + lote_v[j].iov_len < 60000) total += lote_v[j++].iov_len;
-    if (j - i > 1) {
-      union { char b[CMSG_SPACE(sizeof(uint16_t))]; struct cmsghdr alinear; } u;
-      struct msghdr m = {.msg_name = &c->dir, .msg_namelen = sizeof c->dir, .msg_iov = &lote_v[i], .msg_iovlen = (size_t)(j - i),
-                         .msg_control = u.b, .msg_controllen = sizeof u.b};
-      uint16_t seg = (uint16_t)t;
-      memset(&u, 0, sizeof u);
-      struct cmsghdr *x = CMSG_FIRSTHDR(&m);
-      x->cmsg_level = IPPROTO_UDP;
-      x->cmsg_type = UDP_SEGMENT;
-      x->cmsg_len = CMSG_LEN(sizeof seg);
-      memcpy(CMSG_DATA(x), &seg, sizeof seg);
-      if (sendmsg(c->puerta, &m, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0 || errno == EAGAIN || errno == ENOBUFS) { i = j; continue; }
-      if (errno == EIO || errno == EINVAL || errno == ENOPROTOOPT || errno == EOPNOTSUPP) sin_gso = 1;     /* kernel o tarjeta sin eso */
-    }
-    for (; i < j; i++)
-      if (sendmsg(c->puerta, &lote[i].msg_hdr, MSG_DONTWAIT | MSG_NOSIGNAL) < 0 && (errno == EAGAIN || errno == ENOBUFS)) return;
-  }
-}
-
-static void veil_contar(struct plazo *p) {
-  if (cuenta.entra || cuenta.sale || cuenta.no_veil) {
-    anotar("sesiones=%u nuevas=%llu entrada=%llu salida=%llu no_veil=%llu", sesiones.n, (unsigned long long)cuenta.nuevas,
-           (unsigned long long)cuenta.entra, (unsigned long long)cuenta.sale, (unsigned long long)cuenta.no_veil);
-    if (a_ajenos.sin_port)
-      anotar("UDP Custom por la ventana: clientes=%u nuevos=%llu entrada=%llu salida=%llu", ajenos.n, (unsigned long long)cuenta.aj_nuevos,
-             (unsigned long long)cuenta.aj_entra, (unsigned long long)cuenta.aj_sale);
-  }
-  plazo_poner(p, &q_cuenta, veil_contar);
-}
-static void veil_empezar(struct grupo *g) {
-  (void)g;
-  cola_nueva(&q_sesion, 180000);
-  cola_nueva(&q_ajeno, 300000);
-  cola_nueva(&q_cuenta, 300000);
-  plazo_poner(&p_cuenta, &q_cuenta, veil_contar);
-  for (int i = 0; i < n_puertas; i++) {
-    puertas[i].al = ev_puerta;
-    vigilar(&puertas[i], EPOLLIN);
-  }
-}
-static int veil_quedan(void) { return 0; }
-static int veil_firewall(void) {        /* en el proceso principal: UDP Custom pone sus reglas delante si se reinicia */
-  static uint64_t cuando;
-  if (!ayuda_fw) return -1;
-  if (ahora - cuando >= 20000) {
-    cuando = ahora;
-    if (!fork()) {
-      senales_normales();
-      int nulo = open("/dev/null", O_RDWR | O_CLOEXEC);
-      dup2(nulo, 1);
-      dup2(nulo, 2);
-      execl(ayuda_fw, ayuda_fw, "up", (char *)NULL);
-      _exit(127);
-    }
-  }
-  return (int)(cuando + 20000 - ahora);
-}
-static int destino_udp(const char *v, struct sockaddr_in *d) {
-  const char *h;
-  size_t n;
-  char ip[64];
-  int p = partir_destino(v, strlen(v), &h, &n);
-  snprintf(ip, sizeof ip, "%.*s", (int)n, n ? h : "");
-  *d = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons((uint16_t)p)};
-  if (p && inet_pton(AF_INET, !strcmp(ip, "localhost") || !*ip ? "127.0.0.1" : ip, &d->sin_addr) == 1) return 0;
-  d->sin_port = 0;
-  return -1;
-}
-static int modo_veil(int argc, char **argv) {
-  static char l[512], fw[256], ventana[32] = "6000-6063", bind_ip[64] = "0.0.0.0", up[64] = "127.0.0.1:1194", fb[64], clave[200];
-  const char *conf = NULL;
-  int fw_si = 0, lo = 0, hi = 0;
-  yo = "veil";
-  for (int i = 2; i + 1 < argc; i += 2) {
-    if (!strcmp(argv[i], "--conf")) conf = argv[i + 1];
-    else if (!strcmp(argv[i], "-n")) yo = argv[i + 1];
-  }
-  FILE *a = conf ? fopen(conf, "re") : NULL;
-  if (!a) { anotar("no se pudo leer %s", conf ? conf : "(falta --conf ARCHIVO)"); return 2; }
-  while (fgets(l, sizeof l, a)) {
-    char *k = l, *v = strchr(l, '=');
-    while (ES_BLANCO(*k)) k++;
-    if (!v || *k == '#') continue;
-    *v++ = 0;
-    while (ES_BLANCO(*v)) v++;
-    v[strcspn(v, " \t\r\n")] = 0;
-#define LEE(nombre, donde) else if (!strcasecmp(k, nombre)) snprintf(donde, sizeof donde, "%s", v)
-    if (!strcasecmp(k, "FW_KEEP")) fw_si = !strcmp(v, "1");
-    LEE("KEY", clave); LEE("PORTS", ventana); LEE("BIND", bind_ip); LEE("UPSTREAM", up); LEE("FALLBACK", fb); LEE("FW_HELPER", fw);
-#undef LEE
-  }
-  fclose(a);
-  uint8_t k[64];
-  size_t nk = 0;
-  for (unsigned x; nk < sizeof k && sscanf(clave + 2 * nk, "%2x", &x) == 1 && clave[2 * nk + 1]; nk++) k[nk] = (uint8_t)x;
-  int np = sscanf(ventana, "%d-%d", &lo, &hi);
-  if (np == 1) hi = lo;
-  if (np < 1 || lo < 1 || hi < lo || hi > 65535 || hi - lo > 1023 || !nk) { anotar("clave o ventana de puertos no valida en %s", conf); return 2; }
-  if (destino_udp(up, &a_openvpn)) { anotar("UPSTREAM no valido: %s", up); return 2; }
-  if (*fb && (destino_udp(fb, &a_ajenos) || (ntohs(a_ajenos.sin_port) >= lo && ntohs(a_ajenos.sin_port) <= hi))) {
-    anotar("FALLBACK no valido o apunta a la propia ventana (%s): se ignora", fb);
-    a_ajenos.sin_port = 0;
-  }
-  sha_elegir();
-  veil_clave(k, nk);
-  memset(clave, 0, sizeof clave);
-  preparar_proceso();
-  puertas = calloc((size_t)(hi - lo + 1), sizeof *puertas);
-  if (!puertas) return 1;
-  for (int p = lo; p <= hi; p++) {
-    struct sockaddr_in d = {.sin_family = AF_INET, .sin_port = htons((uint16_t)p)};
-    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0 || inet_pton(AF_INET, bind_ip, &d.sin_addr) != 1 || bind(fd, (void *)&d, sizeof d)) {
-      anotar("no se pudo abrir el puerto %d/udp (%s); se omite", p, strerror(errno));
-      if (fd >= 0) close(fd);
-      continue;
-    }
-    opcion(fd, SOL_SOCKET, SO_RCVBUF, 1 << 20);
-    opcion(fd, SOL_SOCKET, SO_SNDBUF, 1 << 20);
-    puertas[n_puertas++].fd = fd;
-  }
-  if (!n_puertas) { anotar("ningun puerto de la ventana %s esta libre", ventana); return 2; }
-  if (fw_si && *fw && !access(fw, X_OK)) { ayuda_fw = fw; principal_vuelta = veil_firewall; }
-  anotar("escuchando %d puertos UDP (%s) -> %s", n_puertas, ventana, up);
-  if (a_ajenos.sin_port) anotar("lo que no es veil se pasa a %s (UDP Custom)", fb);
-  crear_grupos(1);
-  trabajo_empezar = veil_empezar;
-  trabajo_quedan = veil_quedan;
-  return dirigir();
-}
-
-/* ------------------------------ Comprobaciones internas ------------------------------ */
-static int mal_prueba(const char *q) {
-  printf("FALLO: %s\n", q);
-  return 1;
-}
-static int modo_prueba_interna(void) {
-  int mal = 0;
-  uint8_t r[20];
-  char b[64], out[256];
-  size_t ini, fin;
-  uint32_t clave = 0;
-  sha1("dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11", 60, r);
-  base64(r, 20, b);
-  if (strcmp(b, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")) mal |= mal_prueba("SHA-1 o base64");
-  if (crc32_de("123456789", 9) != 0xCBF43926) mal |= mal_prueba("CRC-32");
-  static const struct { const char *t; int si; } P[] = {
-      {"GET / HTTP/1.1\r\n", 1}, {"CF-RAY / HTTP/1.1\r\n", 1}, {"HTTP/2.0  200", 1}, {"\r\n\r\nPOST /x", 1}, {"SSH-2.0-x\r\n", 0},
-      {"SS", 0}, {"", 0}, {"\x16\x03\x01", 0}, {"\5\1", 0}, {"  \tx y", 1}, {"   ", 0}, {"a\x01", 0}, {"BMOVE", 1}};
-  for (size_t i = 0; i < N(P); i++)
-    if (es_payload(P[i].t, strlen(P[i].t)) != P[i].si) mal |= mal_prueba(P[i].t);
-  static const struct { const char *t; int ini, fin; } C[] = {
-      {"a\r\n\r\nb", 1, 5}, {"a\n\nb", 1, 3}, {"a\r\nb: c\nSSH-2.0", 7, 8}, {"a\r\nb", -1, 0}, {"a\n\r\nb", 1, 4}, {"a\r\n\nb", 1, 4}};
-  for (size_t i = 0; i < N(C); i++) {
-    int h = fin_cabecera(C[i].t, strlen(C[i].t), 0, &ini, &fin);
-    if (h != (C[i].ini >= 0) || (h && ((int)ini != C[i].ini || (int)fin != C[i].fin))) mal |= mal_prueba("fin de cabecera");
-  }
-  propio("127.0.0.1");
-  p_defecto = 22;
-  permitido[110] = 1;
-  int p = 22;
-  static const char T[] = "CONNECT 127.0.0.1:110 HTTP/1.1\r\nHost: x";
-  size_t n = responder(T, sizeof T - 1, &p, &clave, out);
-  if (p != 110 || n != 39 || memcmp(out, "HTTP/1.1 200", 12)) mal |= mal_prueba("CONNECT");
-  p = 22;
-  static const char U[] = "GET / HTTP/1.1\r\nX-Real-Host: 127.0.0.1:110\r\nCF-Connecting-IP: 9.9.9.9";
-  responder(U, sizeof U - 1, &p, &clave, out);
-  if (p != 110 || clave != crc32_de("9.9.9.9", 7) || memcmp(out, "HTTP/1.1 101", 12)) mal |= mal_prueba("X-Real-Host");
-  if (destino_local("8.8.8.8:22", 10) || destino_local("127.0.0.1:25", 12)) mal |= mal_prueba("destino no permitido");
-  /* SHA-256 y VEIL con cada implementacion que admita este procesador, contra el vector que comprueban vps-veil.py y Tunelo */
-  static const uint8_t VEC[] = "\x00\x01\x02\x03\x04\x05\x06\x07\x8f\x2e\xe3\x1d\x6d\x67\x66\x71\x27\x1b\x3d\xac\xe9\x7a\x04\x6d\xba\x7b\x5f\x92\xdd\xf7";
-  uint8_t k[16], d[32], w[2048], z[2048];
-  for (int i = 0; i < 16; i++) k[i] = (uint8_t)i;
-  for (int vez = 0; vez < 3; vez++) {
-    if (vez == 0) { bloques = bloques_c; de_a_ocho = 0; }
-    else if (vez == 1) sha_elegir();
-#if defined(__x86_64__)
-    else { if (!__builtin_cpu_supports("avx2")) break; bloques = bloques_ssl; de_a_ocho = 1; }
-#else
-    else break;
-#endif
-    sha256_fin(H256, 0, (const uint8_t *)"abc", 3, d);
-    if (memcmp(d, "\xba\x78\x16\xbf\x8f\x01\xcf\xea", 8)) mal |= mal_prueba("SHA-256");
-    veil_clave(k, 16);
-    uint32_t id = 0;
-    size_t largo = 0;
-    memcpy(w, VEC, 30);
-    if (!veil_abrir(w, 30, &id, &largo) || id != 0x01020304 || largo != 9 || memcmp(w + VEIL_CAB, "hola veil", 9)) mal |= mal_prueba("VEIL: vector conocido");
-    for (size_t t = 0; t <= 1500; t += t < 70 ? 1 : 71) {
-      for (size_t i = 0; i < t; i++) w[VEIL_CAB + i] = z[i] = (uint8_t)(i * 7 + t);
-      size_t q = veil_sellar(w, 7, t);
-      if (!veil_abrir(w, q, &id, &largo) || id != 7 || largo != t || memcmp(w + VEIL_CAB, z, t)) { mal |= mal_prueba("VEIL: ida y vuelta"); break; }
-      q = veil_sellar(w, 7, t);
-      w[q / 2] ^= 1;
-      if (veil_abrir(w, q, &id, &largo)) { mal |= mal_prueba("VEIL: acepto un datagrama alterado"); break; }
-    }
-  }
-  printf("prueba: %s\n", mal ? "FALLO" : "OK");
-  return mal;
-}
-
-int main(int argc, char **argv) {
-  const char *m = argc > 1 ? argv[1] : "";
-  if (!strcmp(m, "proxy")) return modo_proxy(argc, argv);
-  if (!strcmp(m, "udpgw")) return modo_udpgw(argc, argv);
-  if (!strcmp(m, "veil")) return modo_veil(argc, argv);
-  if (!strcmp(m, "prueba")) return modo_prueba_interna();
-  if (!strcmp(m, "version")) {
-    printf("vps-motor " VERSION_MOTOR
-#ifdef CON_TLS
-           " tls"
-#endif
-           "\n");
-    return 0;
-  }
-  fputs("uso: vps-motor proxy|prueba|version ...\n", stderr);
-  return 2;
-}
-#endif /* VIVERO */
-CEOF
-}
-
-proxy_python() {   # 0 si algun proxy instalado usa el motor Python
-  local k
-  for k in ws socks wsepro ssl; do proto_installed "$k" && ! motor_use "$k" && return 0; done
-  return 1
-}
+proxy_installed() { proto_installed ws || proto_installed socks || proto_installed wsepro || proto_installed ssl; }
 
 install_tools() {   # motor de proxy (WebSocket/SOCKS/SSL) y pruebas de conexion
   local t
@@ -5297,7 +2000,6 @@ PYEOF
   vps-probe connect PUERTO DESTINO    CONNECT DESTINO -> 200 -> banner SSH
   vps-probe socks5  PUERTO DESTINO    SOCKS5 -> banner SSH
   vps-probe v2ws    PUERTO PATH       handshake WebSocket de V2Ray -> 101
-  vps-probe v2wss   PUERTO PATH       igual, por TLS (V2Ray con certificado de dominio)
   vps-probe udpgw   PUERTO            BadVPN: datagrama de ida y vuelta por udpgw
   vps-probe dns     PUERTO DOMINIO    SlowDNS: consulta DNS -> respuesta
   vps-probe ovpn    PUERTO tcp|udp    OpenVPN: reinicio de control -> respuesta del servidor
@@ -5307,16 +2009,18 @@ PYEOF
   vps-probe tlshello PUERTO           SSL: TLS + payload -> 101/200, sin entrar al destino
   vps-probe udp     PUERTO            algun programa escucha en el puerto UDP
   vps-probe wg      PUERTO [IFAZ]     la interfaz de WireGuard existe
-  vps-probe hcr     PUERTO [MODO]     HCR: crea una sesion, baja el banner SSH y la cierra (auto: sin TLS y con TLS)
-  vps-probe hcrping PUERTO [MODO]     HCR: responde a una peticion, sin entrar a SSH
   vps-probe watch [LISTA ESTADO REGISTRO]
                                       vigilante (cada minuto desde cron): levanta los servicios
                                       caidos y reinicia los que dejan de responder
 Opcion: --host IP (por defecto 127.0.0.1). Sale con 0 si pasa; si no, imprime el motivo.
 """
+import base64
 import os
+import random
 import socket
+import ssl
 import struct
+import subprocess
 import sys
 import time
 
@@ -5405,7 +2109,6 @@ def p_ws(port):
 
 
 def tls_wrap(s):
-    import ssl                       # lo pesado se carga solo si hace falta: el vigilante corre cada minuto
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -5469,36 +2172,15 @@ def p_socks5(port, target):
     return "SOCKS5 %s -> %s" % (target, b)
 
 
-def clave_ws():
-    import binascii
-    return binascii.b2a_base64(os.urandom(16)).strip()
-
-
-def azar(a, b):
-    return a + int.from_bytes(os.urandom(4), "big") % (b - a + 1)
-
-
 def p_v2ws(port, path):
     s = connect(port)
-    key = clave_ws()
+    key = base64.b64encode(os.urandom(16))
     s.sendall(b"GET " + path.encode() + b" HTTP/1.1\r\nHost: vpspanel.probe\r\nUpgrade: websocket\r\n"
               b"Connection: Upgrade\r\nSec-WebSocket-Key: " + key + b"\r\nSec-WebSocket-Version: 13\r\n\r\n")
     st = recv_head(s)
     if not status_ok(st, ("101",)):
         raise Fail("el path %s no acepta WebSocket: %s" % (path, st))
     return "WebSocket %s -> %s" % (path, st)
-
-
-def p_v2wss(port, path):
-    s = tls_wrap(connect(port))
-    key = clave_ws()
-    s.sendall(b"GET " + path.encode() + b" HTTP/1.1\r\nHost: vpspanel.probe\r\nUpgrade: websocket\r\n"
-              b"Connection: Upgrade\r\nSec-WebSocket-Key: " + key + b"\r\nSec-WebSocket-Version: 13\r\n\r\n")
-    st = recv_head(s)
-    tls_close(s)
-    if not status_ok(st, ("101",)):
-        raise Fail("el path %s no acepta WebSocket por TLS: %s" % (path, st))
-    return "TLS + WebSocket %s -> %s" % (path, st)
 
 
 def recv_exact(s, n):
@@ -5517,7 +2199,7 @@ def p_udpgw(port):
     u.settimeout(TIMEOUT)
     uport = u.getsockname()[1]
     t = connect(port)
-    data = b"vpspanel-udpgw-%d" % azar(1000, 9999)
+    data = b"vpspanel-udpgw-%d" % random.randint(1000, 9999)
     body = struct.pack("<BH", 0, 7) + socket.inet_aton("127.0.0.1") + struct.pack(">H", uport) + data
     t.sendall(struct.pack("<H", len(body)) + body)
     try:
@@ -5538,8 +2220,8 @@ def p_udpgw(port):
 
 
 def p_dns(port, domain):
-    qid = azar(1, 65535)
-    name = "p%d.%s" % (azar(10000, 99999), domain.strip("."))
+    qid = random.randint(1, 65535)
+    name = "p%d.%s" % (random.randint(10000, 99999), domain.strip("."))
     q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
     for label in name.split("."):
         q += bytes([len(label)]) + label.encode()
@@ -5634,68 +2316,9 @@ def p_wg(port, iface="wg0"):
     return "interfaz %s activa" % iface
 
 
-# HCR: cada peticion va en su propia conexion. Cabecera de 62 bytes (orden, version, sesion, clave, numero y largo) y
-# respuesta de 14 (estado, version, numero y largo) + datos, ofuscados con SHA-256.
-def hcr_pide(port, tls, orden, ses, clave=b"\0" * 32):
-    def lee(n):
-        b = b""
-        while len(b) < n:
-            c = s.recv(n - len(b))
-            if not c:
-                raise Fail("HCR cerro la conexion sin responder")
-            b += c
-        return b
-    s = connect(port)
-    if tls:
-        s = tls_wrap(s)
-    s.sendall(struct.pack(">BB16s32sQI", orden, 1, ses, clave, 0, 0))
-    try:
-        est, ver, num, n = struct.unpack(">BBQI", lee(14))
-        if ver != 1 or est > 4 or n > 1 << 20:
-            raise Fail("respuesta que no es de HCR")
-        d = lee(n)
-    except socket.timeout:
-        raise Fail("HCR no responde")
-    s.close()
-    if d:
-        from hashlib import sha256
-        k = b"".join(sha256(ses + struct.pack(">BQBI", orden, num, 1, i)).digest() for i in range((n + 31) // 32))
-        d = bytes(a ^ b for a, b in zip(d, k))
-    return est, d
-
-
-def hcr_modos(modo):
-    return {"plain": (0,), "tls": (1,)}.get(modo, (0, 1))
-
-
-def p_hcrping(port, modo="auto"):
-    for tls in hcr_modos(modo):
-        hcr_pide(port, tls, 6, os.urandom(16), os.urandom(32))       # sesion que no existe: contesta con un error
-    return "HCR responde"
-
-
-def p_hcr(port, modo="auto"):
-    for tls in hcr_modos(modo):
-        b = b""
-        ses = os.urandom(16)
-        est, d = hcr_pide(port, tls, 1, ses)
-        if est == 4 and d.startswith(b"INVALID"):
-            continue                 # un servidor mas nuevo que pide otra forma de crear la sesion: responde, y eso basta
-        if est or len(d) < 32:
-            raise Fail("HCR no pudo abrir la sesion SSH: %s" % (d[:40].decode("latin1", "replace") or "estado %d" % est))
-        clave, fin = d[:32], time.time() + TIMEOUT
-        while b"SSH-" not in b:
-            est, b = hcr_pide(port, tls, 3, ses, clave)
-            if est > 2 or time.time() > fin:
-                raise Fail("HCR abre la sesion, pero no llega el banner SSH (el destino no responde)")
-        b = b[b.index(b"SSH-"):].split(b"\n")[0].strip()
-        hcr_pide(port, tls, 5, ses, clave)
-    return "HCR%s -> %s" % ({"plain": "", "tls": " con TLS"}.get(modo, " sin TLS y con TLS"), b.decode("latin1", "replace") or "responde")
-
-
 MODES = {"banner": p_banner, "ws": p_ws, "tls": p_tls, "connect": p_connect, "socks5": p_socks5,
-         "v2ws": p_v2ws, "v2wss": p_v2wss, "udpgw": p_udpgw, "dns": p_dns, "ovpn": p_ovpn, "http": p_http, "tcp": p_tcp,
-         "hello": p_hello, "tlshello": p_tlshello, "udp": p_udp, "wg": p_wg, "hcr": p_hcr, "hcrping": p_hcrping}
+         "v2ws": p_v2ws, "udpgw": p_udpgw, "dns": p_dns, "ovpn": p_ovpn, "http": p_http, "tcp": p_tcp,
+         "hello": p_hello, "tlshello": p_tlshello, "udp": p_udp, "wg": p_wg}
 
 
 # ------------------------------ Vigilante -------------------------------------
@@ -5706,7 +2329,6 @@ FAILS = 3            # pruebas fallidas seguidas antes de reiniciar
 COOLDOWN = 600       # entre reinicios de un servicio que no responde (se alarga si se repite)
 RECOVER = 300        # entre intentos de levantar un servicio caido (se alarga si se repite)
 GRACE = 90           # un servicio recien arrancado todavia no se prueba
-NETOPT = "/usr/local/bin/vps-netopt"
 
 
 def note(path, msg):
@@ -5731,7 +2353,6 @@ def note(path, msg):
 
 
 def systemctl(*args):
-    import subprocess
     try:
         return subprocess.run(["systemctl"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               universal_newlines=True, timeout=30).stdout
@@ -5752,7 +2373,7 @@ def unit_states(units):
 def run_probe(entry):
     unit, mode, port, extra = entry
     try:
-        args = [extra] if extra and mode in ("v2ws", "v2wss", "dns", "ovpn", "wg", "hcrping") else []
+        args = [extra] if extra and mode in ("v2ws", "dns", "ovpn", "wg") else []
         MODES[mode](port, *args)
         return None
     except Fail as e:
@@ -5765,7 +2386,7 @@ def watch(health=HEALTH, state=STATE, wlog=WLOG):
     global TIMEOUT
     import fcntl
     import json
-    import threading
+    from concurrent.futures import ThreadPoolExecutor
     TIMEOUT = min(TIMEOUT, 6)
     entries = []
     try:
@@ -5799,12 +2420,6 @@ def watch(health=HEALTH, state=STATE, wlog=WLOG):
         busy = os.getloadavg()[0] > 4 * (os.cpu_count() or 1)
     except OSError:
         busy = False
-    if any(e[1] == "hcrping" for e in entries) and os.path.exists(NETOPT):
-        import subprocess                                    # la red se reconfiguro (DHCP): vuelve a poner la ventana inicial
-        try:
-            subprocess.run([NETOPT, "iw"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-        except (OSError, subprocess.SubprocessError):
-            pass
     todo = []
     for e in entries:
         unit = e[0]
@@ -5835,13 +2450,11 @@ def watch(health=HEALTH, state=STATE, wlog=WLOG):
             m["starts"] = 0
             continue
         todo.append(e)
-    why_of = {}
-    hilos = [threading.Thread(target=lambda e=e: why_of.__setitem__(e, run_probe(e))) for e in todo]
-    for h in hilos:
-        h.start()
-    for h in hilos:
-        h.join()
-    for (unit, mode, port, extra), why in [(e, why_of.get(e, "la prueba no termino")) for e in todo]:
+    results = []
+    if todo:
+        with ThreadPoolExecutor(max_workers=len(todo)) as pool:
+            results = list(zip(todo, pool.map(run_probe, todo)))
+    for (unit, mode, port, extra), why in results:
         m = memo[unit]
         if why is None:
             if m.get("restarts"):
@@ -5910,8 +2523,6 @@ install_firewall() {   # vps-fw y el servicio que reaplica las reglas al arranca
 #   vps-fw apply            abre los puertos de /etc/vpspanel/fw.ports y el NAT de fw.nat
 #   vps-fw clear            quita todas las reglas del panel
 #   vps-fw udpclean PUERTO  quita las reglas que deja UDP Custom (no las borra al detenerse)
-#   vps-fw udpfin           lo llama systemd al cerrarse UDP Custom: si se rompe 3 veces en 10 minutos, sigue sin el acelerador
-# Las reglas se cambian de una sola vez con iptables-restore: el puerto nunca queda cerrado entre quitarlas y ponerlas.
 BASE=/etc/vpspanel
 TAG=vpspanel
 STATE=/run/vpspanel/fw.state     # huella de las reglas aplicadas (se borra al reiniciar el VPS)
@@ -5937,72 +2548,31 @@ huella() {   # puertos y NAT pedidos + las reglas actuales de las cadenas que us
   {
     cat "$BASE/fw.ports" "$BASE/fw.nat" "$0" 2>/dev/null
     echo "$DEV"
-    iptables-save; ip6tables-save
-  } 2>/dev/null | awk '/^[*]/ { t = $0; next }
-                       /^-A / { if ($2 == "INPUT" || $2 == "FORWARD" || (t == "*nat" && $2 == "POSTROUTING")) print t, $0; next }
-                       /^:/ { if ($1 == ":INPUT" || $1 == ":FORWARD") print t, $1, $2; next }
-                       !/^(#|COMMIT)/' | sha256sum
-}
-
-plan() {   # iptables|ip6tables  ->  lo que hay que quitar y poner, en el formato de iptables-restore
-  local t viejas sub p pr
-  viejas=$("$1-save" 2>/dev/null | awk -v tag="--comment $TAG " '/^[*]/ { t = substr($0, 2) }
-             /^-A / && index($0 " ", tag) { sub(/^-A /, "-D "); print t, $0 }')
-  for t in filter nat mangle; do
-    [[ $t == filter || $1 == iptables ]] || continue
-    echo "*$t"
-    sed -n "s/^$t //p" <<< "$viejas"
-    if [[ $t == filter && -s $BASE/fw.ports ]]; then
-      while IFS=/ read -r p pr; do
-        [[ $p =~ ^[0-9]+$ && $pr =~ ^(tcp|udp)$ ]] || continue
-        echo "-I INPUT -p $pr -m $pr --dport $p -m comment --comment $TAG -j ACCEPT"
-      done < "$BASE/fw.ports"
-    fi
-    if [[ $1 == iptables && -s $BASE/fw.nat ]]; then
-      while read -r sub; do
-        [[ $sub =~ ^[0-9./]+$ ]] || continue
-        case $t in
-          filter) echo "-I FORWARD -s $sub -m comment --comment $TAG -j ACCEPT"
-                  echo "-I FORWARD -d $sub -m state --state RELATED,ESTABLISHED -m comment --comment $TAG -j ACCEPT" ;;
-          nat)    echo "-A POSTROUTING -s $sub ${DEV:+-o $DEV }-m comment --comment $TAG -j MASQUERADE" ;;
-          mangle) # tamano maximo de segmento segun la ruta: evita paginas que no cargan en redes moviles (MTU bajo)
-                  for p in -s -d; do
-                    echo "-A FORWARD $p $sub -p tcp --tcp-flags SYN,RST SYN -m comment --comment $TAG -j TCPMSS --clamp-mss-to-pmtu"
-                  done ;;
-        esac
-      done < "$BASE/fw.nat"
-    fi
-    echo COMMIT
-  done | awk '/^[*]/ { cab = $0; n = 0; next } /^COMMIT/ { if (n) print; next } { if (!n++) print cab; print }'   # sin tablas vacias
+    iptables -w -S INPUT; ip6tables -w -S INPUT
+    iptables -w -S FORWARD; iptables -w -t nat -S POSTROUTING; iptables -w -t mangle -S FORWARD
+  } 2>/dev/null | sha256sum
 }
 
 reglas() {   # quita y vuelve a poner las reglas del panel, al principio de las cadenas
-  local ipt pl
+  local ipt p pr sub
+  clear_rules
   for ipt in iptables ip6tables; do
     command -v $ipt >/dev/null 2>&1 || continue
     $ipt -w -S INPUT >/dev/null 2>&1 || continue
-    pl=$(plan $ipt)
-    [[ -z $pl ]] || $ipt-restore -w --noflush <<< "$pl" >/dev/null 2>&1 || una_a_una $ipt
-  done
-}
-
-una_a_una() {   # iptables|ip6tables  ->  lo mismo sin iptables-restore (version antigua, o un modulo que falta)
-  local ipt=$1 p pr sub
-  del_tagged $ipt filter INPUT; del_tagged $ipt filter FORWARD
-  del_tagged $ipt nat POSTROUTING; del_tagged $ipt mangle FORWARD
-  if [[ -s $BASE/fw.ports ]]; then
+    [[ -s $BASE/fw.ports ]] || continue
     while IFS=/ read -r p pr; do
       [[ $p =~ ^[0-9]+$ && $pr =~ ^(tcp|udp)$ ]] || continue
       $ipt -w -I INPUT -p "$pr" -m "$pr" --dport "$p" -m comment --comment $TAG -j ACCEPT 2>/dev/null \
         || $ipt -w -I INPUT -p "$pr" -m "$pr" --dport "$p" -j ACCEPT
     done < "$BASE/fw.ports"
-  fi
-  if [[ $ipt == iptables && -s $BASE/fw.nat ]]; then
+  done
+  if [[ -s $BASE/fw.nat ]] && command -v iptables >/dev/null 2>&1; then
     while read -r sub; do
       [[ $sub =~ ^[0-9./]+$ ]] || continue
       iptables -w -t nat -A POSTROUTING -s "$sub" ${DEV:+-o "$DEV"} -m comment --comment $TAG -j MASQUERADE
       iptables -w -I FORWARD -s "$sub" -m comment --comment $TAG -j ACCEPT
       iptables -w -I FORWARD -d "$sub" -m state --state RELATED,ESTABLISHED -m comment --comment $TAG -j ACCEPT
+      # tamano maximo de segmento segun la ruta: evita paginas que no cargan en redes moviles (MTU bajo)
       for p in -s -d; do
         iptables -w -t mangle -A FORWARD "$p" "$sub" -p tcp --tcp-flags SYN,RST SYN \
           -m comment --comment $TAG -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null
@@ -6061,23 +2631,10 @@ udpclean() {   # puerto
   return 0
 }
 
-udpfin() {   # EXIT_CODE y EXIT_STATUS los pone systemd; detenerlo o reiniciarlo no cuenta, ni quedarse sin puerto o sin RAM
-  local f=/run/vpspanel/udp.fin t
-  case ${EXIT_CODE:-}-${EXIT_STATUS:-} in
-    exited-2|killed-SEGV|killed-ABRT|killed-BUS|killed-ILL|killed-FPE|killed-TRAP|dumped-*) ;;
-    *) return 0 ;;
-  esac
-  mkdir -p /run/vpspanel; t=$(date +%s); echo "$t" >> "$f"
-  (( $(awk -v t="$t" '$1 > t - 600' "$f" | wc -l) >= 3 )) || return 0
-  rm -f "$f"; touch "$BASE/motor.off.udp"
-  echo "$(date '+%F %T') udp-custom se rompio 3 veces en 10 minutos: sigue sin el acelerador (REPARAR lo vuelve a activar)" >> /var/log/vpspanel/watchdog.log
-}
-
 case ${1:-} in
   apply)    apply ;;
   clear)    clear_rules; rm -f "$STATE" ;;
   udpclean) udpclean "${2:-}" ;;
-  udpfin)   udpfin ;;
   *) echo "uso: vps-fw apply|clear|udpclean PUERTO"; exit 1 ;;
 esac
 EOF
@@ -6120,24 +2677,22 @@ P=$(ps -eo user=,pid=,etimes=,comm= 2>/dev/null)
 # OpenSSH: el proceso de cada sesion corre como el usuario.
 awk '($4=="sshd" || $4=="sshd-session") && $1!="root" && $1!="sshd" {print $1, $2, $3}' <<< "$P"
 # Dropbear: las sesiones de solo tunel siguen como root; el usuario sale del journal
-# ("dropbear[PID]: ... auth succeeded for 'usuario'"; con el programa anterior, "[PID] ..." dentro del
-# mensaje). Solo se leen las lineas nuevas desde la ultima vez
+# ("[PID] ... auth succeeded for 'usuario'"). Solo se leen las lineas nuevas desde la ultima vez
 # (cursor del journal); las sesiones vivas se recuerdan en $R y se comprueba que cada PID siga
 # siendo el mismo proceso (momento de inicio en /proc/PID/stat).
 D=$(awk '$4=="dropbear" {print $2, $3}' <<< "$P")
 [[ -n $D ]] || exit 0
 M=/dev/null N=/dev/null CF=/dev/null C=
-J='-u vps-dropbear -u vps-wsepro -u vps-ws -u vps-socks -u vps-stunnel -u vps-hcrssh'      # quien lanza Dropbear en este VPS
 if { [[ -d $R ]] || mkdir -m 700 "$R" || [[ -d $R ]]; } 2>/dev/null && { exec 9>> "$R/sessions.lock"; } 2>/dev/null; then
   flock -w 20 9
   M=$R/dropbear.map N=$R/dropbear.new CF=$R/dropbear.cursor
   [[ -s $CF ]] && read -r C < "$CF"
 fi
 if [[ -n $C ]]; then
-  L=$(journalctl -q $J --after-cursor="$C" --show-cursor -o short 2>/dev/null) || C=
+  L=$(journalctl -q -u vps-dropbear --after-cursor="$C" --show-cursor -o cat 2>/dev/null) || C=
 fi
 # primera vez (o cursor ilegible: journal borrado o rotado): se revisan los ultimos 3 dias
-[[ -n $C ]] || L=$(journalctl -q $J --since "-3 days" --show-cursor -o short 2>/dev/null)
+[[ -n $C ]] || L=$(journalctl -q -u vps-dropbear --since "-3 days" --show-cursor -o cat 2>/dev/null)
 awk -v live="$D" -v map="$M" -v new="$N" -v cf="$CF" '
   function inicio(p,   f, l, a) {          # momento de inicio del proceso (campo 22 de /proc/PID/stat)
     f = "/proc/" p "/stat"; l = ""
@@ -6150,9 +2705,8 @@ awk -v live="$D" -v map="$M" -v new="$N" -v cf="$CF" '
     close(map)
   }
   /^-- cursor: / { c = substr($0, 12); next }
-  / [^ ]+\[[0-9]+\]: .*auth succeeded for \047[^\047]+\047/ {
-    match($0, /\[[0-9]+\]: /); p = substr($0, RSTART + 1, RLENGTH - 4); u = substr($0, RSTART + RLENGTH)
-    if (match(u, /^\[[0-9]+\] /)) p = substr(u, 2, RLENGTH - 3)       # -E: el PID de la sesion va dentro del mensaje
+  /^\[[0-9]+\] .*auth succeeded for \047[^\047]+\047/ {
+    p = $1; gsub(/[^0-9]/, "", p)
     if (!(p in age)) next
     u = $0; sub(/^.*auth succeeded for \047/, "", u); sub(/\047.*$/, "", u)
     usr[p] = u; ini[p] = inicio(p)
@@ -6171,7 +2725,6 @@ EOF
 # tarda hasta 90-120 s en cerrarse y la nueva no debe cortarse mientras tanto.
 DB=/etc/vpspanel/users.db
 GRACE=130
-[[ -e /etc/systemd/system/vps-hcr.service ]] && GRACE=170        # HCR guarda hasta 150 s la sesion de un movil que se fue
 export LC_ALL=C
 [[ -s $DB ]] || exit 0
 grep -qE '\|[0-9]*[1-9][0-9]*$' "$DB" || exit 0                  # nadie tiene limite
@@ -6222,20 +2775,10 @@ if [[ -s $PX ]]; then
     rewrite "$PX" awk -F'|' -v u="$u" '$1 != u'
   done < "$PX"
 fi
-# V2Ray: iguala su lista con la del panel (cuentas creadas por fuera, vencidas...) si alguna cambio o si empezo otro dia
-v2_iguala() {
-  local m=/run/vpspanel/v2.sync d=/run/vpspanel/v2.dia visto=''
-  [[ -f $V2CFG && -x /usr/local/bin/vps-v2user ]] || return 0
-  { read -r visto < "$d"; } 2>/dev/null
-  [[ -f $m && ! $V2CFG -nt $m && ! $V2DB -nt $m && $visto == "$today" ]] && return 0
-  exec 9>&-                                                  # vps-v2user toma el mismo candado
-  /usr/local/bin/vps-v2user iguala 2>&1 | logger -t vpspanel
-  { [[ -d /run/vpspanel ]] || mkdir -m 700 /run/vpspanel; echo "$today" > "$d"; } 2>/dev/null
-}
-[[ ${1:-} == --auto && -f $BASE/autodel.off ]] && { v2_iguala; exit 0; }      # las vencidas quedan bloqueadas, sin borrarse
+[[ ${1:-} == --auto && -f $BASE/autodel.off ]] && exit 0
 if [[ -s $DB ]]; then
   S=''
-  while IFS='|' read -r u p e l || [[ -n $u ]]; do
+  while IFS='|' read -r u p e l; do
     [[ $u =~ ^[a-z_][a-z0-9_-]*$ ]] && vencida "$e" || continue
     if ! normal "$u"; then logger -t vpspanel "no se elimina $u: es una cuenta del sistema"; continue; fi
     usermod -L "$u" >/dev/null 2>&1                           # nadie mas entra con esa cuenta
@@ -6251,270 +2794,24 @@ if [[ -s $DB ]]; then
     fi
   done < "$DB"
 fi
-if [[ -s $V2DB ]] && awk -F'|' -v h="$today" '$3 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\r?$/ && substr($3, 1, 10) <= h { v = 1 } END { exit !v }' "$V2DB"; then
-  exec 9>&-                                                  # vps-v2user toma el mismo candado
-  while IFS='|' read -r n id e || [[ -n $n ]]; do
-    [[ -n $n ]] && vencida "${e%$'\r'}" || continue
-    if [[ -f $V2CFG ]]; then /usr/local/bin/vps-v2user borra "$n" >/dev/null 2>&1        # sin reiniciar: no corta a los demas
-    else rewrite "$V2DB" awk -F'|' -v n="$n" '$1 != n'; fi &&
+if [[ -s $V2DB && -f $V2CFG ]]; then
+  changed=0
+  while IFS='|' read -r n id e; do
+    [[ $n =~ ^[a-z_][a-z0-9_-]*$ ]] && vencida "$e" || continue
+    t=$(mktemp)
+    if jq --arg em "$n" '.inbounds[0].settings.clients |= map(select(.email != $em))' "$V2CFG" > "$t"; then
+      cat "$t" > "$V2CFG"                                    # cat: conserva permisos (V2Ray corre como nobody)
+      rewrite "$V2DB" awk -F'|' -v n="$n" '$1 != n'
       logger -t vpspanel "cuenta V2Ray vencida eliminada: $n (vencia $e)"
-  done < <(cat "$V2DB")
+      changed=1
+    fi
+    rm -f "$t"
+  done < "$V2DB"
+  (( changed )) && systemctl restart v2ray
 fi
-v2_iguala
 exit 0
 EOF
 
-  helper_put vps-v2user <<'EOF' || rc=1
-#!/usr/bin/env python3
-"""vps-v2user: cuentas de V2Ray de VPS PANEL. Cambia v2ray.db, config.json y el V2Ray en marcha a la vez (nadie se
-desconecta) y con el mismo candado que el panel y vps-cleanup.
-
-  vps-v2user iguala                      pone de acuerdo v2ray.db y config.json (ver v2_sync en el panel)
-  vps-v2user crea NOMBRE UUID FECHA      cuenta nueva
-  vps-v2user borra NOMBRE                la quita de todas partes
-  vps-v2user renueva NOMBRE FECHA        cambia su vencimiento (y V2Ray la vuelve a aceptar si estaba vencida)
-  vps-v2user clientes                    las cuentas vigentes, en JSON (para escribir config.json de nuevo)
-  vps-v2user alta NOMBRE UUID | baja NOMBRE     solo en el V2Ray en marcha (0 si V2Ray lo confirmo)
-
-Las lineas de v2ray.db que no se entienden se conservan tal cual."""
-import fcntl
-import json
-import os
-import re
-import sys
-import tempfile
-import time
-
-BASE = os.environ.get("VPSPANEL_BASE", "/etc/vpspanel")
-DB = BASE + "/v2ray.db"
-LOCK = BASE + "/cleanup.lock"
-CFG = os.environ.get("VPS_V2CFG", "/usr/local/etc/v2ray/config.json")
-MARK = os.environ.get("VPSPANEL_RUN", "/run/vpspanel") + "/v2.sync"
-SOCK = "/run/v2ray/api.sock"
-CMD = "v2ray.core.app.proxyman.command."
-FECHA = re.compile(r"\d{4}-\d\d-\d\d$")
-
-
-# ---- V2Ray en marcha (gRPC por el socket de su API) ----
-def campo(n, dato):                     # campo de longitud variable de protobuf
-    if isinstance(dato, str):
-        dato = dato.encode()
-    out, k = bytes([n << 3 | 2]), len(dato)
-    while k > 127:
-        out += bytes([k & 127 | 128])
-        k >>= 7
-    return out + bytes([k]) + dato
-
-
-def tipo(nombre, dato):
-    return campo(1, "types.v2fly.org/" + nombre) + campo(2, dato)
-
-
-def en_marcha(op):
-    import subprocess
-    if not os.path.exists(SOCK):
-        return False
-    m = campo(1, "vmess") + campo(2, op)
-    r = subprocess.run(["curl", "-sS", "-m", "5", "--unix-socket", SOCK, "--http2-prior-knowledge", "-D", "-", "-o", "/dev/null",
-                        "-H", "content-type: application/grpc", "-H", "te: trailers", "--data-binary", "@-",
-                        "http://localhost/" + CMD + "HandlerService/AlterInbound"],
-                       input=b"\0" + len(m).to_bytes(4, "big") + m, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    return b"grpc-status: 0" in r.stdout
-
-
-def alta(nombre, uuid):
-    cuenta = tipo("v2ray.core.proxy.vmess.Account", campo(1, uuid))
-    return en_marcha(tipo(CMD + "AddUserOperation", campo(1, campo(2, nombre) + campo(3, cuenta))))
-
-
-def baja(nombre):
-    return en_marcha(tipo(CMD + "RemoveUserOperation", campo(1, nombre)))
-
-
-# ---- Las dos listas ----
-def leer_db():
-    try:
-        with open(DB, encoding="utf-8", errors="surrogateescape") as f:
-            return [l.rstrip("\r") for l in f.read().split("\n") if l.strip()]
-    except FileNotFoundError:
-        return []
-
-
-def escribir(ruta, texto, modo=None):   # de una sola vez: un corte nunca la deja a medias (V2Ray corre como nobody: mismo dueno y permisos)
-    ruta = os.path.realpath(ruta)
-    fd, t = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(ruta))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.write(texto)
-            f.flush()
-            os.fsync(f.fileno())
-        if modo is None:
-            st = os.stat(ruta)
-            os.chown(t, st.st_uid, st.st_gid)
-            modo = st.st_mode & 0o7777
-        os.chmod(t, modo)
-        os.replace(t, ruta)
-    except BaseException:
-        os.unlink(t)
-        raise
-
-
-def nombre_libre(quiere, uuid, usados):
-    n = re.sub(r"[^a-z0-9_-]", "", quiere.lower().split("@")[0])[:28]
-    if not re.match(r"[a-z_][a-z0-9_-]{2,}$", n):
-        n = "v2-" + re.sub(r"[^a-z0-9]", "", uuid.lower())[:6]
-    base, k = n, 2
-    while n in usados:
-        n = "%s-%d" % (base[:27], k)
-        k += 1
-    return n
-
-
-def marcar(inicio):                      # revisado: hasta que cambie alguno de los dos archivos no hay nada que hacer
-    try:
-        os.makedirs(os.path.dirname(MARK), mode=0o700, exist_ok=True)
-        open(MARK, "a").close()
-        t = max([inicio] + [os.stat(f).st_mtime for f in (CFG, DB) if os.path.exists(f)])
-        os.utime(MARK, (t, t))
-    except OSError:
-        pass
-
-
-def iguala(crea=None, borra=None, renueva=None):
-    with open(LOCK, "a") as candado:
-        fcntl.flock(candado, fcntl.LOCK_EX)
-        inicio = time.time()
-        try:
-            with open(CFG, encoding="utf-8") as f:
-                cfg = json.load(f)
-        except FileNotFoundError:                # V2Ray desinstalado: solo cambia la lista del panel
-            cfg = {"inbounds": [{"protocol": "vmess"}]}
-        except ValueError:
-            print("config.json no es JSON valido: no se toca")
-            marcar(inicio)
-            return 1
-        entrada = [i for i in cfg.get("inbounds") or [] if i.get("protocol") == "vmess"]
-        if not entrada:
-            print("config.json no tiene una entrada vmess: no se toca")
-            marcar(inicio)
-            return 1 if crea or borra or renueva else 0
-        ajustes = entrada[0].setdefault("settings", {})
-        clientes = [c for c in ajustes.get("clients") or [] if isinstance(c, dict)]
-        lineas = leer_db()
-        db = {}                                  # nombre -> [uuid, fecha, numero de linea]
-        for i, l in enumerate(lineas):
-            p = l.split("|")
-            if len(p) >= 2 and p[0] and p[1]:
-                db.setdefault(p[0], [p[1], p[2] if len(p) > 2 else "-", i])
-        if crea:
-            if crea[0] in db or any(c.get("email") == crea[0] for c in clientes):
-                print("ya existe: " + crea[0])
-                return 1
-            db[crea[0]] = [crea[1], crea[2], len(lineas)]
-            lineas.append("|".join(crea))
-        if renueva:
-            if renueva[0] not in db:
-                print("no existe: " + renueva[0])
-                return 1
-            v = db[renueva[0]]
-            p = (lineas[v[2]].split("|") + [""])[:3]
-            p[2] = v[1] = renueva[1]
-            lineas[v[2]] = "|".join(p)
-        # la misma cuenta se reconoce por su uuid; el nombre dentro de V2Ray (email) puede ser otro y no se toca
-        id_de = lambda c: str(c.get("id", "")).lower()
-        correo = lambda c: str(c.get("email") or "")
-        dueno = {v[0].lower(): n for n, v in db.items()}
-        for c in clientes:
-            n = correo(c)
-            if id_de(c) in dueno or not id_de(c):
-                continue
-            if borra and n == borra:
-                continue
-            n = nombre_libre(n, id_de(c), db)                      # creada fuera del panel: entra en la lista
-            db[n] = [str(c["id"]), "-", len(lineas)]
-            lineas.append("%s|%s|-" % (n, c["id"]))
-            print("estaba en V2Ray y no en el panel: " + n)
-            dueno[id_de(c)] = n
-        hoy = time.strftime("%Y-%m-%d", time.gmtime())
-        fuera = {n for n, v in db.items() if FECHA.match(v[1]) and v[1] <= hoy}         # vencidas
-        if borra:
-            fuera.add(borra)
-            if borra in db:
-                lineas[db[borra][2]] = None
-        quedan, altas, reinicia = [], [], False
-        for c in clientes:
-            n = dueno.get(id_de(c))
-            if n in fuera or (borra and correo(c) == borra):
-                print("fuera de V2Ray: " + (n or correo(c)))
-                if not (correo(c) and baja(correo(c))):
-                    reinicia = True              # sin nombre, o V2Ray no lo confirmo: se quita al reiniciar
-                continue
-            if not correo(c) and n:
-                c = dict(c, email=n)             # con nombre se podra quitar sin reiniciar
-            quedan.append(c)
-        hay = {id_de(c) for c in quedan}
-        for n in [x[0] for x in (crea, renueva) if x]:             # solo la que se crea o se renueva: nada vuelve a entrar solo
-            u = db[n][0]
-            if n not in fuera and u.lower() not in hay:
-                quedan.append({"id": u, "alterId": 0, "email": n})
-                altas.append((n, u))
-                print("alta en V2Ray: " + n)
-        texto = "".join(l + "\n" for l in lineas if l is not None)
-        if os.path.exists(CFG) and quedan != ajustes.get("clients"):
-            ajustes["clients"] = quedan
-            escribir(CFG, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
-        try:
-            with open(DB, encoding="utf-8", errors="surrogateescape", newline="") as f:
-                igual = f.read() == texto
-        except FileNotFoundError:
-            igual = False
-        if not igual:                            # la base al final: si algo fallo antes, la proxima vez se vuelve a igualar
-            escribir(DB, texto, 0o600)
-        if reinicia or not all([alta(n, u) for n, u in altas]):
-            os.system("systemctl try-restart v2ray")
-        marcar(inicio)
-    return 0
-
-
-def clientes():
-    # cuentas vigentes de v2ray.db para escribir la configuracion de nuevo; cada una conserva su nombre dentro de V2Ray
-    try:
-        with open(CFG, encoding="utf-8") as f:
-            entrada = [i for i in json.load(f)["inbounds"] if i.get("protocol") == "vmess"][0]
-            de = {str(c.get("id", "")).lower(): c for c in entrada["settings"]["clients"]}
-    except (OSError, ValueError, LookupError, AttributeError, TypeError):
-        de = {}
-    hoy, out, vistos = time.strftime("%Y-%m-%d", time.gmtime()), [], set()
-    for p in (l.split("|") for l in leer_db()):
-        if len(p) < 2 or not p[0] or not p[1] or p[1].lower() in vistos or (len(p) > 2 and FECHA.match(p[2]) and p[2] <= hoy):
-            continue
-        vistos.add(p[1].lower())
-        out.append({"id": p[1], "alterId": 0, "email": str(de.get(p[1].lower(), {}).get("email") or p[0])})
-    print(",".join(json.dumps(c, ensure_ascii=False, separators=(",", ":")) for c in out))
-    return 0
-
-
-def main(a):
-    if a == ["iguala"]:
-        return iguala()
-    if a == ["clientes"]:
-        return clientes()
-    if len(a) == 4 and a[0] == "crea":
-        return iguala(crea=a[1:])
-    if len(a) == 2 and a[0] == "borra":
-        return iguala(borra=a[1])
-    if len(a) == 3 and a[0] == "renueva":
-        return iguala(renueva=a[1:])
-    if len(a) == 3 and a[0] == "alta":
-        return 0 if alta(a[1], a[2]) else 1
-    if len(a) == 2 and a[0] == "baja":
-        return 0 if baja(a[1]) else 1
-    print(__doc__)
-    return 2
-
-
-sys.exit(main(sys.argv[1:]))
-EOF
   cat > /etc/cron.d/vpspanel <<'EOF'
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -6615,7 +2912,6 @@ proxy_refresh() {
   fage=$(( $(date +%s) - fm ))
   for par in vps-ws:vps-ws vps-socks:vps-socks vps-wsepro:vps-wsepro vps-sslws:vps-stunnel; do
     u=${par%%:*}; r=${par#*:}                    # r: la unidad que se reinicia (SSL: stunnel arrastra a vps-sslws)
-    grep -q "^ExecStart=$MOTOR " "/etc/systemd/system/$u.service" 2>/dev/null && continue       # no usa ese archivo
     systemctl is-active --quiet "$u" 2>/dev/null || continue
     pid=$(systemctl show -p MainPID "$u" 2>/dev/null | cut -d= -f2)
     [[ $pid =~ ^[1-9][0-9]*$ ]] || continue
@@ -6638,22 +2934,9 @@ ssl_tune() {
 }
 squid_tune() {
   local f=/etc/squid/squid.conf
-  grep -q '^# VPS PANEL' "$f" 2>/dev/null && ! grep -q '^pinger_enable' "$f" || return 1
-  grep -q '^client_lifetime' "$f" || printf '%s\n' 'client_lifetime 7 days' 'max_filedescriptors 65535' >> "$f"
-  squid_ligero >> "$f"
+  grep -q '^# VPS PANEL' "$f" 2>/dev/null && ! grep -q '^client_lifetime' "$f" || return 1
+  printf '%s\n' 'client_lifetime 7 days' 'max_filedescriptors 65535' >> "$f"
   squid_dropin
-}
-go_tune() {   # archivo de la unidad, % de RAM  ->  deja en la unidad la linea de go_env que toca (0 si la cambio)
-  local e; e=$(go_env "$2")
-  [[ -n $e && -f $1 ]] && ! grep -qxF "$e" "$1" || return 1
-  sed -i -e '/^Environment=.*GOMEMLIMIT/d' -e "0,/^ExecStart=/s//$e\nExecStart=/" "$1" && systemctl daemon-reload
-}
-ram_new() {   # 0 si la RAM del VPS cambio mas de un 20 % (otro plan) desde que se calcularon los ajustes que dependen de ella
-  local a='' r
-  { read -r a < "$BASE/.ram"; } 2>/dev/null
-  read -r _ r _ < /proc/meminfo
-  [[ $a =~ ^[0-9]+$ && $r =~ ^[0-9]+$ ]] || { echo "$r" > "$BASE/.ram"; return 1; }
-  (( r * 10 > a * 12 || r * 10 < a * 8 ))
 }
 v2ray_tune() {
   local u=/etc/systemd/system/v2ray.service rc=1
@@ -6661,38 +2944,18 @@ v2ray_tune() {
   if grep -qx 'Restart=on-failure' "$u" 2>/dev/null && grep -q '^ExecStart=/usr/local/bin/v2ray ' "$u"; then
     sed -i 's/^Restart=on-failure$/Restart=always/' "$u" && systemctl daemon-reload && rc=0
   fi
-  if [[ -f $u ]] && grep -q '^ExecStart=/usr/local/bin/v2ray ' "$u" && ! grep -q '^RuntimeDirectory=' "$u"; then
-    sed -i 's/^NoNewPrivileges=true$/&\nRuntimeDirectory=v2ray\nRuntimeDirectoryMode=0700/' "$u" && systemctl daemon-reload && rc=0
-  fi
-  go_tune "$u" 35 && rc=0
   return $rc
 }
-ovpn_tune() {   # archivo red opciones...  ->  sin bloqueos al autenticar, mas clientes y colas mas largas
-  local f=$1 net=$2 ver a o rc=1; shift 2
-  grep -q '^# VPS PANEL' "$f" 2>/dev/null || return 1
-  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}'); ver=${ver:-2.4}
-  a=$(ovpn_auth "$ver")
-  if ! grep -q '^txqueuelen' "$f"; then
-    sed -i -e "s/^data-ciphers AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305:AES-128-CBC$/data-ciphers $(ovpn_ciphers)/" \
-      -e "s/^server 10\\.8\\.[0-9.]* 255\\.255\\.255\\.0$/server ${net%/*} $OVPN_MASK/" -e "s/^max-clients 250$/max-clients $(ovpn_max)/" "$f" && rc=0
-  fi
-  if [[ -n ${RAM_NEW:-} ]] && ! grep -qx "max-clients $(ovpn_max)" "$f"; then
-    sed -i -E "s/^max-clients (500|1500|4000)$/max-clients $(ovpn_max)/" "$f"; rc=0
-  fi
-  for o in "$@" 'txqueuelen 1000' "$a"; do
-    [[ $o == fast-io ]] && dpkg --compare-versions "$ver" ge 2.7 && continue
-    [[ -z $o ]] || grep -qx "$o" "$f" || { sed -i "0,/^plugin /s//$o\nplugin /" "$f"; rc=0; }
-  done
-  return $rc
+openvpn_tune() {
+  local f=$OVPN_DIR/server.conf
+  grep -q '^# VPS PANEL' "$f" 2>/dev/null && grep -q '^proto tcp' "$f" && ! grep -qx tcp-nodelay "$f" || return 1
+  sed -i "s/^data-ciphers AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305:AES-128-CBC$/data-ciphers $(ovpn_ciphers)/" "$f"
+  echo tcp-nodelay >> "$f"
 }
-openvpn_tune() { grep -q '^proto tcp' "$OVPN_DIR/server.conf" 2>/dev/null && ovpn_tune "$OVPN_DIR/server.conf" "$OVPN_NET" tcp-nodelay 'tcp-queue-limit 256'; }
-ovpnudp_tune() { ovpn_tune "$OVPN_DIR/server-udp.conf" "$OVPN_UDP_NET" fast-io; }
-slowdns_tune() { go_tune /etc/systemd/system/vps-slowdns.service 25; }
-psiphon_tune() { go_tune /etc/systemd/system/vps-psiphon.service 30; }
 svc_upgrade() {   # aplica los ajustes nuevos y reinicia solo los servicios que cambiaron (si estan activos)
   local k u keep=$LOG
   log_use sistema "Ajustes de los servicios"
-  for k in ssl squid v2ray openvpn ovpnudp slowdns psiphon; do
+  for k in ssl squid v2ray openvpn; do
     proto_installed "$k" || continue
     "${k}_tune" || continue
     u=$(svc_unit "$k")
@@ -6705,49 +2968,14 @@ svc_upgrade() {   # aplica los ajustes nuevos y reinicia solo los servicios que 
 
 helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps-rollback, el cron y el motor de los proxies
   [[ -f $BASE/.prep ]] || return 0
-  local k usa='' v='' m
-  { read -r v < "$BASE/.helpers"; } 2>/dev/null
-  RAM_NEW=''; ram_new && RAM_NEW=1
-  # al dia; salvo que el VPS tenga ahora otra RAM, o que el sistema haya subido de version (otro OpenSSL) y el motor ya
-  # no arranque: entonces se compila de nuevo
-  [[ $v == "$HELPERS_V" && -z $RAM_NEW ]] && { [[ ! -x $MOTOR || -f $BASE/motor.off ]] || motor_ok; } && return 0
-  [[ -n ${IP:-} ]] || init_env
+  [[ $(cat "$BASE/.helpers" 2>/dev/null) == "$HELPERS_V" ]] && return 0
   install_helpers >/dev/null 2>&1
-  grep -q '^IPQoS none' /etc/ssh/sshd_config.d/00-vpspanel.conf 2>/dev/null || cfg_ssh >/dev/null 2>&1
-  for k in dropbear ws socks wsepro ssl badvpn hcr; do proto_installed "$k" && usa+=" $k"; done
-  veil_installed && usa+=" veil"
-  if [[ -n $usa ]]; then
-    [[ $v == 8 ]] && rm -f "$BASE/motor.off"      # la 3.10.0 la ponia sola si su motor fallaba: se prueba el nuevo
-    m=$(stat -c %Y "$MOTOR" 2>/dev/null)
-    if install_motor; then
-      if [[ ! $v =~ ^(9|10)$ || -n $RAM_NEW || $m != "$(stat -c %Y "$MOTOR")" ]]; then     # desde la 4.0.0 los proxies no cambian: ni se reinician
-        info "Aplicando el motor nuevo a los proxies (se reconectan una vez)..."
-        for k in $usa; do
-          if [[ $k == veil ]]; then ( veil_fw_tool; veil_unit; veil_check || { touch "$BASE/motor.off.veil"; veil_unit; } ) >/dev/null 2>&1
-          else apply_proto "$k" >/dev/null 2>&1; fi
-        done
-      fi
-      motor_old_rm
-    else
-      proxy_python && uvloop_install              # antes de proxy_refresh: reinicia una sola vez
-      apt_busy && rm -f "$BASE/.helpers"          # apt ocupado: se intenta la proxima vez
-    fi
-  fi
+  proxy_installed && uvloop_install              # antes de proxy_refresh: reinicia una sola vez
   svc_upgrade
-  if proto_installed udp && [[ $v != 10 || -n $RAM_NEW ]]; then          # desde la 4.1.0 no cambia nada: ni se reinicia
-    [[ $v == "$HELPERS_V" ]] || info "Aplicando las mejoras de UDP Custom (se reconecta una vez)..."
-    apply_proto udp >/dev/null 2>&1
-    [[ -s $UDP_ACEL ]] || ! apt_busy || rm -f "$BASE/.helpers"      # sin compilador y apt ocupado: la proxima vez
-  fi
-  v2_sync
-  fw_sync
+  proto_installed udp && udp_reserve             # solo cambia el kernel: no reinicia nada
+  health_sync
   proxy_refresh
-  read -r _ k _ < /proc/meminfo; echo "$k" > "$BASE/.ram"; RAM_NEW=''
   return 0
-}
-
-motor_old_rm() {   # el motor de la 3.10.0, cuando ya ningun servicio lo usa
-  grep -qs "^ExecStart=$MOTOR_OLD " /etc/systemd/system/vps-*.service || rm -f "$MOTOR_OLD"
 }
 
 ssh_restart() { systemctl restart ssh >> "$LOG" 2>&1 || systemctl restart sshd >> "$LOG" 2>&1; }
@@ -6799,20 +3027,6 @@ ssh_legacy() {   # algoritmos extra con "+" (solo los que esta version de OpenSS
   return 0
 }
 
-# Por cada conexion de un usuario, PAM abria una sesion completa (un systemd --user por usuario, unos 3 MB) y rehacia el
-# mensaje de bienvenida del sistema. Las cuentas de tunel (shell /bin/false) no lo necesitan; las demas siguen igual.
-ssh_pam() {
-  local f=/etc/pam.d/sshd t l='session [success=done default=ignore] pam_succeed_if.so quiet shell = /bin/false # vpspanel'
-  mkdir -p /etc/systemd/system/ssh.service.d && [[ -f /etc/systemd/system/ssh.service.d/vpspanel.conf ]] ||
-    { printf '[Service]\nTasksMax=infinity\n' > /etc/systemd/system/ssh.service.d/vpspanel.conf; systemctl daemon-reload; }
-  [[ -f $f ]] && ! grep -q '# vpspanel$' "$f" && [[ -n $(find /lib /usr/lib -name pam_succeed_if.so 2>/dev/null | head -1) ]] || return 0
-  t=$(mktemp) || return 0
-  awk -v l="$l" '!p && /^[ \t]*(session|@include[ \t]+common-session)/ { print l; p = 1 } { print } END { exit !p }' "$f" > "$t" &&
-    [[ -s $t ]] && cat "$t" > "$f"
-  rm -f "$t"
-  return 0
-}
-
 cfg_ssh() {
   local f=/etc/ssh/sshd_config.d/00-vpspanel.conf out hk lg
   rm -f "$RUN_DIR/ssh_ok"
@@ -6820,7 +3034,6 @@ cfg_ssh() {
   [[ -d /run/sshd ]] || install -d -m 0755 -o root -g root /run/sshd   # sshd -t la exige (root, 0755)
   grep -qE '^\s*Include\s+/etc/ssh/sshd_config\.d' /etc/ssh/sshd_config \
     || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
-  ssh_pam
   hk=$(ssh_hostkeys)
   lg=$(ssh_legacy)
   {
@@ -6832,13 +3045,7 @@ cfg_ssh() {
     echo "ClientAliveInterval 30"
     echo "ClientAliveCountMax 3"
     echo "MaxSessions 100"
-    echo "MaxStartups 300:30:1000"
-    echo "LoginGraceTime 60"
-    echo "Compression no"
-    echo "IPQoS none"                                  # OpenSSH marcaba como "trafico de fondo" las sesiones con terminal o comando
-    # OpenSSH 9.8 o mas nuevo castiga a la IP que falla la clave: SlowDNS y Squid entran a SSH desde 127.0.0.1, y un usuario
-    # con la clave mal dejaba fuera a todos los demas. Las IP de fuera siguen castigadas igual.
-    sshd -T 2>/dev/null | grep -q '^persourcepenalties' && echo "PerSourcePenaltyExemptList 127.0.0.0/8,::1/128"
+    echo "MaxStartups 100:30:200"
     echo "Banner $(banner_path)"
     echo "# Compatibilidad con apps de tunel (librerias SSH antiguas)"
     [[ -n $hk ]] && echo "$hk"
@@ -6879,7 +3086,6 @@ mk_selfsigned() { # CN
 }
 
 inst_dropbear() {
-  local k
   log_use dropbear "Instalar Dropbear"
   ensure_base || return 1
   need_port dropbear "$PORT_DROPBEAR" || return 1
@@ -6889,10 +3095,7 @@ inst_dropbear() {
   systemctl disable --now dropbear >> "$LOG" 2>&1
   dropbear_keys || return 1
   grep -qx /bin/false /etc/shells || echo /bin/false >> /etc/shells
-  install_motor
-  unit_dropbear || return 1
-  # si ya habia proxys instalados, pasan a contar con Dropbear (WS-ePro lo usa como destino; los demas, con poca RAM libre)
-  for k in wsepro ws socks ssl squid; do apply_proto "$k" >/dev/null 2>&1; done
+  unit_dropbear
 }
 
 dropbear_keys() {   # llaves del servidor (Dropbear no las crea solo con dropbear-bin)
@@ -6910,21 +3113,12 @@ dropbear_keys() {   # llaves del servidor (Dropbear no las crea solo con dropbea
 }
 
 unit_dropbear() {   # servicio con el puerto y el banner actuales
-  # KillMode=process: reiniciar Dropbear (puerto, banner) no corta a los usuarios conectados.
-  # Dropbear solo admite 5 inicios de sesion a la vez por IP y 30 en total, y miles de moviles comparten la IP de su
-  # operador: el motor atiende el puerto y le pasa cada conexion a un Dropbear propio, sin ese limite.
-  local db; db=$(command -v dropbear || echo /usr/sbin/dropbear)
-  if motor_use dropbear; then
-    mkunit vps-dropbear "Dropbear SSH" \
-      "$MOTOR proxy -n vps-dropbear -l $PORT_DROPBEAR -t $PORT_DROPBEAR -a $PORT_DROPBEAR -s 101 --directo$([[ -s $MOTOR_LIB ]] && echo " --vivero $MOTOR_LIB") --entrega $PORT_DROPBEAR:$(dropbear_inetd "$db")" \
-      "KillMode=process"
-  else
-    mkunit vps-dropbear "Dropbear SSH" \
-      "$db -F -E -R -p $PORT_DROPBEAR -W $(dropbear_win) -K 30 $(banner_opt)" \
-      "KillMode=process"
-  fi
+  # KillMode=process: reiniciar Dropbear (puerto, banner) no corta a los usuarios conectados
+  mkunit vps-dropbear "Dropbear SSH" \
+    "$(command -v dropbear || echo /usr/sbin/dropbear) -F -E -R -p $PORT_DROPBEAR -W $(dropbear_win) -K 30 $(banner_opt)" \
+    "KillMode=process"
   fw_sync
-  motor_verify dropbear Dropbear unit_dropbear
+  verify dropbear Dropbear
 }
 
 inst_ssl() {
@@ -6932,8 +3126,10 @@ inst_ssl() {
   ensure_base || return 1
   need_port ssl "$PORT_SSL" || return 1
   info "Instalando SSL (stunnel)..."
+  apt_i stunnel4 || return 1
+  systemctl disable --now stunnel4 >> "$LOG" 2>&1
   install_tools
-  install_motor || uvloop_install
+  uvloop_install
   [[ -s $CERT ]] || mk_selfsigned "$(get_host)"
   conf_ssl
 }
@@ -6942,21 +3138,7 @@ ssl_opts() {   # sesiones TLS reutilizables (reconectar es mas rapido) y detecci
   printf '%s\n' 'sessionCacheTimeout = 3600' 'socket = l:SO_KEEPALIVE=1' 'socket = l:TCP_KEEPIDLE=60' \
     'socket = l:TCP_KEEPINTVL=30' 'socket = l:TCP_KEEPCNT=8'
 }
-conf_ssl() {   # SSH directo, payload o WebSocket dentro de TLS: el motor nativo o, si no lo hay, stunnel + proxy interno
-  local MOTOR_UNIT=vps-stunnel PROXY_KEY=ssl
-  if motor_tls; then
-    mkunit vps-stunnel "SSL a SSH" "$(motor_exec "$PORT_SSL" "$SSH_PORT" 101 --tls "$CERT")" "$(proxy_opts ssl)"
-    if [[ -f /etc/systemd/system/vps-sslws.service ]]; then
-      systemctl stop vps-sslws >/dev/null 2>&1; rm -f /etc/systemd/system/vps-sslws.service; systemctl daemon-reload
-    fi
-    fw_sync
-    motor_verify ssl "SSL (stunnel)" conf_ssl
-    return
-  fi
-  if ! command -v stunnel4 >/dev/null 2>&1; then      # solo hace falta si el motor nativo no puede con TLS
-    apt_i stunnel4 || return 1
-    systemctl disable --now stunnel4 >> "$LOG" 2>&1
-  fi
+conf_ssl() {   # stunnel + proxy interno: SSH directo, payload o WebSocket dentro de TLS
   cat > "$BASE/stunnel.conf" <<EOF
 foreground = yes
 pid =
@@ -6998,38 +3180,31 @@ inst_badvpn() {
   log_use badvpn "Instalar BadVPN-UDPGW"
   ensure_base || return 1
   need_port badvpn "$PORT_BADVPN" || return 1
-  install_motor
+  if [[ -n ${FORCE:-} ]] || ! /usr/local/bin/badvpn-udpgw --help >/dev/null 2>&1; then
+    info "Compilando BadVPN-UDPGW..."
+    apt_i gcc make cmake git libc6-dev || return 1
+    run "Compilando badvpn-udpgw (1-2 minutos)" build_badvpn || return 1
+  fi
   unit_badvpn
 }
-badvpn_bin() {   # el programa original solo se compila si el motor nativo no sirve en este VPS
-  /usr/local/bin/badvpn-udpgw --help >/dev/null 2>&1 && return 0
-  info "Compilando BadVPN-UDPGW..."
-  apt_i gcc make cmake git libc6-dev || return 1
-  run "Compilando badvpn-udpgw (1-2 minutos)" build_badvpn
-}
 
-# En estas funciones cada paso comprueba el anterior a mano: "set -e" no sirve, bash lo ignora cuando la llamada lleva
-# "|| return" (un Go con la suma SHA256 equivocada se instalaba igual, y una compilacion fallida pasaba por buena).
 build_badvpn() (   # subshell: la salida va al registro
-  t=$(mktemp -d) || exit 1
+  set -e
+  t=$(mktemp -d)
   trap 'rm -rf "$t"' EXIT
-  git clone --depth 1 "$BADVPN_REPO" "$t/src" && mkdir "$t/build" && cd "$t/build" || exit 1
+  git clone --depth 1 "$BADVPN_REPO" "$t/src"
+  mkdir "$t/build"
+  cd "$t/build"
   cmake ../src -DBUILD_NOTHING_BY_DEFAULT=1 -DBUILD_UDPGW=1 -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 || exit 1
-  make -j"$(nproc)" || exit 1
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  make -j"$(nproc)"
   install -m755 udpgw/badvpn-udpgw /usr/local/bin/badvpn-udpgw
 )
 
 unit_badvpn() {
-  if motor_use badvpn; then
-    mkunit vps-badvpn "BadVPN UDPGW" "$MOTOR udpgw -n vps-badvpn -l 127.0.0.1:$PORT_BADVPN --flujos $(badvpn_flows)" \
-      "KillMode=process$(m=$(badvpn_mem); echo "${m:+$'\n'$m}")"
-  else
-    badvpn_bin || return 1
-    mkunit vps-badvpn "BadVPN UDPGW" \
-      "/usr/local/bin/badvpn-udpgw --listen-addr 127.0.0.1:$PORT_BADVPN --max-clients 1000 $(badvpn_opts)" "$(badvpn_mem)"
-  fi
-  motor_verify badvpn BadVPN-UDPGW unit_badvpn
+  mkunit vps-badvpn "BadVPN UDPGW" \
+    "/usr/local/bin/badvpn-udpgw --listen-addr 127.0.0.1:$PORT_BADVPN --max-clients 1000 $(badvpn_opts)" "$(badvpn_mem)"
+  verify badvpn BadVPN-UDPGW
 }
 
 # ---- Proxys en Python (WebSocket, SOCKS Python, WS-ePro y el interno de SSL) ----
@@ -7039,7 +3214,6 @@ proxy_allow() { printf '%s,%s,%s' "$SSH_PORT" "$PORT_DROPBEAR" "$(ovpn_port)"; }
 # shellcheck disable=SC2046   # hostname -I: una IP por palabra, a proposito
 proxy_self()  { local a; a=$(printf '%s\n' "$IP" $(hostname -I 2>/dev/null) | awk 'NF && !s[$0]++' | paste -sd, -); printf '%s' "${a:-127.0.0.1}"; }
 proxy_exec() { # escucha destino respuesta(101|200) [--socks]
-  if [[ $1 != unix:* ]] && motor_use "$PROXY_KEY"; then motor_exec "$@"; return; fi
   printf '%s /usr/local/bin/vps-proxy.py -l %s -t %s -a %s -s %s --self %s%s' \
     "$(command -v python3 || echo /usr/bin/python3)" "$1" "$2" "$(proxy_allow)" "$3" "$(proxy_self)" "${4:+ $4}"
 }
@@ -7050,15 +3224,14 @@ inst_ws() {
   need_port ws "$PORT_WS" || return 1
   info "Instalando proxy WebSocket..."
   install_tools
-  install_motor || uvloop_install
+  uvloop_install
   unit_ws
 }
 
 unit_ws() {
-  local MOTOR_UNIT=vps-ws PROXY_KEY=ws
-  mkunit vps-ws "Proxy WebSocket a SSH" "$(proxy_exec "$PORT_WS" "$SSH_PORT" 101)" "$(proxy_opts "$PROXY_KEY")"
+  mkunit vps-ws "Proxy WebSocket a SSH" "$(proxy_exec "$PORT_WS" "$SSH_PORT" 101)"
   fw_sync
-  motor_verify ws "WebSocket" unit_ws
+  verify ws "WebSocket"
 }
 
 inst_socks() {
@@ -7067,15 +3240,14 @@ inst_socks() {
   need_port socks "$PORT_SOCKS" || return 1
   info "Instalando SOCKS Python..."
   install_tools
-  install_motor || uvloop_install
+  uvloop_install
   unit_socks
 }
 
 unit_socks() {   # proxy HTTP (payload/CONNECT, responde 200) y SOCKS5 hacia SSH
-  local MOTOR_UNIT=vps-socks PROXY_KEY=socks
-  mkunit vps-socks "SOCKS Python (proxy HTTP y SOCKS5 a SSH)" "$(proxy_exec "$PORT_SOCKS" "$SSH_PORT" 200 --socks)" "$(proxy_opts "$PROXY_KEY")"
+  mkunit vps-socks "SOCKS Python (proxy HTTP y SOCKS5 a SSH)" "$(proxy_exec "$PORT_SOCKS" "$SSH_PORT" 200 --socks)"
   fw_sync
-  motor_verify socks "SOCKS Python" unit_socks
+  verify socks "SOCKS Python"
 }
 
 wsepro_target() { if proto_installed dropbear; then echo "$PORT_DROPBEAR"; else echo "$SSH_PORT"; fi; }
@@ -7086,15 +3258,14 @@ inst_wsepro() {
   need_port wsepro "$PORT_WSEPRO" || return 1
   info "Instalando WS-ePro..."
   install_tools
-  install_motor || uvloop_install
+  uvloop_install
   unit_wsepro
 }
 
 unit_wsepro() {   # WebSocket hacia Dropbear (o SSH si Dropbear no esta instalado)
-  local MOTOR_UNIT=vps-wsepro PROXY_KEY=wsepro
-  mkunit vps-wsepro "WS-ePro (WebSocket a Dropbear/SSH)" "$(proxy_exec "$PORT_WSEPRO" "$(wsepro_target)" 101)" "$(proxy_opts "$PROXY_KEY")"
+  mkunit vps-wsepro "WS-ePro (WebSocket a Dropbear/SSH)" "$(proxy_exec "$PORT_WSEPRO" "$(wsepro_target)" 101)"
   fw_sync
-  motor_verify wsepro "WS-ePro" unit_wsepro
+  verify wsepro "WS-ePro"
 }
 
 inst_squid() {
@@ -7102,9 +3273,6 @@ inst_squid() {
   ensure_base || return 1
   need_port squid "$PORT_SQUID" || return 1
   info "Instalando Squid..."
-  # la configuracion va antes que el paquete: asi arranca una sola vez y ya con ella. Con la de fabrica busca su propio
-  # nombre en el DNS y, si no lo encuentra, la instalacion se queda esperando varios minutos.
-  [[ -f /etc/squid/squid.conf ]] || { mkdir -p /etc/squid; squid_conf; }
   apt_i squid || return 1
   conf_squid
 }
@@ -7115,8 +3283,8 @@ squid_dropin() {   # mas conexiones a la vez y reinicio automatico si Squid se c
     > /etc/systemd/system/squid.service.d/vpspanel.conf
   systemctl daemon-reload
 }
-squid_conf() {
-  local ips
+conf_squid() {
+  local ips out
   # shellcheck disable=SC2046
   ips=$(printf '%s\n' 127.0.0.1 ::1 "$IP" $(hostname -I 2>/dev/null) | awk 'NF && !s[$0]++' | paste -sd' ' -)
   cat > /etc/squid/squid.conf <<EOF
@@ -7134,15 +3302,7 @@ acl self_dst dst $ips
 acl tunnel_ports port $SSH_PORT $PORT_DROPBEAR $PORT_WS $PORT_SOCKS $PORT_WSEPRO $(ovpn_port)
 http_access allow self_dst tunnel_ports
 http_access deny all
-$(squid_ligero)
 EOF
-}
-squid_ligero() {   # lo que un tunel no usa: ping a otros proxys, cache en RAM, estadisticas por IP
-  printf '%s\n' 'pinger_enable off' 'cache_mem 0' 'client_db off' 'digest_generation off' 'netdb_filename none' 'logfile_rotate 0'
-}
-conf_squid() {
-  local out
-  squid_conf
   if ! out=$(squid -k parse -f /etc/squid/squid.conf 2>&1); then
     printf '%s\n' "$out" >> "$LOG"
     err "squid.conf no es valido:"
@@ -7161,63 +3321,48 @@ v2_cmd() {   # subcomando de V2Ray segun la version (v5: "run -config"; v4: "-co
 }
 
 v2_download() (   # ultimo release oficial, verificado con SHA256
+  set -e
   case $(uname -m) in
     x86_64|amd64)  a=64 ;;
     aarch64|arm64) a=arm64-v8a ;;
     *) echo "Arquitectura no soportada: $(uname -m)"; exit 1 ;;
   esac
-  t=$(mktemp -d) || exit 1
+  t=$(mktemp -d)
   trap 'rm -rf "$t"' EXIT
-  curl -fsSL --retry 3 --connect-timeout 15 -o "$t/v2.zip" "$V2_RELEASE/v2ray-linux-$a.zip" || exit 1
-  curl -fsSL --retry 3 --connect-timeout 15 -o "$t/v2.dgst" "$V2_RELEASE/v2ray-linux-$a.zip.dgst" || exit 1
+  curl -fsSL --retry 3 --connect-timeout 15 -o "$t/v2.zip" "$V2_RELEASE/v2ray-linux-$a.zip"
+  curl -fsSL --retry 3 --connect-timeout 15 -o "$t/v2.dgst" "$V2_RELEASE/v2ray-linux-$a.zip.dgst"
   want=$(awk -F'= *' 'toupper($1) ~ /SHA2-256|SHA256/ {print $2; exit}' "$t/v2.dgst" | tr -d '[:space:]')
   got=$(sha256sum "$t/v2.zip" | awk '{print $1}')
   echo "SHA256 esperado: $want"
   echo "SHA256 obtenido: $got"
   [ -n "$want" ] && [ "$want" = "$got" ] || { echo "La verificacion SHA256 de V2Ray fallo"; exit 1; }
-  unzip -oq "$t/v2.zip" -d "$t/x" && install -m755 "$t/x/v2ray" /usr/local/bin/v2ray || exit 1
+  unzip -oq "$t/v2.zip" -d "$t/x"
+  install -m755 "$t/x/v2ray" /usr/local/bin/v2ray
   mkdir -p /usr/local/share/v2ray
   for f in geoip.dat geosite.dat; do [ -f "$t/x/$f" ] && install -m644 "$t/x/$f" /usr/local/share/v2ray/; done
   /usr/local/bin/v2ray version | head -1
 )
 
-v2_tls_on() { [[ -f $V2TLS_ON ]]; }
-v2_tls_active() { v2_tls_on && [[ -s $V2TLS_DIR/fullchain.pem && -s $V2TLS_DIR/privkey.pem ]]; }
-
-v2_buf() {   # KB que V2Ray guarda por conexion y sentido. Por defecto 512: medido, 833 KB por cada movil lento que
-             # descarga; con 64 son 350 y la velocidad es la misma (1,4 Gbps con 100 ms de latencia)
-  local r; r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
-  if (( r < 900 )); then echo 32; elif (( r < 3500 )); then echo 64; elif (( r < 8000 )); then echo 128; else echo 256; fi
-}
-
 v2_write_config() {   # config con las cuentas de v2ray.db (asi una reinstalacion no las pierde)
-  local clients tls=''
-  if v2_tls_active; then   # TLS en el propio V2Ray, con el certificado del dominio
-    printf -v tls '\n        "security": "tls",\n        "tlsSettings": { "alpn": ["http/1.1"], "certificates": [ { "certificateFile": "%s", "keyFile": "%s" } ] },' \
-      "$V2TLS_DIR/fullchain.pem" "$V2TLS_DIR/privkey.pem"
-  fi
-  clients=$(/usr/local/bin/vps-v2user clientes 2>> "$LOG") || clients=$(awk -F'|' 'NF >= 2 && $1 != "" && $2 != "" {
+  local clients
+  clients=$(awk -F'|' 'NF >= 2 && $1 != "" && $2 != "" {
               printf "%s{\"id\":\"%s\",\"alterId\":0,\"email\":\"%s\"}", (n++ ? "," : ""), $2, $1 }' "$V2DB")
   mkdir -p "$(dirname "$V2CFG")"
   cat > "$V2CFG" <<EOF
 {
   "log": { "loglevel": "warning", "access": "none" },
-  "policy": { "levels": { "0": { "connIdle": 900, "uplinkOnly": 5, "downlinkOnly": 10, "bufferSize": $(v2_buf) } } },
-  "api": { "tag": "api", "services": [ "HandlerService" ] },
-  "routing": { "rules": [ { "type": "field", "inboundTag": [ "api" ], "outboundTag": "api" } ] },
+  "policy": { "levels": { "0": { "connIdle": 900, "uplinkOnly": 5, "downlinkOnly": 10 } } },
   "inbounds": [
     {
-      "tag": "vmess",
       "port": $PORT_V2RAY,
       "listen": "0.0.0.0",
       "protocol": "vmess",
       "settings": { "clients": [$clients] },
       "streamSettings": {
-        "network": "ws",$tls
+        "network": "ws",
         "wsSettings": { "path": "$V2PATH" }
       }
-    },
-    { "tag": "api", "listen": "$V2API", "protocol": "dokodemo-door", "settings": { "address": "127.0.0.1", "network": "unix" } }
+    }
   ],
   "outbounds": [ { "protocol": "freedom" } ]
 }
@@ -7238,10 +3383,7 @@ User=nobody
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
-RuntimeDirectory=v2ray
-RuntimeDirectoryMode=0700
 Environment=V2RAY_LOCATION_ASSET=/usr/local/share/v2ray
-$(go_env 35)
 ExecStart=/usr/local/bin/v2ray $(v2_cmd) $V2CFG
 Restart=always
 RestartSec=2
@@ -7276,7 +3418,6 @@ inst_v2ray() {
   if [[ -n ${FORCE:-} || ! -x /usr/local/bin/v2ray ]]; then
     run "Descargando V2Ray (release oficial)" v2_download || return 1
   fi
-  v2_sync                                        # las cuentas creadas fuera del panel entran antes en v2ray.db
   v2_write_config
   v2_unit
   v2_test || return 1
@@ -7297,24 +3438,27 @@ mem_check() {   # compilar con Go necesita ~1 GB entre RAM libre y swap
 }
 
 go_install() (   # Go oficial, verificado con SHA256
+  set -e
   case $(uname -m) in x86_64|amd64) ga=amd64 ;; aarch64|arm64) ga=arm64 ;; *) echo "Arquitectura no soportada"; exit 1 ;; esac
   if [ -x /usr/local/go/bin/go ] && /usr/local/go/bin/go version | grep -q "go$GO_VERSION "; then exit 0; fi
-  curl -fsSL --retry 3 --connect-timeout 15 -o /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-${ga}.tar.gz" || exit 1
-  echo "${GO_SHA256[$ga]}  /tmp/go.tgz" | sha256sum -c - || { rm -f /tmp/go.tgz; exit 1; }
+  curl -fsSL --retry 3 --connect-timeout 15 -o /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-${ga}.tar.gz"
+  echo "${GO_SHA256[$ga]}  /tmp/go.tgz" | sha256sum -c -
   rm -rf /usr/local/go
-  tar -C /usr/local -xzf /tmp/go.tgz || exit 1
+  tar -C /usr/local -xzf /tmp/go.tgz
   rm -f /tmp/go.tgz
   /usr/local/go/bin/go version
 )
 
 build_dnstt() (
-  t=$(mktemp -d) || exit 1
+  set -e
+  t=$(mktemp -d)
   trap 'rm -rf "$t"' EXIT
-  git clone "$DNSTT_REPO" "$t/dnstt" && cd "$t/dnstt" || exit 1
+  git clone "$DNSTT_REPO" "$t/dnstt"
+  cd "$t/dnstt"
   git checkout -q "$DNSTT_COMMIT" || echo "aviso: no existe el commit $DNSTT_COMMIT, se usa el ultimo"
-  cd dnstt-server || exit 1
+  cd dnstt-server
   export GOPATH=$t/gopath GOCACHE=$t/gocache GOFLAGS=-mod=mod CGO_ENABLED=0 GOTOOLCHAIN=local
-  /usr/local/go/bin/go build -o /usr/local/bin/dnstt-server . || exit 1
+  /usr/local/go/bin/go build -o /usr/local/bin/dnstt-server .
   /usr/local/bin/dnstt-server -h 2>&1 | head -2 || true
 )
 
@@ -7352,8 +3496,7 @@ unit_slowdns() {   # usa el NameServer guardado
   ipt=$(command -v iptables || echo /usr/sbin/iptables)
   mkunit vps-slowdns "SlowDNS (dnstt)" \
     "/usr/local/bin/dnstt-server -udp :$PORT_SLOWDNS -privkey-file $BASE/slowdns/server.key $ns 127.0.0.1:$SSH_PORT" \
-    "$(go_env 25)
-ExecStartPre=-$ipt -w -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-ports $PORT_SLOWDNS
+    "ExecStartPre=-$ipt -w -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-ports $PORT_SLOWDNS
 ExecStartPre=$ipt -w -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports $PORT_SLOWDNS
 ExecStopPost=-$ipt -w -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-ports $PORT_SLOWDNS"
   fw_sync
@@ -7368,8 +3511,9 @@ ExecStopPost=-$ipt -w -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-po
 # OpenVPN propio del panel: TCP (funciona por Squid, SOCKS Python o payload), sin certificado
 # de cliente: usuario y contrasena son los de las cuentas SSH (vencimiento incluido).
 ovpn_mkpki() (   # CA y certificado del servidor con openssl
+  set -e
   umask 077
-  cd "$OVPN_DIR" || exit 1
+  cd "$OVPN_DIR"
   cat > pki.cnf <<'EOF'
 [req]
 distinguished_name = dn
@@ -7388,11 +3532,11 @@ subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid,issuer
 EOF
   openssl req -x509 -config pki.cnf -extensions v3_ca -newkey rsa:2048 -nodes -sha256 -days 3650 \
-    -keyout ca.key -out ca.crt || exit 1
+    -keyout ca.key -out ca.crt
   openssl req -new -config pki.cnf -newkey rsa:2048 -nodes -sha256 -subj /CN=vps-panel-server \
-    -keyout server.key -out server.csr || exit 1
+    -keyout server.key -out server.csr
   openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -sha256 \
-    -extfile pki.cnf -extensions v3_srv -out server.crt || exit 1
+    -extfile pki.cnf -extensions v3_srv -out server.crt
   rm -f server.csr pki.cnf
   chmod 644 ca.crt server.crt
 )
@@ -7420,26 +3564,12 @@ ovpn_ciphers() {   # sin AES en el procesador, ChaCha20 es varias veces mas rapi
   if grep -qw aes /proc/cpuinfo 2>/dev/null; then echo AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305:AES-128-CBC
   else echo CHACHA20-POLY1305:AES-128-GCM:AES-256-GCM:AES-128-CBC; fi
 }
-ovpn_auth() {   # version de OpenVPN  ->  linea para el servidor; deja lista la regla de PAM
-  # El plugin de contrasenas comprobaba cada cuenta con el servidor detenido, y PAM espera 2 segundos cuando la clave esta
-  # mal: un solo usuario vencido reintentando congelaba la conexion de TODOS. Desde la 2.5 se comprueba aparte (y la espera
-  # contra quien prueba claves se conserva); en las anteriores se quita la espera.
-  local nd='' pam
-  dpkg --compare-versions "$1" ge 2.5 || nd=' nodelay'
-  pam="auth     required pam_unix.so$nd"$'\n''account  required pam_unix.so'
-  [[ $(cat /etc/pam.d/openvpn-vpspanel 2>/dev/null) == "$pam" ]] || printf '%s\n' "$pam" > /etc/pam.d/openvpn-vpspanel
-  [[ -n $nd ]] || echo 'setenv deferred_auth_pam 1'
-}
-ovpn_max() {   # clientes a la vez segun la RAM (el tope anterior era 250)
-  local r; r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
-  if (( r < 900 )); then echo 500; elif (( r < 3500 )); then echo 1500; else echo 4000; fi
-}
 ovpn_conf() {
-  local plugin ver ciph proto auth
+  local plugin ver ciph proto
   plugin=$(find /usr/lib -name openvpn-plugin-auth-pam.so 2>/dev/null | head -1)
   [[ -n $plugin ]] || { err "No se encontro openvpn-plugin-auth-pam.so (paquete openvpn incompleto)"; return 1; }
-  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}'); ver=${ver:-2.4}
-  auth=$(ovpn_auth "$ver")
+  printf 'auth     required pam_unix.so\naccount  required pam_unix.so\n' > /etc/pam.d/openvpn-vpspanel
+  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}')
   if dpkg --compare-versions "${ver:-2.4}" ge 2.5; then
     ciph="data-ciphers $(ovpn_ciphers)"$'\ndata-ciphers-fallback AES-128-CBC'
   else
@@ -7457,14 +3587,12 @@ key server.key
 dh none
 ecdh-curve prime256v1
 topology subnet
-server ${OVPN_NET%/*} $OVPN_MASK
+server ${OVPN_NET%/*} 255.255.255.0
 push "redirect-gateway def1 bypass-dhcp"
 push "dhcp-option DNS 1.1.1.1"
 push "dhcp-option DNS 8.8.8.8"
 keepalive 10 120
 tcp-nodelay
-tcp-queue-limit 256
-txqueuelen 1000
 $ciph
 auth SHA256
 tls-version-min 1.2
@@ -7473,9 +3601,8 @@ persist-tun
 verify-client-cert none
 username-as-common-name
 duplicate-cn
-$auth
 plugin $plugin openvpn-vpspanel
-max-clients $(ovpn_max)
+max-clients 250
 verb 3
 EOF
   ovpn_client
@@ -7529,7 +3656,7 @@ ovpn_show() {
 # ----------------------------- OpenVPN UDP ----------------------------
 # Segunda instancia de OpenVPN del panel, en UDP: usa la misma CA, el mismo certificado del servidor y las
 # mismas cuentas SSH (PAM) que el TCP, pero tiene su propio servicio (openvpn-server@server-udp), su
-# configuracion (server-udp.conf), su red (10.8.16.0/20) y su archivo de cliente (cliente-udp.ovpn).
+# configuracion (server-udp.conf), su red (10.8.1.0/24) y su archivo de cliente (cliente-udp.ovpn).
 # Instalarla, cambiarle el puerto o quitarla no toca el OpenVPN TCP ni ningun otro servicio.
 ovpnudp_excl_ok() {   # 0 si UDP Custom (si esta instalado) ya deja libre el puerto de OpenVPN UDP; si no, hay que reaplicarlo
   local l
@@ -7557,19 +3684,19 @@ inst_ovpnudp() {
 }
 
 ovpnudp_conf() {
-  local plugin ver ciph proto auth rapido
+  local plugin ver ciph proto pam
   plugin=$(find /usr/lib -name openvpn-plugin-auth-pam.so 2>/dev/null | head -1)
   [[ -n $plugin ]] || { err "No se encontro openvpn-plugin-auth-pam.so (paquete openvpn incompleto)"; return 1; }
-  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}'); ver=${ver:-2.4}
-  auth=$(ovpn_auth "$ver")                       # la misma regla de PAM que usa OpenVPN TCP (solo se escribe si cambia)
+  # la misma regla de PAM que usa OpenVPN TCP: solo se escribe si falta o es distinta (el TCP no se entera)
+  pam=$'auth     required pam_unix.so\naccount  required pam_unix.so'
+  [[ $(cat /etc/pam.d/openvpn-vpspanel 2>/dev/null) == "$pam" ]] || printf '%s\n' "$pam" > /etc/pam.d/openvpn-vpspanel
+  ver=$(openvpn --version 2>/dev/null | awk 'NR==1{print $2}')
   if dpkg --compare-versions "${ver:-2.4}" ge 2.5; then
     ciph="data-ciphers $(ovpn_ciphers)"$'\ndata-ciphers-fallback AES-128-CBC'
   else
     ciph=$'cipher AES-128-CBC\nncp-ciphers AES-128-GCM:AES-256-GCM'
   fi
   proto=udp; [[ -e /proc/net/if_inet6 ]] || proto=udp4
-  # escribe sin preguntar antes si se puede (medido: 30 % menos CPU por MB); la 2.7 ya no tiene esa opcion
-  rapido=fast-io; dpkg --compare-versions "$ver" ge 2.7 && rapido='# fast-io: no existe desde la 2.7'
   cat > "$OVPN_DIR/server-udp.conf" <<EOF
 # VPS PANEL: OpenVPN UDP; usuario y contrasena = cuentas SSH del panel
 port $PORT_OVPNUDP
@@ -7581,13 +3708,11 @@ key server.key
 dh none
 ecdh-curve prime256v1
 topology subnet
-server ${OVPN_UDP_NET%/*} $OVPN_MASK
+server ${OVPN_UDP_NET%/*} 255.255.255.0
 push "redirect-gateway def1 bypass-dhcp"
 push "dhcp-option DNS 1.1.1.1"
 push "dhcp-option DNS 8.8.8.8"
 keepalive 10 60
-$rapido
-txqueuelen 1000
 $ciph
 auth SHA256
 tls-version-min 1.2
@@ -7596,9 +3721,8 @@ persist-tun
 verify-client-cert none
 username-as-common-name
 duplicate-cn
-$auth
 plugin $plugin openvpn-vpspanel
-max-clients $(ovpn_max)
+max-clients 250
 verb 3
 EOF
   ovpnudp_client
@@ -7651,7 +3775,7 @@ ovpnudp_show() {
 
 # ----------------- Disfraz VEIL para OpenVPN UDP (datos moviles) ---------------
 # Algunos operadores moviles reconocen OpenVPN por la forma de su primer paquete y cortan ese flujo: con Wi-Fi
-# conecta y con datos moviles no. El disfraz VEIL (Tunelo 1.5 o mas nuevo) cifra cada datagrama con una clave del
+# conecta y con datos moviles no. El disfraz VEIL (HTTP BRUMA) cifra cada datagrama con una clave del
 # perfil, le da un tamano variable y lo manda a un puerto distinto de una ventana de puertos (por defecto
 # 6000-6063/udp), que es lo que hace UDP Custom y por eso pasa. El servicio vpspanel-veil (vps-veil.py) abre esos
 # datagramas y se los entrega al OpenVPN UDP de siempre (127.0.0.1:1194). Es opcional: OpenVPN UDP, UDP Custom y el
@@ -7662,6 +3786,14 @@ ovpnudp_show() {
 veil_installed() { [[ -s $VEIL_DIR/veil.conf && -f $VEIL_UNITFILE ]]; }   # sin la unidad (copia restaurada en otro VPS) se puede activar de nuevo con la misma clave
 veil_get() { sed -n "s/^$1=//p" "$VEIL_DIR/veil.conf" 2>/dev/null | head -n1; }
 veil_win() { local w; w=$(veil_get PORTS); echo "${w:-$VEIL_WIN}"; }
+veil_name() {   # como se llama la linea del disfraz en el .ovpn (la clave se mezcla con ese nombre)
+  local n
+  n=$(veil_get NAME)
+  # Activado con un panel anterior: los perfiles ya entregados llevan otro nombre. Se conserva para que sigan valiendo.
+  [[ -n $n ]] || n=$(sed -n 's/^\([a-z][a-z]*-veil\) .*/\1/p' "$BASE/openvpn/cliente-udp-veil.ovpn" 2>/dev/null | head -n1)
+  [[ $n =~ ^[a-z]+-veil$ ]] || n=bruma-veil
+  echo "$n"
+}
 
 veil_win_ok() {   # "6000-6063" -> 0 si es una ventana valida (de 1 a 65535, hasta 1024 puertos)
   local a b
@@ -7681,10 +3813,10 @@ veil_tool() {   # el rele (vps-veil.py): se instala solo si cambia
   cat > "$t" <<'PYEOF' || { rm -f "$t"; return 1; }
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""vps-veil.py - rele UDP "veil" de Tunelo para OpenVPN (lo instala VPS PANEL, opcion de menu 31).
+"""vps-veil.py - rele UDP "veil" de HTTP BRUMA para OpenVPN (lo instala VPS PANEL, opcion de menu 31).
 
 Algunos operadores moviles reconocen OpenVPN por su primer paquete y cortan el flujo. Este rele escucha en una ventana de
-puertos UDP, abre los datagramas cifrados que manda Tunelo (sin cabecera reconocible, de tamano variable y hacia puertos
+puertos UDP, abre los datagramas cifrados que manda HTTP BRUMA (sin cabecera reconocible, de tamano variable y hacia puertos
 distintos) y se los entrega a OpenVPN (127.0.0.1:1194). Lo que OpenVPN contesta vuelve cifrado por el mismo puerto por el
 que llego el ultimo paquete de ese cliente. OpenVPN conserva su propio TLS: esto solo oculta la forma del trafico.
 
@@ -7695,10 +3827,10 @@ cliente por el mismo puerto de la ventana, igual que haria el DNAT de UDP Custom
 Formato de cada datagrama (todo salvo el nonce va cifrado):
     nonce(8) | cuerpo cifrado | etiqueta(4)
     cuerpo = sesion(4, BE) | longitud(2, BE) | datos | relleno
-    ek = SHA256("tunelo-veil-enc" + K)   mk = SHA256("tunelo-veil-mac" + K)
+    ek = SHA256(NAME + "-enc" + K)   mk = SHA256(NAME + "-mac" + K)   (NAME: el nombre de la linea del .ovpn, "bruma-veil")
     bloque i del flujo de cifrado = SHA256(ek + nonce + be32(i))
     etiqueta = HMAC-SHA256(mk, nonce + cuerpo cifrado)[:4]
-Es el mismo formato que OvpnVeil.kt (Tunelo). Solo biblioteca estandar (Python 3.6 o mas nuevo).
+Es el mismo formato que OvpnVeil.kt (HTTP BRUMA). Solo biblioteca estandar (Python 3.6 o mas nuevo).
 
 Uso:
     vps-veil.py --conf /etc/vpspanel/veil/veil.conf     (servicio)
@@ -7728,19 +3860,21 @@ FB_TAKEOVER = 30       # con la tabla llena, se cede el sitio al cliente mas cal
 LOG_EVERY = 300
 FW_EVERY = 20          # cada cuantos segundos se reafirman las reglas de iptables (si FW_KEEP=1)
 
-# Vector conocido (el mismo que comprueban las pruebas de Tunelo): clave 000102..0f, sesion 0x01020304,
+# Vector conocido (el mismo que comprueban las pruebas de HTTP BRUMA): clave 000102..0f, sesion 0x01020304,
 # nonce 0001020304050607, datos 'hola veil', relleno 3.
 KAT_KEY = bytes(range(16))
 KAT_SESSION = 0x01020304
 KAT_NONCE = bytes(range(8))
 KAT_DATA = b"hola veil"
 KAT_PAD = 3
-KAT_WIRE = "00010203040506078f2ee31d6d676671271b3dace97a046dba7b5f92ddf7"
+KAT_WIRE = "00010203040506071b9eb26d42cab75a5af83e45137b28403afc23b8e4c2"
+
+NAME = "bruma-veil"
 
 
-def derive(key):
-    return (hashlib.sha256(b"tunelo-veil-enc" + key).digest(),
-            hashlib.sha256(b"tunelo-veil-mac" + key).digest())
+def derive(key, name=NAME):
+    return (hashlib.sha256((name + "-enc").encode() + key).digest(),
+            hashlib.sha256((name + "-mac").encode() + key).digest())
 
 
 def xor_keystream(ek, nonce, data):
@@ -7783,8 +3917,8 @@ def pad_for(data_len, rnd):
 
 
 class Veil(object):
-    def __init__(self, key):
-        self.ek, self.mk = derive(key)
+    def __init__(self, key, name=NAME):
+        self.ek, self.mk = derive(key, name)
         self.rnd = random.Random()
 
     def seal(self, session, data):
@@ -7901,7 +4035,7 @@ def serve(conf_path):
             fallback = None
     bind = conf.get("BIND", "0.0.0.0")
     fw_helper = conf.get("FW_HELPER", "") if conf.get("FW_KEEP", "0") == "1" else ""
-    veil = Veil(key)
+    veil = Veil(key, conf.get("NAME") or NAME)
     sel = selectors.DefaultSelector()
     bound = []
     for p in range(lo, hi + 1):
@@ -8097,10 +4231,10 @@ def serve(conf_path):
     return 0
 
 
-def probe(host, ports, key_hex, timeout):
+def probe(host, ports, key_hex, timeout, name=NAME):
     """Envia un saludo OpenVPN (14 bytes) disfrazado y comprueba que llega la respuesta (26 bytes, 0x40)."""
     lo, hi = parse_ports(ports)
-    veil = Veil(bytes.fromhex(key_hex))
+    veil = Veil(bytes.fromhex(key_hex), name)
     addr = socket.gethostbyname(host)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(0.5)
@@ -8146,7 +4280,7 @@ def main(argv):
     if "--probe" in argv:
         def opt(name, default=None):
             return argv[argv.index(name) + 1] if name in argv else default
-        return probe(opt("--probe"), opt("--ports", "6000-6063"), opt("--key"), float(opt("--timeout", "4")))
+        return probe(opt("--probe"), opt("--ports", "6000-6063"), opt("--key"), float(opt("--timeout", "4")), opt("--name", NAME))
     sys.stderr.write(__doc__)
     return 64
 
@@ -8172,12 +4306,12 @@ W=$(sed -n 's/^PORTS=//p' /etc/vpspanel/veil/veil.conf 2>/dev/null | head -n1)
 R="${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
 command -v iptables >/dev/null 2>&1 || exit 0
 ipt() { iptables -w "$@"; }
-rule=(-p udp -m udp --dport "$R" -m comment --comment tunelo-veil -j ACCEPT)
+rule=(-p udp -m udp --dport "$R" -m comment --comment bruma-veil -j ACCEPT)
 case ${1:-} in
   up)
     ipt -C INPUT "${rule[@]}" 2>/dev/null || ipt -I INPUT 1 "${rule[@]}" 2>/dev/null ||
       ipt -I INPUT 1 -p udp --dport "$R" -j ACCEPT 2>/dev/null
-    if [[ $(ipt -t nat -S PREROUTING 2>/dev/null | sed -n 2p) != *"--comment tunelo-veil"* ]]; then
+    if [[ $(ipt -t nat -S PREROUTING 2>/dev/null | sed -n 2p) != *"--comment bruma-veil"* ]]; then
       while ipt -t nat -D PREROUTING "${rule[@]}" 2>/dev/null; do :; done
       ipt -t nat -I PREROUTING 1 "${rule[@]}" 2>/dev/null
     fi ;;
@@ -8217,12 +4351,12 @@ veil_fw_close() {   # ventana -> la cierra en ufw y firewalld
   return 0
 }
 
-veil_client() {   # archivo .ovpn con el disfraz: lo de OpenVPN UDP mas la clave y la ventana (solo Tunelo 1.5 o mas nuevo)
-  local w
-  w=$(veil_win)
+veil_client() {   # archivo .ovpn con el disfraz: lo de OpenVPN UDP mas la clave y la ventana (solo HTTP BRUMA)
+  local w n
+  w=$(veil_win); n=$(veil_name)      # antes de volver a escribir el archivo: puede salir de el
   mkdir -p "$BASE/openvpn"
   {
-    echo "# VPS PANEL - OpenVPN UDP con disfraz VEIL (Tunelo 1.5 o mas nuevo). Usuario y contrasena: los de tu cuenta SSH."
+    echo "# VPS PANEL - OpenVPN UDP con disfraz VEIL (HTTP BRUMA). Usuario y contrasena: los de tu cuenta SSH."
     echo "client"
     echo "dev tun"
     echo "proto udp"
@@ -8238,8 +4372,8 @@ veil_client() {   # archivo .ovpn con el disfraz: lo de OpenVPN UDP mas la clave
     echo "ignore-unknown-option data-ciphers"
     echo "data-ciphers AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305:AES-128-CBC"
     echo "explicit-exit-notify 1"
-    echo "ignore-unknown-option tunelo-veil"
-    echo "tunelo-veil $(veil_get KEY) $w"
+    echo "ignore-unknown-option $n"
+    echo "$n $(veil_get KEY) $w"
     echo "verb 3"
     echo "<ca>"
     cat "$OVPN_DIR/ca.crt"
@@ -8250,7 +4384,7 @@ veil_client() {   # archivo .ovpn con el disfraz: lo de OpenVPN UDP mas la clave
 veil_show() {
   veil_installed || { err "El disfraz VEIL no esta activado (OPENVPN UDP > ACTIVAR DISFRAZ VEIL)."; return 1; }
   veil_client
-  info "Importalo en Tunelo 1.5 o mas nuevo (Protocolo > OpenVPN > Pegar). Usuario y contrasena = cuenta SSH:"
+  info "Importalo en HTTP BRUMA (Protocolo > OpenVPN > Pegar). Usuario y contrasena = cuenta SSH:"
   line_dash
   cat "$BASE/openvpn/cliente-udp-veil.ovpn"
   line_dash
@@ -8289,7 +4423,7 @@ veil_check() {   # espera a que el rele quede activo y lo prueba de verdad: salu
   for (( i = 0; i < 24; i++ )); do
     sleep 0.5
     systemctl is-active --quiet "$VEIL_UNIT" 2>/dev/null || { out="el servicio $VEIL_UNIT no esta activo"; continue; }
-    if out=$(python3 /usr/local/bin/vps-veil.py --probe 127.0.0.1 --ports "$w" --key "$key" --timeout 4 2>&1); then
+    if out=$(python3 /usr/local/bin/vps-veil.py --probe 127.0.0.1 --ports "$w" --key "$key" --name "$(veil_name)" --timeout 4 2>&1); then
       ok "VEIL activo y respondiendo (${out#PROBE OK: })"
       logln "verificado: VEIL -> $out"
       return 0
@@ -8301,18 +4435,8 @@ veil_check() {   # espera a que el rele quede activo y lo prueba de verdad: salu
   return 1
 }
 
-veil_unit() {   # el rele nativo (vps-motor veil) o, si no se puede, vps-veil.py: el mismo formato y el mismo veil.conf
-  local cmd
-  if motor_use veil; then cmd="$MOTOR veil --conf $VEIL_DIR/veil.conf"
-  else cmd="$(command -v python3 || echo /usr/bin/python3) /usr/local/bin/vps-veil.py --conf $VEIL_DIR/veil.conf"; fi
-  mkunit "$VEIL_UNIT" "VEIL - rele UDP cifrado para OpenVPN" "$cmd" \
-    "ExecStartPre=-/usr/local/bin/vps-veil-fw up
-ExecStopPost=-/usr/local/bin/vps-veil-fw down" \
-    "After=vps-firewall.service ufw.service firewalld.service netfilter-persistent.service nftables.service"
-}
-
 inst_veil() {   # activa el disfraz VEIL (opcional); repetirlo conserva la clave y los perfiles ya entregados
-  local w key up busy fb
+  local w key up busy fb name
   log_use veil "Activar disfraz VEIL"
   proto_installed ovpnudp || { err "El disfraz VEIL se apoya en OpenVPN UDP: instalalo primero."; return 1; }
   command -v python3 >/dev/null 2>&1 || { err "Falta python3 en este VPS."; return 1; }
@@ -8326,7 +4450,9 @@ inst_veil() {   # activa el disfraz VEIL (opcional); repetirlo conserva la clave
       return 1
     fi
   fi
+  name=$(veil_name)
   mkdir -p "$VEIL_DIR" && chmod 700 "$VEIL_DIR"
+  [[ -x /usr/local/bin/vps-veil-fw ]] && /usr/local/bin/vps-veil-fw down      # quita las reglas de una version anterior
   veil_tool || { err "No se pudo instalar el rele (disco lleno?)."; return 1; }
   veil_fw_tool || { err "No se pudo instalar vps-veil-fw (disco lleno?)."; return 1; }
   key=$(veil_get KEY)
@@ -8339,6 +4465,7 @@ inst_veil() {   # activa el disfraz VEIL (opcional); repetirlo conserva la clave
     cat > "$VEIL_DIR/veil.conf" <<EOF
 # VPS PANEL: rele VEIL de OpenVPN UDP. La clave es la del perfil del cliente: no la publiques.
 KEY=$key
+NAME=$name
 PORTS=$w
 UPSTREAM=$up
 BIND=0.0.0.0
@@ -8349,17 +4476,14 @@ EOF
   )
   veil_fw_open "$w"
   veil_client
-  install_motor
-  veil_unit
-  if ! veil_check; then
-    motor_use veil || return 1
-    warn "El motor nativo no funciona en este VPS: se usa el rele en Python."
-    touch "$BASE/motor.off.veil"
-    veil_unit
-    veil_check || return 1
-  fi
+  mkunit "$VEIL_UNIT" "VEIL - rele UDP cifrado para OpenVPN" \
+    "$(command -v python3 || echo /usr/bin/python3) /usr/local/bin/vps-veil.py --conf $VEIL_DIR/veil.conf" \
+    "ExecStartPre=-/usr/local/bin/vps-veil-fw up
+ExecStopPost=-/usr/local/bin/vps-veil-fw down" \
+    "After=vps-firewall.service ufw.service firewalld.service netfilter-persistent.service nftables.service"
+  veil_check || return 1
   [[ -n ${NOSTART:-} ]] && return 0
-  info "Archivo para Tunelo 1.5 o mas nuevo: $BASE/openvpn/cliente-udp-veil.ovpn (usuario y contrasena = cuenta SSH)"
+  info "Archivo para HTTP BRUMA: $BASE/openvpn/cliente-udp-veil.ovpn (usuario y contrasena = cuenta SSH)"
   info "Si tu proveedor tiene firewall propio (Security List / Security Group), abre tambien $w/udp alli."
 }
 
@@ -8392,12 +4516,12 @@ veil_diag() {   # el disfraz VEIL dentro del diagnostico de OpenVPN UDP
   w=$(veil_win); key=$(veil_get KEY)
   st=$(systemctl show -p ActiveState,SubState --value "$VEIL_UNIT" 2>/dev/null | paste -sd/ -)
   field "VEIL:" "$VEIL_UNIT ($st), ventana $w/udp" "$( [[ $st == active/* ]] && echo "$GRN" || echo "$RED")"
-  if out=$(python3 /usr/local/bin/vps-veil.py --probe 127.0.0.1 --ports "$w" --key "$key" --timeout 4 2>&1); then
+  if out=$(python3 /usr/local/bin/vps-veil.py --probe 127.0.0.1 --ports "$w" --key "$key" --name "$(veil_name)" --timeout 4 2>&1); then
     field "PRUEBA VEIL:" "OK: ${out#PROBE OK: }" "$GRN"
   else
     field "PRUEBA VEIL:" "FALLA: ${out#PROBE FALLO: }" "$RED"
   fi
-  if [[ $(iptables -w -t nat -S PREROUTING 2>/dev/null | sed -n 2p) == *"--comment tunelo-veil"* ]]; then
+  if [[ $(iptables -w -t nat -S PREROUTING 2>/dev/null | sed -n 2p) == *"--comment bruma-veil"* ]]; then
     field "NAT:" "la ventana esta libre de UDP Custom (regla la primera)" "$GRN"
   else
     field "NAT:" "falta la regla de la ventana (el servicio la repone en 20 s)" "$YEL"
@@ -8447,12 +4571,14 @@ inst_wireguard() {
 }
 
 build_wggo() (
-  t=$(mktemp -d) || exit 1
+  set -e
+  t=$(mktemp -d)
   trap 'rm -rf "$t"' EXIT
-  git clone "$WGGO_REPO" "$t/wg" || git clone https://github.com/WireGuard/wireguard-go "$t/wg" || exit 1
-  cd "$t/wg" && git checkout -q "$WGGO_TAG" || exit 1
+  git clone "$WGGO_REPO" "$t/wg" || git clone https://github.com/WireGuard/wireguard-go "$t/wg"
+  cd "$t/wg"
+  git checkout -q "$WGGO_TAG"
   export GOPATH=$t/gopath GOCACHE=$t/gocache GOFLAGS=-mod=mod CGO_ENABLED=0 GOTOOLCHAIN=local
-  /usr/local/go/bin/go build -o /usr/local/bin/wireguard-go . || exit 1
+  /usr/local/go/bin/go build -o /usr/local/bin/wireguard-go .
   /usr/local/bin/wireguard-go --version
 )
 
@@ -8471,21 +4597,9 @@ wg_apply() {   # puerto actual en wg0.conf y en los archivos de los clientes
 
 wg_clients() { awk '/^### Client /{print $3}' "$WG_CONF" 2>/dev/null; }
 
-wg_table() {   # clientes: nombre y direccion
-  local n
-  while read -r n; do
-    printf ' %s%-16s%s %s\n' "$WHT" "$n" "$RST" \
-      "$(awk -v n="$n" '/^### Client /{c = ($3 == n)} c && /^AllowedIPs/{print $3; exit}' "$WG_CONF")"
-  done < <(wg_clients)
-}
-
 wg_add() {
   local n ip i used spub cpriv psk f
   [[ -f $WG_CONF ]] || { err "WireGuard no esta instalado."; return 1; }
-  if wg_clients | grep -q .; then                 # los clientes que ya existen
-    wg_table
-    line_dash
-  fi
   rd0 "NOMBRE DEL CLIENTE: " n || return 3
   [[ $n =~ ^[A-Za-z0-9_-]{1,15}$ ]] || { err "Nombre invalido (1-15 caracteres: letras, numeros, _ -)"; return 1; }
   wg_clients | grep -qx "$n" && { err "El cliente ya existe"; return 1; }
@@ -8542,10 +4656,13 @@ wg_del() {
 }
 
 wg_list() {
-  local sel
+  local n sel
   [[ -f $WG_CONF ]] || { err "WireGuard no esta instalado."; return 1; }
   wg_clients | grep -q . || { warn "No hay clientes"; return 0; }
-  wg_table
+  while read -r n; do
+    printf ' %s%-16s%s %s\n' "$WHT" "$n" "$RST" \
+      "$(awk -v n="$n" '/^### Client /{c = ($3 == n)} c && /^AllowedIPs/{print $3; exit}' "$WG_CONF")"
+  done < <(wg_clients)
   rd "VER LA CONFIGURACION DE (ENTER = ninguno, 0 = volver): " sel
   [[ $sel == 0 ]] && return 3
   [[ -n $sel ]] && wg_print "$sel"
@@ -8554,9 +4671,10 @@ wg_list() {
 
 # ------------------------------ Psiphon -------------------------------
 psi_download() (
-  t=$(mktemp) || exit 1
+  set -e
+  t=$(mktemp)
   trap 'rm -f "$t"' EXIT
-  curl -fsSL --retry 3 --connect-timeout 15 --max-time 600 -o "$t" "$PSIPHON_URL" || exit 1
+  curl -fsSL --retry 3 --connect-timeout 15 --max-time 600 -o "$t" "$PSIPHON_URL"
   got=$(sha256sum "$t" | awk '{print $1}')
   echo "SHA256 esperado: $PSIPHON_SHA256"
   echo "SHA256 obtenido: $got"
@@ -8565,13 +4683,16 @@ psi_download() (
 )
 
 psi_generate() (   # configuracion y server entry nuevos para la IP y los puertos actuales
-  mkdir -p "$PSI_DIR" && cd "$PSI_DIR" || exit 1
+  set -e
+  mkdir -p "$PSI_DIR"
+  cd "$PSI_DIR"
   rm -f psiphond.config psiphond-traffic-rules.config psiphond-osl.config psiphond-tactics.config server-entry.dat
   /usr/local/bin/psiphond -ipaddress "$IP" -web 0 \
-    -protocol "OSSH:$PORT_PSIPHON" -protocol "UNFRONTED-MEEK-OSSH:$(( PORT_PSIPHON + 1 ))" generate || exit 1
+    -protocol "OSSH:$PORT_PSIPHON" -protocol "UNFRONTED-MEEK-OSSH:$(( PORT_PSIPHON + 1 ))" generate
   # escucha en todas las interfaces: en VPS con NAT (Oracle, AWS, GCP) la IP publica no esta en la interfaz
   jq --arg u "127.0.0.1:$PORT_BADVPN" '.ServerIPAddress = "0.0.0.0" | .UDPInterceptUdpgwServerAddress = $u' \
-    psiphond.config > psiphond.config.tmp && mv psiphond.config.tmp psiphond.config || exit 1
+    psiphond.config > psiphond.config.tmp
+  mv psiphond.config.tmp psiphond.config
   chmod 600 psiphond.config
   echo "$IP $PORT_PSIPHON" > generated.for
 )
@@ -8595,8 +4716,7 @@ psi_apply() {   # regenera la configuracion si cambiaron la IP o el puerto (nuev
     warn "Server entry nuevo: vuelve a copiarlo en las apps (PSIPHON > VER SERVER ENTRY)."
   fi
   mkunit vps-psiphon "Psiphon (psiphond)" "/usr/local/bin/psiphond -config $PSI_DIR/psiphond.config run" \
-    "WorkingDirectory=$PSI_DIR
-$(go_env 30)"
+    "WorkingDirectory=$PSI_DIR"
   fw_sync
   VERIFY_WAIT=30 verify psiphon Psiphon
 }
@@ -8608,300 +4728,6 @@ psi_show() {
   cat "$PSI_DIR/server-entry.dat"; echo
   line_dash
   info "Tambien esta en: $PSI_DIR/server-entry.dat"
-}
-
-# ------------------------------ HCR Tunnel ----------------------------
-# El servidor oficial de HTTP Custom (ver HCR_BIN_SHA256), sin modificar. El movil hace muchas peticiones cortas, cada una en
-# su conexion TCP o TLS, y el servidor las une en una conexion SSH normal: se entra con las cuentas SSH del panel.
-hcr_arch() { [[ $(uname -m) =~ ^(x86_64|amd64)$ ]]; }
-
-hcr_val() {   # modo|trama|espera valor  ->  lo deja en su variable si sirve; si no, el motivo en MSG
-  local v=${2,,}; v=${v//[[:space:]]/}
-  case $1 in
-    modo)   [[ $v =~ ^(auto|tls|plain)$ ]] || { MSG="Modo invalido: escribe auto, tls o plain."; return 1; }
-            HCR_MODO=$v ;;
-    trama)  [[ $v =~ ^[0-9]{1,6}$ ]] && (( 10#$v >= 1024 && 10#$v <= 262140 )) || { MSG="Valor invalido (1024-262140)."; return 1; }
-            HCR_TRAMA=$(( 10#$v )) ;;
-    espera) v=${v%s}
-            [[ $v =~ ^[0-9]{1,2}$ ]] && (( 10#$v >= 1 && 10#$v <= 30 )) || { MSG="Tiempo invalido (1s-30s)."; return 1; }
-            HCR_ESPERA=$(( 10#$v ))s ;;
-  esac
-  return 0
-}
-
-hcr_load() {   # ajustes guardados; los de fabrica son los del instalador oficial
-  local k x
-  HCR_MODO=auto HCR_TRAMA=16384 HCR_ESPERA=8s
-  [[ -f $HCR_CONF ]] || return 0
-  while IFS='=' read -r k x || [[ -n $k ]]; do
-    case $k in MODO|TRAMA|ESPERA) hcr_val "${k,,}" "$x" ;; esac
-  done < "$HCR_CONF"
-  return 0
-}
-hcr_save() { printf 'MODO=%s\nTRAMA=%s\nESPERA=%s\n' "$HCR_MODO" "$HCR_TRAMA" "$HCR_ESPERA" > "$HCR_CONF"; }
-hcr_aviso() { (( HCR_TRAMA <= 16384 )) || warn "Con mas de 16384 todos los moviles necesitan la ultima version de HTTP Custom."; }
-
-hcr_ask() {   # preguntas de la instalacion: ENTER deja el valor que se muestra; 0 = volver (3)
-  local n='' np=''
-  sub_header "INSTALAR HCR TUNNEL"
-  menu_end1
-  while :; do
-    rd_def0 "PUERTO PARA HCR [$PORT_HCR]:" n "$PORT_HCR" || return 3
-    if ! port_check hcr "$n"; then warn "$MSG"; continue; fi
-    port_busy "$PCHK" && ! is_on hcr || break
-    warn "El puerto $PCHK ya esta en uso por $(port_owner "$PCHK")."
-  done
-  np=$PCHK
-  while :; do
-    rd_def0 "MODO DE TRANSPORTE (auto, tls, plain) [$HCR_MODO]:" n "$HCR_MODO" || return 3
-    hcr_val modo "$n" && break; warn "$MSG"
-  done
-  while :; do
-    rd_def0 "MAX DOWNLOAD FRAME (EN BYTES) [$HCR_TRAMA]:" n "$HCR_TRAMA" || return 3
-    hcr_val trama "$n" && break; warn "$MSG"
-  done
-  hcr_aviso
-  while :; do
-    rd_def0 "DOWNLOAD POLL TIMEOUT [$HCR_ESPERA]:" n "$HCR_ESPERA" || return 3
-    hcr_val espera "$n" && break; warn "$MSG"
-  done
-  port_set hcr "$np"
-  hcr_save
-}
-
-hcr_baja() {   # archivo  ->  el hcr-server oficial, suelto o dentro del .tar.gz: vale la primera copia cuyo SHA256 coincide
-  local u d f
-  local -a l=("${HCR_BIN_URLS[@]}")
-  [[ -n $HCR_URL ]] && l=("$HCR_URL")
-  d=$(mktemp -d) || return 1
-  for u in "${l[@]}"; do
-    echo "$u"
-    curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$d/a" "$u" || continue
-    f=$d/a
-    if [[ $(head -c2 "$f" | od -An -tx1 | tr -d ' \n') == 1f8b ]]; then      # del paquete solo se saca el programa
-      tar -xzOf "$f" --no-anchored hcr-server > "$d/b" && f=$d/b || continue
-    fi
-    if [[ $(head -c4 "$f" | od -An -tx1 | tr -d ' \n') != 7f454c46 ]]; then echo "no es un programa de Linux"; continue; fi
-    if [[ -n $HCR_URL || $(sha256sum < "$f") == "$HCR_BIN_SHA256 "* ]]; then mv -f "$f" "$1"; rm -rf "$d"; return 0; fi
-    echo "no es el archivo oficial: SHA256 $(sha256sum < "$f")"
-  done
-  rm -rf "$d"
-  return 1
-}
-
-inst_hcr() {
-  log_use hcr "Instalar HCR Tunnel"
-  ensure_base || return 1
-  local tmp
-  hcr_arch || { err "HCR solo tiene programa oficial para x86_64 (este servidor es $(uname -m))"; return 1; }
-  hcr_load
-  if [[ -z ${FORCE:-}${INSTALL_AUTO:-}${HCR_AUTO:-} && -t 0 ]]; then hcr_ask || return 3; echo; fi
-  need_port hcr "$PORT_HCR" || return 1
-  if [[ -n ${FORCE:-}$HCR_URL || ! -x $HCR_BIN || $(sha256sum < "$HCR_BIN") != "$HCR_BIN_SHA256 "* ]]; then
-    tmp=$(mktemp) || return 1
-    if ! run "Descargando hcr-server" hcr_baja "$tmp"; then
-      err "No se pudo descargar HCR. Revisa la conexion del VPS."
-      rm -f "$tmp"; return 1
-    fi
-    if [[ -z $HCR_URL ]]; then ok "Programa oficial verificado (SHA256)"
-    else warn "Se usa una URL personalizada: el programa no se pudo verificar"; fi
-    install -m 755 "$tmp" "$HCR_BIN.new" && mv -f "$HCR_BIN.new" "$HCR_BIN" || { rm -f "$tmp"; return 1; }
-    rm -f "$tmp"
-  fi
-  [[ -f $HCR_CONF ]] || hcr_save
-  install_motor
-  conf_hcr || return 1
-  [[ -n ${NOSTART:-} ]] || hcr_show
-}
-
-hcr_cert() {   # certificado para el TLS de HCR: el del dominio (GEN DOMI/CERT-SSL) o, sin dominio, uno propio
-  local o=$CERT f t
-  [[ $HCR_MODO == plain ]] && return 0
-  install -d -m 750 -o root -g vpshcr "$HCR_DIR" || return 1
-  if [[ ! -s $DOMAIN_F || ! -s $o ]]; then
-    o=$HCR_DIR/propio.pem
-    # clave ECDSA: cada peticion es una conexion TLS nueva, y firmarla con RSA cuesta 28 veces mas CPU
-    [[ -s $o ]] || ( umask 077; openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -days 3650 \
-      -subj "/CN=${IP:-localhost}" -keyout "$o.k" -out "$o.c" 2>> "$LOG" && cat "$o.c" "$o.k" > "$o"; rm -f "$o.c" "$o.k" )
-  fi
-  for f in "fullchain.pem CERTIFICATE" "privkey.pem PRIVATE KEY"; do
-    t=$(sed -n "/-BEGIN .*${f#* }-/,/-END .*${f#* }-/p" "$o")
-    [[ -n $t ]] || { logln "hcr: $o no tiene ${f#* }"; return 1; }
-    f=$HCR_DIR/${f%% *}
-    [[ -f $f && $(< "$f") == "$t" ]] && continue
-    install -m 640 -o root -g vpshcr /dev/null "$f.tmp" && printf '%s\n' "$t" > "$f.tmp" && mv -f "$f.tmp" "$f" || return 1
-  done
-  return 0
-}
-
-hcr_hook() {   # en cada renovacion de Let's Encrypt HCR toma el certificado nuevo (y deja libre el 80 si es su puerto)
-  local f=/etc/letsencrypt/renewal-hooks/pre/vpspanel.sh
-  [[ -f $f ]] && ! grep -q 'vps-hcr' "$f" && sed -i 's/ vps-psiphon; do$/ vps-psiphon vps-hcr; do/' "$f"
-  [[ -s $DOMAIN_F && $HCR_MODO != plain ]] || { rm -f /etc/letsencrypt/renewal-hooks/deploy/vpspanel-hcr.sh; return 0; }
-  mkdir -p /etc/letsencrypt/renewal-hooks/deploy
-  cat > /etc/letsencrypt/renewal-hooks/deploy/vpspanel-hcr.sh <<EOF
-#!/bin/sh
-[ -f "$HCR_DIR/fullchain.pem" ] || exit 0
-l=/etc/letsencrypt/live/\$(cat "$DOMAIN_F" 2>/dev/null)
-[ -z "\$RENEWED_LINEAGE" ] || [ "\$RENEWED_LINEAGE" = "\$l" ] || exit 0
-[ -s "\$l/fullchain.pem" ] && [ -s "\$l/privkey.pem" ] || exit 0
-install -m 640 -o root -g vpshcr "\$l/fullchain.pem" "$HCR_DIR/fullchain.pem" || exit 0
-install -m 640 -o root -g vpshcr "\$l/privkey.pem" "$HCR_DIR/privkey.pem" || exit 0
-systemctl try-restart vps-hcr 2>/dev/null
-exit 0
-EOF
-  chmod 755 /etc/letsencrypt/renewal-hooks/deploy/vpspanel-hcr.sh
-}
-
-hcr_red_list() {   # miles de conexiones cortas: que las ya cerradas no llenen las tablas del kernel
-  printf '%s\n' 'net.ipv4.tcp_max_tw_buckets|32768|max' 'net.netfilter.nf_conntrack_tcp_timeout_time_wait|10|min'
-}
-
-hcr_red() {   # con la optimizacion de red activada: esos ajustes y la ventana inicial (vps-netopt iw)
-  local k v m cur tgt
-  netopt_on || return 0
-  grep -q '^ventana()' /usr/local/bin/vps-netopt 2>/dev/null || install_netopt      # el de una version anterior
-  while IFS='|' read -r k v m; do
-    cur=$(sysv "$k"); tgt=$(netopt_target "$cur" "$v" "$m")
-    [[ -n $cur && $tgt != "$cur" ]] || continue
-    grep -q "^${k//./\\.}=" "$NETOPT_ORIG" 2>/dev/null || echo "$k=$cur" >> "$NETOPT_ORIG"
-    sysctl -qw "$k=$tgt" >> "$LOG" 2>&1 && [[ $(sysv "$k") == "$tgt" ]] || continue
-    sed -i "/^${k//./\\.} = /d" "$NETOPT_CONF" 2>/dev/null
-    echo "$k = $tgt" >> "$NETOPT_CONF"
-  done < <(hcr_red_list)
-  return 0
-}
-
-# Entrada interna: HCR entrega cada sesion al motor nativo, que la saca del vivero (un sshd ya cargado) en vez de arrancar un
-# sshd entero: un tercio menos de RAM por usuario. Si el motor no sirve en este VPS, HCR va directamente a SSH.
-hcr_ssh_unit() {   # deja en HCR_DEST el destino de HCR
-  local u=vps-hcrssh f=/etc/systemd/system/vps-hcrssh.service txt MOTOR_UNIT=vps-hcrssh p=${HCR_SSH##*:}
-  if ! motor_use hcr || { listening "$p" && [[ $(port_owner "$p") != vps-motor ]]; }; then
-    [[ -f $f ]] && { systemctl stop $u >/dev/null 2>&1; rm -f "$f"; systemctl daemon-reload; }
-    HCR_DEST=127.0.0.1:$SSH_PORT
-    return 0
-  fi
-  HCR_DEST=$HCR_SSH
-  txt="[Unit]
-Description=HCR: entrada interna a SSH
-PartOf=vps-hcr.service
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-KillMode=process
-ExecStart=$(motor_exec "$HCR_SSH" "$SSH_PORT" 101 --directo)
-Restart=always
-RestartSec=2
-LimitNOFILE=$(unit_nofile)
-TasksMax=infinity
-OOMScoreAdjust=-250"
-  [[ -f $f && $(< "$f") == "$txt" ]] || { printf '%s\n' "$txt" > "$f"; systemctl daemon-reload; }
-  [[ -n ${NOSTART:-} ]] && return 0
-  f=$RUN_DIR/stamp.$u
-  [[ -z ${FORCE:-}${FORCE_RESTART:-} && -s $f ]] && svc_running $u && [[ $(< "$f") == "$(svc_stamp $u)" ]] && return 0
-  systemctl restart $u >> "$LOG" 2>&1
-  run_dir && svc_stamp $u > "$f" 2>/dev/null
-  return 0
-}
-
-hcr_unit() {   # el servicio, con los ajustes guardados
-  local r n=16384 m=4096 seg tls='' w=''
-  r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
-  (( r < 1900 )) && n=8192 m=2048
-  (( r < 900 )) && n=4096 m=1024
-  seg='User=vpshcr
-NoNewPrivileges=true
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
-'
-  # si asi no arranca en este VPS (nucleo antiguo): como lo instala ePro, y con unos limites ya probados
-  [[ -f $BASE/motor.off.hcr-usuario ]] && seg='' n=4096 m=1024
-  [[ $HCR_MODO == plain ]] || tls=" --tls-cert $HCR_DIR/fullchain.pem --tls-key $HCR_DIR/privkey.pem"
-  [[ -f /etc/systemd/system/vps-hcrssh.service ]] && w="Wants=vps-hcrssh.service
-After=vps-hcrssh.service"
-  mkunit vps-hcr "HCR Tunnel (hcr-server oficial de HTTP Custom)" \
-    "$HCR_BIN --listen :$PORT_HCR --target $HCR_DEST --transport $HCR_MODO$tls --max-download-frame $HCR_TRAMA --download-poll-timeout $HCR_ESPERA --max-connections $n --max-sessions $m --max-sessions-per-ip $m" \
-    "$seg$(go_env 35)
-ExecStartPre=-+/usr/local/bin/vps-netopt iw" "$w"
-}
-
-hcr_vivo() {   # hasta 8 s: 0 si ya lleva SSH de verdad
-  local i
-  for i in 0.2 0.3 0.5 1 1 1 2 2; do sleep "$i"; check_proto hcr >/dev/null && return 0; done
-  return 1
-}
-
-conf_hcr() {   # aplica los ajustes guardados y comprueba que de verdad lleve el SSH
-  hcr_load
-  [[ -n ${FORCE:-} ]] && rm -f "$BASE"/motor.off.hcr*        # REPARAR: se vuelve a probar todo
-  id -u vpshcr >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin vpshcr >> "$LOG" 2>&1
-  hcr_cert || { err "No se pudo preparar el certificado de HCR"; return 1; }
-  hcr_hook
-  hcr_red
-  hcr_ssh_unit
-  hcr_unit
-  fw_sync
-  if [[ -z ${NOSTART:-} ]] && ! hcr_vivo; then
-    if motor_use hcr && probe hcrping "$PORT_HCR" "$HCR_MODO" >/dev/null; then
-      logln "hcr: responde, pero no llega a SSH por la entrada interna: va directo a SSH"
-      touch "$BASE/motor.off.hcr"
-    elif [[ ! -f $BASE/motor.off.hcr-usuario ]]; then
-      logln "hcr: no arranca con su propio usuario: se prueba como lo instala ePro"
-      journalctl -u vps-hcr -n 8 --no-pager -o cat >> "$LOG" 2>&1
-      touch "$BASE/motor.off.hcr-usuario"
-    fi
-    FORCE='' hcr_ssh_unit
-    FORCE='' hcr_unit
-  fi
-  verify hcr "HCR Tunnel"
-}
-
-hcr_tls_sync() { proto_installed hcr || return 0; hcr_load; [[ $HCR_MODO == plain ]] || apply_proto hcr; }   # cambio el certificado
-
-hcr_set() {   # modo|trama|espera  ->  cambia ese ajuste y lo aplica (HCR se reinicia: los conectados vuelven a entrar solos)
-  local n='' t cur
-  hcr_load
-  case $1 in
-    modo)   t="Nuevo modo de transporte: auto, tls o plain"; cur=$HCR_MODO ;;
-    trama)  t="Nuevo MAX DOWNLOAD FRAME (1024-262140)"; cur=$HCR_TRAMA ;;
-    espera) t="Nuevo DOWNLOAD POLL TIMEOUT (1s-30s)"; cur=$HCR_ESPERA ;;
-  esac
-  rd0 "$t [$cur]: " n || return 3
-  [[ -z $n ]] && { info "Sin cambios"; return 0; }
-  hcr_val "$1" "$n" || { err "$MSG"; return 1; }
-  hcr_save
-  [[ $1 == trama ]] && hcr_aviso
-  apply_proto hcr
-}
-
-hcr_show() {   # como se rellena la app
-  local FW=20 h; h=$(get_host)
-  hcr_load
-  info "En HTTP Custom, en los datos de SSH:"
-  field "TRANSPORTE:" "HCR" "$GRN"
-  field "HOST:PUERTO:" "$h:$PORT_HCR" "$GRN"
-  field "USUARIO Y CLAVE:" "los de una cuenta SSH del panel"
-  case $HCR_MODO in
-    plain) field "ACTIVAR TLS:" "NO" ;;
-    tls)   field "ACTIVAR TLS:" "SI" ;;
-    *)     field "ACTIVAR TLS:" "SI o NO (valen los dos)" ;;
-  esac
-  if [[ $HCR_MODO != plain ]]; then
-    if [[ -s $DOMAIN_F ]]; then field "PERMITIR INSEGURO:" "NO (certificado de dominio)"
-    else field "PERMITIR INSEGURO:" "SI, cuando actives TLS"; fi
-  fi
-  info "Hace falta HTTP Custom 7.10.12 o mas nueva."
-}
-
-hcr_quita() {   # programa, entrada interna, certificado y usuario
-  systemctl stop vps-hcrssh >/dev/null 2>&1
-  rm -f /etc/systemd/system/vps-hcrssh.service "$HCR_BIN" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-hcr.sh "$BASE"/motor.off.hcr*
-  rm -rf "$HCR_DIR"
-  [[ -x /usr/local/bin/vps-netopt ]] && /usr/local/bin/vps-netopt iw off
-  userdel vpshcr >/dev/null 2>&1
-  return 0
 }
 
 # ------------------------- Cuentas SSH (originales) -------------------
@@ -8922,7 +4748,7 @@ ssh_create() {
   [[ $l =~ ^[0-9]+$ ]] || { err "Limite invalido"; return 1; }
   exp=$(date -d "+$d days" +%F)
   useradd -M -s /bin/false -e "$exp" "$u" || { err "No se pudo crear el usuario"; return 1; }
-  set_pass "$u" "$p"
+  echo "$u:$p" | chpasswd
   px_del "$u"                                     # una cuenta normal no tiene hora exacta de vencimiento
   if ! db_add "$USERDB" "$u|$p|$exp|$l"; then
     userdel -f "$u" 2>/dev/null
@@ -8949,7 +4775,7 @@ seq_make() {   # prefijo clave limite archivo.seq fecha [hasta]  (con el candado
     n=$(( n + 1 ))
   done
   useradd -M -s /bin/false -e "$exp" "$u" || { err "No se pudo crear el usuario $u"; return 1; }
-  if ! set_pass "$u" "$pass"; then
+  if ! echo "$u:$pass" | chpasswd; then
     userdel -f "$u" 2>/dev/null
     err "No se pudo asignar la contrasena de $u"; return 1
   fi
@@ -9009,7 +4835,6 @@ test_user() {
 days_left() {   # fecha ahora_en_segundos  ->  DL = dias que faltan (hacia abajo); calculo sin lanzar date
   local s r y m d e yoe
   DL=0
-  [[ $1 == *[0-9]* ]] || return 0
   if [[ $1 =~ ^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]]; then
     y=${BASH_REMATCH[1]}; m=$(( 10#${BASH_REMATCH[2]} )); d=$(( 10#${BASH_REMATCH[3]} ))
     y=$(( 10#$y )); r=31
@@ -9055,9 +4880,8 @@ acct_table() {   # archivo
     printf '%s  %s %-28s%-9s%s%s\n' "$LYE" "$num" Cuenta Fecha Dia "$RST"
   fi
   line_dash
-  while IFS='|' read -r n p e l || [[ -n $n ]]; do
+  while IFS='|' read -r n p e l; do
     [[ -n $n ]] || continue
-    [[ $kind == v2 ]] && e=${e%$'\r'}
     ACCT+=("$n")
     if [[ -n ${PXT[$n]:-} ]]; then   # prueba: fecha de su hora de vencimiento y horas que faltan (24h, 5h...)
       r=$(( PXT[$n] - now ))
@@ -9066,7 +4890,6 @@ acct_table() {   # archivo
     else
       days_left "$e" "$now"; d=$DL; fdate "$e"
       if (( d < 0 )); then c=$RED; else c=$GRN; fi
-      [[ $e == *[0-9]* ]] || d='-'               # cuenta sin vencimiento conocido (creada fuera del panel)
     fi
     if [[ $kind == ssh ]]; then
       if [[ -n ${LK[$n]:-} ]]; then sta="${RED}LOK"; else sta="${GRN}ULK"; fi
@@ -9127,7 +4950,7 @@ names_grid() {   # max nombre...
   shift; total=$#
   for u in "$@"; do
     (( n < max )) || break
-    printf -v u '%s%-17.17s%s' "$WHT" "$u" "$RST"; row+=$u
+    row+=$(printf '%s%-17.17s%s' "$WHT" "$u" "$RST")
     n=$(( n + 1 ))
     if (( n % 3 == 0 )); then printf ' %s\n' "$row"; row=''; fi
   done
@@ -9170,9 +4993,8 @@ ssh_confirm_delete() {   # all|sel  nombres...
 # Una cuenta solo sale de users.db si de verdad dejo de existir en el sistema; si no se pudo
 # borrar, queda en la lista para poder reintentarlo.
 ssh_remove() {   # nombres...
-  local u list ses
+  local u list
   local -a gone=() failed=()
-  ses=$(/usr/local/bin/vps-sessions 2>/dev/null)             # las sesiones de Dropbear corren como root: pkill no las ve
   (( $# > 20 )) && info "Eliminando $# cuentas..."
   for u in "$@"; do
     valid_name "$u" || { failed+=("$u"); continue; }
@@ -9181,7 +5003,6 @@ ssh_remove() {   # nombres...
       gone+=("$u"); continue
     fi
     pkill -KILL -u "$u" 2>/dev/null
-    awk -v u="$u" '$1 == u {print $2}' <<< "$ses" | xargs -r kill -9 2>/dev/null
     userdel -f "$u" 2>/dev/null
     if id "$u" >/dev/null 2>&1; then failed+=("$u"); else gone+=("$u"); fi
   done
@@ -9238,7 +5059,7 @@ ssh_delete() {
 ssh_delete_all() {
   local u
   local -a all=()
-  while IFS='|' read -r u _ || [[ -n $u ]]; do [[ -n $u ]] && all+=("$u"); done < "$USERDB"
+  while IFS='|' read -r u _; do [[ -n $u ]] && all+=("$u"); done < "$USERDB"
   (( ${#all[@]} )) || { warn "No hay cuentas creadas"; return 1; }
   ssh_confirm_delete all "${all[@]}" || return $?
   ssh_remove "${all[@]}"
@@ -9264,170 +5085,50 @@ ssh_passwd() {
   valid_name "$u" && grep -q "^${u}|" "$USERDB" || { err "Usuario no encontrado"; return 1; }
   rd_pass0 "NUEVA CONTRASENA:" p || return 3
   [[ $p != *"|"* && -n $p ]] || { err "La contrasena no puede contener '|'"; return 1; }
-  set_pass "$u" "$p" && db_set "$u" 2 "$p" && ok "Nueva contrasena de $u: $p"
+  echo "$u:$p" | chpasswd && db_set "$u" 2 "$p" && ok "Nueva contrasena de $u: $p"
 }
 
 # ------------------------- Cuentas V2Ray (originales) -----------------
 v2_edit() {
   local t; t=$(mktemp)
-  if jq "$@" "$V2CFG" > "$t" && [[ -s $t ]]; then cat "$t" > "$V2CFG"; rm -f "$t"
+  if jq "$@" "$V2CFG" > "$t"; then cat "$t" > "$V2CFG"; rm -f "$t"
   else rm -f "$t"; err "No se pudo editar $V2CFG"; return 1; fi
 }
 
-# Las cuentas de V2Ray estan en dos sitios: v2ray.db (nombre|uuid|vencimiento, lo que muestra el panel) y config.json (lo
-# que V2Ray acepta de verdad). El panel solo miraba v2ray.db: las cuentas creadas por otra via (una web, un bot, otro script,
-# una edicion a mano) funcionaban sin aparecer en la lista. v2_sync se ejecuta antes de mostrar, crear, renovar o eliminar, y
-# vps-cleanup lo hace cada minuto:
-#   - esta en V2Ray y no en el panel  ->  entra en la lista (sin fecha, porque no se conoce: no vence hasta que la renueves)
-#   - vencida                         ->  V2Ray deja de aceptarla, aunque la eliminacion automatica este apagada
-# Nunca da de alta por su cuenta algo que se quito de V2Ray. No hace nada (ni lanza un solo programa) si ninguno de los dos
-# archivos cambio desde la ultima vez.
-v2_sync() {
-  local m=$RUN_DIR/v2.sync
-  [[ -f $V2CFG && -x /usr/local/bin/vps-v2user ]] || return 0
-  [[ -f $m && ! $V2CFG -nt $m && ! $V2DB -nt $m ]] && return 0
-  /usr/local/bin/vps-v2user iguala >> "$LOG" 2>&1
+v2_link() { # nombre uuid
+  local j
+  j=$(jq -nc --arg ps "$1" --arg add "$(get_host)" --arg id "$2" --arg port "$PORT_V2RAY" --arg path "$V2PATH" \
+    '{v:"2",ps:$ps,add:$add,port:$port,id:$id,aid:"0",net:"ws",type:"none",host:"",path:$path,tls:""}')
+  echo "vmess://$(printf '%s' "$j" | base64 -w0)"
 }
-
-v2_links() {   # lineas "nombre|uuid" por la entrada  ->  un enlace por linea (un solo jq para todas)
-  local h tls='' sni=''
-  h=$(get_host)
-  v2_tls_active && { tls=tls; sni=$h; }            # con TLS: host y SNI = el dominio del certificado
-  jq -rR --arg add "$h" --arg port "$PORT_V2RAY" --arg path "$V2PATH" --arg tls "$tls" --arg sni "$sni" \
-    'split("|") as $c | {v:"2",ps:$c[0],add:$add,port:$port,id:$c[1],aid:"0",net:"ws",type:"none",host:$sni,path:$path,tls:$tls}
-     + (if $tls == "tls" then {sni:$sni} else {} end) | "vmess://" + (tojson | @base64)'
-}
-v2_link() { v2_links <<< "$1|$2"; }   # nombre uuid
 
 v2_need() { [[ -f $V2CFG ]] || { err "V2Ray no esta instalado (Protocolos > V2RAY)."; return 1; }; }
-
-# ---- TLS en V2Ray (certificado Let's Encrypt del dominio guardado en GEN DOMI/CERT-SSL) ----
-v2_tls_certs() {   # copia el certificado del dominio a $V2TLS_DIR: V2Ray corre como "nobody" y no lee /etc/letsencrypt
-  local d g l
-  d=$(cat "$DOMAIN_F" 2>/dev/null)
-  l=/etc/letsencrypt/live/$d
-  [[ -n $d && -s $l/fullchain.pem && -s $l/privkey.pem ]] || return 1
-  g=$(id -gn nobody 2>/dev/null); g=${g:-nogroup}
-  install -d -m 755 "$V2TLS_DIR" &&
-  install -m 644 -o root -g "$g" "$l/fullchain.pem" "$V2TLS_DIR/fullchain.pem" &&
-  install -m 640 -o root -g "$g" "$l/privkey.pem" "$V2TLS_DIR/privkey.pem"
-}
-
-v2_tls_hook() {   # en cada renovacion de Let's Encrypt V2Ray toma el certificado nuevo
-  mkdir -p /etc/letsencrypt/renewal-hooks/deploy
-  cat > /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh <<EOF
-#!/bin/sh
-[ -f "$V2TLS_ON" ] || exit 0
-d=\$(cat "$DOMAIN_F" 2>/dev/null)
-[ -n "\$d" ] || exit 0
-[ -z "\$RENEWED_LINEAGE" ] || [ "\$RENEWED_LINEAGE" = "/etc/letsencrypt/live/\$d" ] || exit 0
-[ -s "/etc/letsencrypt/live/\$d/fullchain.pem" ] && [ -s "/etc/letsencrypt/live/\$d/privkey.pem" ] || exit 0
-g=\$(id -gn nobody 2>/dev/null); g=\${g:-nogroup}
-install -m 644 -o root -g "\$g" "/etc/letsencrypt/live/\$d/fullchain.pem" "$V2TLS_DIR/fullchain.pem" || exit 0
-install -m 640 -o root -g "\$g" "/etc/letsencrypt/live/\$d/privkey.pem" "$V2TLS_DIR/privkey.pem" || exit 0
-systemctl restart v2ray 2>/dev/null
-exit 0
-EOF
-  chmod 755 /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
-}
-
-v2_tls_apply() {   # reescribe la config segun el estado de TLS y reinicia V2Ray solo si cambio algo
-  v2_sync
-  v2_write_config
-  v2_test || return 1
-  svc_restart v2ray
-  fw_sync
-  verify v2ray V2Ray
-}
-
-v2_tls_enable() {
-  v2_tls_certs || { err "No hay certificado de dominio. Usa antes PREPARACION DEL SISTEMA > GEN DOMI/CERT-SSL (opcion 21)."; return 1; }
-  install_tools || return 1            # vps-probe con la prueba TLS de V2Ray
-  v2_tls_hook
-  : > "$V2TLS_ON"
-  if ! v2_tls_apply; then
-    warn "V2Ray no arranco con TLS: se vuelve a la configuracion sin TLS."
-    rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
-    v2_tls_apply >/dev/null 2>&1
-    return 1
-  fi
-}
-
-v2_tls_disable() {
-  rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
-  rm -rf "$V2TLS_DIR"
-  v2_tls_apply
-}
-
-v2_tls_sync() {   # cambio de dominio o de certificado (GEN DOMI/CERT-SSL): V2Ray toma el nuevo o vuelve a quedar sin TLS
-  v2_tls_on && [[ -f $V2CFG ]] || return 0
-  if ! v2_tls_certs; then
-    warn "V2Ray: ya no hay certificado de dominio, vuelve a funcionar sin TLS (los enlaces cambian)."
-    rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
-    rm -rf "$V2TLS_DIR"
-  fi
-  v2_tls_apply
-}
-
-v2_tls_menu() {
-  v2_need || return 1
-  local c d
-  d=$(cat "$DOMAIN_F" 2>/dev/null)
-  if v2_tls_on; then
-    field "TLS:" "ACTIVADO" "$GRN"
-    field "DOMINIO:" "${d:-ninguno}"
-    field "PUERTO:" "$PORT_V2RAY"
-    line_eq
-    info "Si lo desactivas, V2Ray queda sin TLS y los enlaces cambian."
-    menu_end
-    rd0 "ENTER PARA DESACTIVAR: " c || return 3
-    v2_tls_disable || return 1
-    ok "TLS desactivado en V2Ray. Usa los enlaces nuevos:"
-  else
-    field "TLS:" "DESACTIVADO" "$RED"
-    field "DOMINIO:" "${d:-ninguno}"
-    field "PUERTO:" "$PORT_V2RAY"
-    line_eq
-    if [[ -z $d ]]; then
-      warn "Primero guarda tu dominio con su certificado: PREPARACION DEL SISTEMA > GEN DOMI/CERT-SSL (opcion 21)."
-      return 1
-    fi
-    info "Se usa el certificado de $d (Let's Encrypt, valido: en la app deja Insecure apagado)."
-    info "En la app: TLS activado, y host y SNI = $d"
-    menu_end
-    rd0 "ENTER PARA ACTIVAR: " c || return 3
-    v2_tls_enable || return 1
-    ok "TLS activado en V2Ray. Importa los enlaces nuevos:"
-  fi
-  echo
-  v2_list
-}
 
 
 v2_delete() {
   v2_need || return 1
   local n c
-  v2_sync
   pick_account "$V2DB" || return $?
   n=$PICK
-  grep -qF "$n|" "$V2DB" || { err "Cuenta no encontrada"; return 1; }
+  valid_name "$n" && grep -q "^${n}|" "$V2DB" || { err "Cuenta no encontrada"; return 1; }
   rd "ELIMINAR LA CUENTA $n? (s/N): " c
   [[ $c == [sS]* ]] || return 3
-  # base, configuracion y V2Ray en marcha en un solo paso (con el candado de las cuentas): ninguna queda a medias
-  /usr/local/bin/vps-v2user borra "$n" >> "$LOG" 2>&1 || { err "No se pudo actualizar v2ray.db"; return 1; }
+  v2_edit --arg em "$n" '.inbounds[0].settings.clients |= map(select(.email != $em))' || return 1
+  db_filter "$V2DB" awk -F'|' -v n="$n" '$1 != n' || { err "No se pudo actualizar v2ray.db"; return 1; }
+  systemctl restart v2ray
   ok "Cuenta $n eliminada"
 }
 
 v2_renew() {
   local n d exp
-  v2_sync
   pick_account "$V2DB" || return $?
   n=$PICK
-  grep -qF "$n|" "$V2DB" || { err "Cuenta no encontrada"; return 1; }
+  valid_name "$n" && grep -q "^${n}|" "$V2DB" || { err "Cuenta no encontrada"; return 1; }
   rd_def0 "DIAS DESDE HOY PARA $n [30]:" d 30 || return 3
   [[ $d =~ ^[0-9]+$ ]] || { err "Dias invalidos"; return 1; }
   exp=$(date -d "+$d days" +%F)
-  /usr/local/bin/vps-v2user renueva "$n" "$exp" >> "$LOG" 2>&1 || { err "No se pudo actualizar v2ray.db"; return 1; }
+  db_filter "$V2DB" env U="$n" V="$exp" awk -F'|' -v OFS='|' '$1==ENVIRON["U"]{$3=ENVIRON["V"]}1' \
+    || { err "No se pudo actualizar v2ray.db"; return 1; }
   ok "$n vence el $exp"
 }
 
@@ -9448,7 +5149,6 @@ proto_action() {   # no instalado: lo instala; instalado: lo inicia o lo detiene
   u=$(svc_unit "$k")
   if is_on "$k"; then
     systemctl disable --now "$u" >/dev/null 2>&1
-    svc_cut "$u"
     ok "${k^^} detenido"
   else
     log_use "$k" "Iniciar $nm"
@@ -9474,7 +5174,6 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
   log_use "$k" "Desinstalar $nm"
   u=$(svc_unit "$k")
   systemctl disable --now "$u" >> "$LOG" 2>&1
-  svc_cut "$u"
   [[ $k == ovpnudp ]] && veil_installed && veil_remove      # el disfraz VEIL no sirve sin OpenVPN UDP
   case $k in
     ssl)       systemctl stop vps-sslws >/dev/null 2>&1
@@ -9483,10 +5182,8 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
     squid)     run "Quitando squid" apt-get purge -y squid
                rm -f /etc/systemd/system/squid.service.d/vpspanel.conf ;;
     v2ray)     rm -f /usr/local/bin/v2ray "$V2CFG" /etc/systemd/system/v2ray.service       # las cuentas quedan en v2ray.db
-               rm -rf "$V2TLS_DIR"; rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
                rm -rf /usr/local/share/v2ray /etc/systemd/system/v2ray.service.d ;;
-    udp)       /usr/local/bin/vps-fw udpclean "$PORT_UDP"; rm -rf /etc/udp-custom
-               rm -f "$UDP_ACEL" "$UDP_ACEL_SRC" "$BASE/motor.off.udp" ;;
+    udp)       /usr/local/bin/vps-fw udpclean "$PORT_UDP"; rm -rf /etc/udp-custom "$UDP_RESERVA" ;;
     slowdns)   rm -f /usr/local/bin/dnstt-server ;;                                        # las llaves quedan en $BASE/slowdns
     openvpn)   rm -f "$OVPN_DIR/server.conf"                                               # la CA queda: el .ovpn sigue valido
                [[ -f $OVPN_DIR/server-udp.conf ]] || rm -f /etc/pam.d/openvpn-vpspanel ;;  # la regla de PAM la sigue usando OpenVPN UDP
@@ -9494,7 +5191,6 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
                [[ -f $OVPN_DIR/server.conf ]] || rm -f /etc/pam.d/openvpn-vpspanel ;;      # la regla de PAM la sigue usando OpenVPN TCP
     wireguard) mkdir -p "$BASE/wireguard"; mv -f "$WG_CONF" "$BASE/wireguard/wg0.conf.bak" 2>/dev/null ;;
     psiphon)   rm -f /usr/local/bin/psiphond ;;                                            # las llaves quedan en $PSI_DIR
-    hcr)       hcr_quita ;;                                                                # los ajustes quedan en $HCR_CONF
   esac
   [[ $u == vps-* || $u == udp-custom ]] && rm -f "/etc/systemd/system/$u.service"
   systemctl daemon-reload
@@ -9551,10 +5247,8 @@ banner_path() { if banner_on; then printf '%s' "$BANNER"; else printf 'none'; fi
 banner_opt()  { banner_on && printf -- '-b %s' "$BANNER"; return 0; }
 
 banner_apply() {   # aplica el estado actual a OpenSSH y a Dropbear
-  local k
   cfg_ssh
   apply_proto dropbear
-  motor_ok && for k in ws socks wsepro ssl hcr; do apply_proto "$k" >/dev/null 2>&1; done
   return 0
 }
 
@@ -9625,10 +5319,6 @@ cfg_banner() {
 #     menos datos esperando en el socket (menos latencia) y keepalive de 5 minutos (mantiene las
 #     conexiones a traves del NAT de las operadoras y libera las muertas).
 #  8. Archivos abiertos: 65535 por servicio; con muchos usuarios UDP Custom y BadVPN se quedan cortos.
-#  9. Puertos de salida: cada conversacion UDP de BadVPN ocupa uno de los 28232 que el kernel reparte; al acabarse, nadie
-#     abre ninguna mas. Pasan a ser 48617. Los puertos del panel quedan apartados (udp_reserve).
-# 10. Conexiones cuyo cliente desaparecio (movil sin cobertura): el kernel insistia 15 minutos, reservando memoria; ahora
-#     algo menos de 2, lo mismo que tarda SSH en dar por muerta la sesion.
 # Nunca baja un valor que ya este mas alto, guarda los originales y se puede deshacer.
 ram_mb()    { awk '/^MemTotal:/ {print int($2 / 1024); exit}' /proc/meminfo 2>/dev/null; }
 net_dev()   { awk 'NR > 1 && $2 == "00000000" && $8 == "00000000" {print $1; exit}' /proc/net/route 2>/dev/null; }
@@ -9652,11 +5342,6 @@ badvpn_opts() {   # con la optimizacion: 64 conexiones por usuario (40 con poca 
   else echo "--max-connections-for-client 20"; fi
 }
 
-badvpn_flows() {   # conversaciones UDP por usuario en el motor nativo: cada una ocupa unos 5 KB, no 78
-  local r; r=$(ram_mb)
-  if [[ $r =~ ^[0-9]+$ ]] && (( r < 900 )); then echo 128; else echo 256; fi
-}
-
 badvpn_mem() {   # tope de memoria de BadVPN (40% de la RAM): si lo pasa, se reinicia solo BadVPN
   local r
   netopt_on || return 0
@@ -9673,7 +5358,6 @@ dropbear_win() {   # ventana de recepcion por conexion de Dropbear (limita la su
 }
 
 netopt_list() {   # clave|valor|modo   max: solo sube  min: solo baja  set: fija  top: sube el maximo (3 numeros)
-                  # puertos: amplia el rango de salida si es el de fabrica
   local ct r d=1048576
   r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
   (( r < 900 )) && d=524288                        # buffer inicial de los sockets UDP (rafagas sin perdidas)
@@ -9689,8 +5373,7 @@ netopt_list() {   # clave|valor|modo   max: solo sube  min: solo baja  set: fija
     'net.ipv4.tcp_mtu_probing|1|set' 'net.ipv4.tcp_slow_start_after_idle|0|set' \
     'net.ipv4.tcp_notsent_lowat|131072|min' 'net.ipv4.tcp_tw_reuse|1|set' \
     'net.ipv4.tcp_keepalive_time|300|min' 'net.ipv4.tcp_keepalive_intvl|30|min' \
-    'net.ipv4.tcp_keepalive_probes|5|min' 'net.ipv4.tcp_retries2|8|min' \
-    'net.ipv4.ip_local_port_range|16384 65000|puertos'
+    'net.ipv4.tcp_keepalive_probes|5|min'
   modprobe tcp_bbr 2>/dev/null
   grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null &&
     echo 'net.ipv4.tcp_congestion_control|bbr|set'
@@ -9698,10 +5381,8 @@ netopt_list() {   # clave|valor|modo   max: solo sube  min: solo baja  set: fija
     ct=$(( r * 128 )); (( ct < 65536 )) && ct=65536; (( ct > 1048576 )) && ct=1048576
     printf '%s\n' "net.netfilter.nf_conntrack_max|$ct|max" \
       'net.netfilter.nf_conntrack_tcp_timeout_established|7440|min' \
-      'net.netfilter.nf_conntrack_tcp_timeout_time_wait|30|min' \
       'net.netfilter.nf_conntrack_udp_timeout_stream|180|max'
   fi
-  proto_installed hcr && hcr_red_list
   return 0
 }
 
@@ -9713,7 +5394,6 @@ netopt_target() {   # actual valor modo  ->  valor final (nunca empeora lo que y
     top) read -r a b c <<< "$cur"
          [[ $c =~ ^[0-9]+$ ]] && (( c >= val )) && { echo "$cur"; return; }
          echo "${a:-4096} ${b:-131072} $val"; return ;;
-    puertos) [[ $cur == '32768 60999' ]] || { echo "$cur"; return; } ;;   # solo si es el de fabrica
   esac
   echo "$val"
 }
@@ -9726,22 +5406,6 @@ install_netopt() {   # vps-netopt: reparte la red entre los nucleos (RPS) en cad
 # nucleo atiende toda la red y limita los Mbps con muchos usuarios (sobre todo UDP Custom).
 #   vps-netopt        lo aplica (vps-netopt.service lo ejecuta en cada arranque)
 #   vps-netopt off    lo quita
-#   vps-netopt iw     HCR abre una conexion por peticion y cada una arranca con 10 paquetes: con 24 llega antes a la
-#                     velocidad de la linea (con mas, las lineas lentas pierden paquetes). "iw off" la deja como estaba
-ventana() {   # 24 | ''  ->  ventana inicial de la ruta de salida (se cambia de una vez; una puesta por el administrador no se toca)
-  local r n
-  while read -r r; do
-    [[ $r == default* && ! $r =~ nexthop|nhid ]] || continue
-    r=${r/ linkdown/}                              # al arrancar, el cable puede no estar listo todavia
-    n=${r/ initcwnd 24/}
-    [[ $n == *initcwnd* ]] && continue
-    [[ -n $1 ]] && n+=" initcwnd $1"
-    # shellcheck disable=SC2086
-    [[ ${n// /} == "${r// /}" ]] || ip -4 route change $n 2>/dev/null
-  done < <(ip -4 route show default 2>/dev/null)
-}
-[[ ${1:-} == iw ]] && { if [[ ${2:-} == off ]]; then ventana ''; else ventana 24; fi; exit 0; }
-[[ ${1:-} == off ]] && ventana ''
 dev=$(awk 'NR > 1 && $2 == "00000000" && $8 == "00000000" {print $1; exit}' /proc/net/route 2>/dev/null)
 [[ -n $dev && -d /sys/class/net/$dev/queues ]] || exit 0
 q=( /sys/class/net/"$dev"/queues/rx-* )
@@ -9801,7 +5465,6 @@ netopt_apply() {   # [quiet]
   # la opcion BBR anterior queda dentro de esta (se guarda para poder deshacer)
   [[ -f /etc/sysctl.d/99-vpspanel.conf && ! -f $BASE/netopt.99 ]] && cp /etc/sysctl.d/99-vpspanel.conf "$BASE/netopt.99"
   [[ -z $quiet ]] && info "Ajustando el kernel (UDP, TCP y conntrack)..."
-  udp_reserve                      # antes de ampliar el rango de puertos de salida
   while IFS='|' read -r k v m; do
     cur=$(sysv "$k")
     if [[ -z $cur ]]; then badk+=("$k"); continue; fi             # no existe en este kernel
@@ -9851,7 +5514,7 @@ netopt_apply() {   # [quiet]
   fi
   netopt_services "$quiet"
   # si aun falta uvloop (apt estaba ocupado), se instala y los proxies activos lo toman
-  if proxy_python && ! uvloop_ok && uvloop_install; then
+  if proxy_installed && ! uvloop_ok && uvloop_install; then
     systemctl try-restart vps-ws vps-socks vps-wsepro vps-stunnel >> "$LOG" 2>&1
   fi
   # las perdidas se cuentan desde aqui: sin los paquetes caidos mientras se reiniciaban los servicios
@@ -10025,7 +5688,7 @@ netopt_diag() {
     nline "CONNTRACK:" "$cnt de $max ($pct%)" "$st2"
   else nline "CONNTRACK:" "sin NAT (no hace falta)" na; fi
   if proto_installed badvpn; then
-    w=$(sed -n 's/^ExecStart=.*--\(flujos\|max-connections-for-client\) \([0-9]*\).*/\2/p' /etc/systemd/system/vps-badvpn.service 2>/dev/null | head -1)
+    w=$(sed -n 's/.*--max-connections-for-client \([0-9]*\).*/\1/p' /etc/systemd/system/vps-badvpn.service 2>/dev/null | head -1)
     if (( ${w:-0} >= 40 )); then st2=ok; else st2=warn; fi
     nline "BADVPN:" "${w:--} conexiones UDP/usuario" "$st2"
   else nline "BADVPN:" "no instalado" na; fi
@@ -10041,7 +5704,7 @@ netopt_diag() {
   if [[ $(sysv net.ipv4.tcp_slow_start_after_idle) == 0 ]]; then nline "TRAS PAUSAS:" "sigue a toda velocidad" ok
   else nline "TRAS PAUSAS:" "vuelve a arranque lento" warn; fi
   if proto_installed dropbear; then
-    w=$(sed -n 's/^ExecStart=.*-W[ ,]\([0-9]*\).*/\1/p' /etc/systemd/system/vps-dropbear.service 2>/dev/null | head -1)
+    w=$(sed -n 's/.* -W \([0-9]*\) .*/\1/p' /etc/systemd/system/vps-dropbear.service 2>/dev/null | head -1)
     if (( ${w:-0} >= 131072 )); then st2=ok; else st2=warn; fi
     nline "DROPBEAR:" "ventana $(hsize "${w:-0}")" "$st2"
   fi
@@ -10158,15 +5821,12 @@ cfg_domain() {
   ensure_base || return 1
   log_use dominio "Dominio y certificado"
   local d rc
-  local -a kt=()
   menu_end1
   rd0 "Dominio (vacio = certificado autofirmado con la IP): " d || return 3
   if [[ -z $d ]]; then
     rm -f "$DOMAIN_F"
     mk_selfsigned "$IP"
     ok "Certificado autofirmado generado"
-    v2_tls_sync
-    hcr_tls_sync
     return 0
   fi
   [[ $d =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { err "Dominio invalido"; return 1; }
@@ -10178,7 +5838,7 @@ cfg_domain() {
   cat > /etc/letsencrypt/renewal-hooks/pre/vpspanel.sh <<'EOF'
 #!/bin/sh
 : > /run/vpspanel-80.stopped
-for u in vps-ws vps-socks vps-wsepro v2ray squid vps-psiphon vps-hcr; do
+for u in vps-ws vps-socks vps-wsepro v2ray squid vps-psiphon; do
   pid=$(systemctl show -p MainPID --value "$u" 2>/dev/null)
   [ -n "$pid" ] && [ "$pid" != 0 ] || continue
   if ss -Hltnp 'sport = :80' 2>/dev/null | grep -q "pid=$pid,"; then
@@ -10207,9 +5867,7 @@ EOF
   chmod 755 /etc/letsencrypt/renewal-hooks/{pre,post,deploy}/vpspanel.sh
 
   /etc/letsencrypt/renewal-hooks/pre/vpspanel.sh
-  # clave ECDSA: firmar cada conexion TLS nueva cuesta 28 veces menos CPU que con RSA (certbot anterior a la 1.10 no la ofrece)
-  certbot --help all 2>/dev/null | grep -q -- '--key-type' && kt=(--key-type ecdsa)
-  certbot certonly --standalone -d "$d" "${kt[@]}" --non-interactive --agree-tos --register-unsafely-without-email 2>&1 | tee -a "$LOG"
+  certbot certonly --standalone -d "$d" --non-interactive --agree-tos --register-unsafely-without-email 2>&1 | tee -a "$LOG"
   rc=${PIPESTATUS[0]}
   /etc/letsencrypt/renewal-hooks/post/vpspanel.sh
   (( rc == 0 )) || { err "certbot fallo: verifica que $d apunte a $IP y que el puerto 80 este abierto en el proveedor."; return 1; }
@@ -10217,9 +5875,6 @@ EOF
   echo "$d" > "$DOMAIN_F"
   /etc/letsencrypt/renewal-hooks/deploy/vpspanel.sh
   ok "Certificado Let's Encrypt instalado para $d"
-  v2_tls_sync
-  hcr_tls_sync
-  return 0
 }
 
 cfg_root() {
@@ -10250,7 +5905,7 @@ restart_services() {   # reinicia lo que esta activo (todo a la vez) y comprueba
   ok "Servicios reiniciados"
 }
 
-autostart_on() { [[ -r /root/.bashrc && $(< /root/.bashrc) == *vpspanel-autostart* ]]; }
+autostart_on() { grep -q 'vpspanel-autostart' /root/.bashrc 2>/dev/null; }
 
 autostart_enable() {
   autostart_on || echo '[[ $- == *i* && -z "${VPSPANEL_ACTIVE:-}" ]] && vpspanel # vpspanel-autostart' >> /root/.bashrc
@@ -10315,15 +5970,14 @@ uninstall_all() {
   rd0 "CONSERVAR LAS COPIAS DE SEGURIDAD? (S/n): " keep || return 3
   NO_AUTOBK=1                                    # desde aqui no se crean mas copias automaticas
   netopt_on && netopt_revert >/dev/null 2>&1     # el kernel y la red vuelven a los valores que tenian
-  while IFS='|' read -r u p _ || [[ -n $u ]]; do
+  while IFS='|' read -r u p _; do
     [[ -n $u ]] || continue
     if id "$u" >/dev/null 2>&1 && ! panel_uid "$u"; then continue; fi   # nunca root ni cuentas del sistema
     pkill -KILL -u "$u" 2>/dev/null; userdel -f "$u" 2>/dev/null
   done < "$USERDB"
   for s in vps-dropbear vps-stunnel vps-sslws vps-badvpn vps-ws vps-socks vps-wsepro vps-slowdns \
-           udp-custom vps-psiphon vps-hcr vps-hcrssh vps-firewall vps-netopt; do
+           udp-custom vps-psiphon vps-firewall vps-netopt; do
     systemctl disable --now "$s" >/dev/null 2>&1
-    svc_cut "$s"
     rm -f "/etc/systemd/system/$s.service"
   done
   systemctl disable --now squid v2ray >/dev/null 2>&1
@@ -10343,18 +5997,14 @@ uninstall_all() {
   fi
   [[ -x /usr/local/bin/vps-fw ]] && { /usr/local/bin/vps-fw udpclean "$PORT_UDP"; /usr/local/bin/vps-fw clear; }
   systemctl daemon-reload
+  web_purge                                      # la pagina web de cuentas (si estaba instalada)
   rm -rf /etc/udp-custom
   rm -f /usr/local/bin/{vps-ws.py,vps-proxy.py,vps-probe,vps-fw,vps-sessions,vps-limiter,vps-cleanup,vps-rollback,vps-netopt,badvpn-udpgw,dnstt-server,psiphond,wireguard-go}
   rm -f /etc/systemd/system/vps-netopt.service "$NETOPT_CONF" "$NETOPT_MODS" "$NETOPT_HASH" "$UDP_RESERVA"
   rm -f /etc/systemd/system/squid.service.d/vpspanel.conf
   rm -f /etc/cron.d/vpspanel /etc/sysctl.d/99-vpspanel.conf /etc/sysctl.d/99-vpspanel-forward.conf
   rm -f /etc/ssh/sshd_config.d/00-vpspanel.conf /etc/ssh/sshd_config.d/01-vpspanel-root.conf
-  sed -i '/# vpspanel$/d' /etc/pam.d/sshd 2>/dev/null
-  rm -rf /etc/systemd/system/ssh.service.d/vpspanel.conf "${MOTOR%/*}" "$MOTOR_OLD" "${MOTOR_SRC%/*}" /usr/local/bin/vps-v2user
-  hcr_quita
-  userdel vpsmotor >/dev/null 2>&1; systemctl daemon-reload
-  rm -f /etc/letsencrypt/renewal-hooks/{pre,post,deploy}/vpspanel.sh /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
-  rm -rf "$V2TLS_DIR"
+  rm -f /etc/letsencrypt/renewal-hooks/{pre,post,deploy}/vpspanel.sh
   systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
   autostart_on && sed -i '/vpspanel-autostart/d' /root/.bashrc
   rm -rf "$BASE" "$LOG_DIR" "$UPD_DIR" "$RUN_DIR"
@@ -10395,7 +6045,7 @@ self_install() {
 #   por evento: antes de actualizar, restaurar o desinstalar, y a mano (COPIAS DE SEGURIDAD)
 # Restaurar UNE las cuentas (las de la copia + las actuales que no estan en ella): no borra ninguna.
 # Lo que nunca se copia ni se restaura (temporales, candados y marcas propias de este servidor):
-BK_SKIP='^(\.prep|\.helpers|\.ram|\.netopt(\.base)?|netopt\.(orig|99)|[^/]*\.lock|fw\.(ports|nat)|health\.list|motor\.off.*|.*\.tmp|(.*/)?\.tmp-.*)$'
+BK_SKIP='^(\.prep|\.helpers|\.netopt(\.base)?|netopt\.(orig|99)|[^/]*\.lock|fw\.(ports|nat)|health\.list|.*\.tmp|(.*/)?\.tmp-.*)$'
 BK_DBS='^(users\.db|v2ray\.db|users\.exp|quick\.seq|test\.seq)$'   # se unen aparte al restaurar
 
 bk_files() { ls -1 "$BK_DIR"/vpspanel-*.tar.gz 2>/dev/null | LC_ALL=C sort -r; }   # la mas reciente primero
@@ -10407,7 +6057,7 @@ mf_get() {   # clave MANIFEST  ->  valor (solo caracteres seguros: la copia pued
 bk_fingerprint() {   # huella rapida (nombres, tamanos, fechas): si no cambio, no hace falta copiar
   {                    # sin candados ni temporales (el cron abre cleanup.lock cada minuto)
     find "$BASE" -type f ! -name '*.lock' ! -name '*.tmp' ! -name '.tmp-*' ! -name 'fw.ports' ! -name 'fw.nat' \
-      ! -name 'health.list' ! -name 'motor.off*' ! -name '.ram' ! -name '.prep' ! -name '.helpers' ! -name '.netopt*' -printf '%P %s %T@\n' 2>/dev/null
+      ! -name 'health.list' ! -name '.prep' ! -name '.helpers' ! -name '.netopt*' -printf '%P %s %T@\n' 2>/dev/null
     stat -c '%n %s %Y' "$OVPN_DIR/ca.crt" "$OVPN_DIR/server.key" "$WG_CONF" /etc/shadow 2>/dev/null
   } | LC_ALL=C sort | sha256sum | cut -d' ' -f1
 }
@@ -10461,9 +6111,8 @@ bk_manifest() {   # carpeta motivo hash
 
 _bk_snap() {   # motivo  ->  (con el candado de las copias) imprime la ruta de la copia; 3 = sin cambios
   local why=$1 fp h tmp name='' free i
-  : > "$BK_DIR/.t0"                              # hora de esta revision: lo que cambie desde ya se vuelve a mirar
   fp=$(bk_fingerprint)
-  [[ $why == auto && $fp == "$(cat "$BK_DIR/.fp" 2>/dev/null)" ]] && { touch -r "$BK_DIR/.t0" "$BK_DIR/.fp"; return 3; }
+  [[ $why == auto && $fp == "$(cat "$BK_DIR/.fp" 2>/dev/null)" ]] && return 3
   free=$(df -Pk "$BK_DIR" 2>/dev/null | awk 'NR == 2 {print $4}')
   if [[ $free =~ ^[0-9]+$ ]] && (( free < 10240 )); then
     err "Disco casi lleno (menos de 10 MB): no se crea la copia."; return 1
@@ -10472,7 +6121,7 @@ _bk_snap() {   # motivo  ->  (con el candado de las copias) imprime la ruta de l
   if ! bk_collect "$tmp"; then rm -rf "$tmp"; err "No se pudieron reunir los datos para la copia."; return 1; fi
   h=$(bk_datahash "$tmp")
   if [[ $why == auto && $h == "$(cat "$BK_DIR/.hash" 2>/dev/null)" ]]; then   # solo cambiaron fechas
-    echo "$fp" > "$BK_DIR/.fp"; touch -r "$BK_DIR/.t0" "$BK_DIR/.fp"; rm -rf "$tmp"; return 3
+    echo "$fp" > "$BK_DIR/.fp"; rm -rf "$tmp"; return 3
   fi
   bk_manifest "$tmp" "$why" "$h"
   for i in 1 2 3; do
@@ -10489,7 +6138,7 @@ _bk_snap() {   # motivo  ->  (con el candado de las copias) imprime la ruta de l
     rm -f "$name.part"; rm -rf "$tmp"; err "No se pudo escribir la copia (disco lleno?)."; return 1
   fi
   rm -rf "$tmp"
-  echo "$h" > "$BK_DIR/.hash"; echo "$fp" > "$BK_DIR/.fp"; touch -r "$BK_DIR/.t0" "$BK_DIR/.fp"
+  echo "$h" > "$BK_DIR/.hash"; echo "$fp" > "$BK_DIR/.fp"
   bk_prune
   printf '%s\n' "$name"
 }
@@ -10520,18 +6169,8 @@ bk_prune() {   # quedan las BK_KEEP automaticas y las BK_KEEP_EV de otros motivo
   return 0
 }
 
-bk_changed() {   # 0 si algun dato del panel cambio despues de la ultima revision (.fp): un solo find, sin leer nada
-  local f
-  local -a x=()
-  [[ -s $BK_DIR/.fp ]] || return 0
-  for f in "$OVPN_DIR/ca.crt" "$OVPN_DIR/server.key" "$WG_CONF" /etc/shadow; do [[ -e $f ]] && x+=("$f"); done
-  # -cnewer: tambien ve lo que se movio, se restauro con su fecha antigua o se borro (cambia su carpeta)
-  [[ -n $(find "$BASE" "${x[@]}" ! -name '*.lock' ! -name 'fw.ports' ! -name 'fw.nat' ! -name 'health.list' \
-            ! -name 'motor.off*' ! -name '.ram' ! -name '.prep' ! -name '.helpers' ! -name '.netopt*' -cnewer "$BK_DIR/.fp" -print -quit 2>/dev/null) ]]
-}
 bk_auto() {   # copia automatica silenciosa (solo si algo cambio)
   [[ -z ${NO_AUTOBK:-} && $EUID -eq 0 && -d $BASE ]] || return 0
-  bk_changed || return 0
   bk_snap auto >/dev/null 2>&1
   return 0
 }
@@ -10603,14 +6242,10 @@ bk_cfg_fp() {   # huella de la configuracion (sin las bases de cuentas): si camb
 # que faltan, con su contrasena, vencimiento y limite) + las actuales que no estan en ella. Nunca
 # toca cuentas del sistema ni root. Luego aplica puertos, llaves y cuentas a lo que este instalado.
 bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD (no restauradas)
-  local w=$1 s=$1/vpspanel-backup f u p e l h a b k fp0 fp1 ban0 ban1 vw=''
+  local w=$1 s=$1/vpspanel-backup f u p e l h a b k fp0 fp1 ban0 ban1
   local -A BH=()
   RST_N=0; RST_BAD=0
   fp0=$(bk_cfg_fp); ban0=$(cat "$BANNER" 2>/dev/null | sha256sum)
-  if veil_installed; then                        # la copia trae otra ventana VEIL: se cierra la de ahora
-    vw=$(veil_win); a=$(sed -n 's/^PORTS=//p' "$s/base/veil/veil.conf" 2>/dev/null | head -n1)
-    if [[ -n $a && $a != "$vw" ]]; then /usr/local/bin/vps-veil-fw down; veil_fw_close "$vw"; fi
-  fi
   # 1) configuracion de $BASE (las bases de cuentas y las secuencias se unen despues)
   while IFS= read -r -d '' f; do
     f=${f#./}
@@ -10624,7 +6259,7 @@ bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD
     while IFS=: read -r u h; do [[ $u =~ ^[a-z_][a-z0-9_-]*$ && -n $h ]] && BH[$u]=$h; done < "$s/extra/shadow"
   fi
   : > "$w/acc.ssh"
-  while IFS='|' read -r u p e l || [[ -n $u ]]; do
+  while IFS='|' read -r u p e l; do
     [[ -n $u ]] || continue
     if ! [[ $u =~ ^[a-z_][a-z0-9_-]{0,31}$ && $e =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && ${l:-1} =~ ^[0-9]+$ ]]; then
       RST_BAD=$(( RST_BAD + 1 )); continue
@@ -10636,14 +6271,13 @@ bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD
       *) warn "No se pudo crear la cuenta $u."; RST_BAD=$(( RST_BAD + 1 )) ;;
     esac
   done < "$s/base/users.db"
-  v2_sync                                        # cuentas V2Ray creadas fuera del panel: tambien son "las actuales"
   # 3) bases de cuentas: las de la copia + las actuales que no estan en ella
   db_filter "$USERDB" awk -F'|' 'FILENAME == ARGV[1] { a[$1]; print; next } !($1 in a)' "$w/acc.ssh" - \
     || { err "No se pudo escribir users.db"; return 1; }
   awk -F'|' 'FILENAME == ARGV[1] { a[$1]; next } ($1 in a) && $2 ~ /^[0-9]+$/' "$w/acc.ssh" "$s/base/users.exp" > "$w/acc.px"
   db_filter "$PX_DB" awk -F'|' 'FILENAME == ARGV[1] { a[$1]; next } FILENAME == ARGV[2] { print; next } !($1 in a)' \
     "$w/acc.ssh" "$w/acc.px" -
-  awk -F'|' 'NF >= 3 && $1 ~ /^[a-z_][a-z0-9_-]*$/ && $2 ~ /^[0-9a-fA-F-]+$/ && $3 ~ /^([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|-)$/' \
+  awk -F'|' 'NF >= 3 && $1 ~ /^[a-z_][a-z0-9_-]*$/ && $2 ~ /^[0-9a-fA-F-]+$/ && $3 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/' \
     "$s/base/v2ray.db" > "$w/acc.v2"
   db_filter "$V2DB" awk -F'|' 'FILENAME == ARGV[1] { a[$1]; print; next } !($1 in a)' "$w/acc.v2" - \
     || { err "No se pudo escribir v2ray.db"; return 1; }
@@ -10676,11 +6310,7 @@ bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD
     if [[ $fp0 != "$fp1" ]]; then
       info "Aplicando la configuracion a los servicios..."
       [[ $ban0 != "$ban1" ]] && cfg_ssh
-      for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon hcr; do apply_proto "$k"; done
-      if veil_installed; then                    # el disfraz VEIL toma la clave y la ventana de la copia
-        [[ $(veil_win) == "$vw" ]] || veil_fw_open "$(veil_win)"
-        veil_fallback_sync; veil_client; svc_restart "$VEIL_UNIT"
-      fi
+      for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon; do apply_proto "$k"; done
     elif [[ -f $V2CFG ]] && v2_test; then
       systemctl try-restart v2ray >/dev/null 2>&1
     fi
@@ -10826,11 +6456,11 @@ data_recover() {   # panel sin datos (instalado de nuevo) y con copias: recupera
 }
 
 reinstall_protos() {   # claves...  ->  instala esos protocolos con los puertos y llaves recuperados
-  local k n=0 HCR_AUTO=1
+  local k n=0
   local -a bad=()
   ensure_base || return 1
   [[ -s $BASE/slowdns/ns ]] && SLOWDNS_NS=$(head -n1 "$BASE/slowdns/ns")   # sin volver a preguntar el NS
-  for k in dropbear ssl badvpn ws socks wsepro squid v2ray udp slowdns openvpn ovpnudp wireguard psiphon hcr; do
+  for k in dropbear ssl badvpn ws socks wsepro squid v2ray udp slowdns openvpn ovpnudp wireguard psiphon; do
     [[ " $* " == *" $k "* ]] || continue
     n=$(( n + 1 ))
     printf '\n %s[%d/%d]%s %s%s%s\n' "$YEL" "$n" "$#" "$RST" "$WHT" "$(proto_label "$k")" "$RST"
@@ -10860,7 +6490,7 @@ data_check() {   # base de cuentas y cuentas del sistema en orden; si no, ofrece
   fi
   # b) cuentas vigentes de users.db que no existen en el sistema (sistema reinstalado o borradas a mano)
   if [[ -s $PX_DB ]]; then while IFS='|' read -r u t; do PXT[$u]=$t; done < "$PX_DB"; fi
-  while IFS='|' read -r u p e l || [[ -n $u ]]; do
+  while IFS='|' read -r u p e l; do
     [[ $u =~ ^[a-z_][a-z0-9_-]{0,31}$ && $e =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && -z ${SYS[$u]:-} ]] || continue
     [[ $e > $today ]] || continue                                  # vencida: vps-cleanup la quita sola
     t=${PXT[$u]:-}; [[ $t =~ ^[0-9]+$ ]] && (( t <= now )) && continue   # prueba ya vencida
@@ -11060,18 +6690,12 @@ upd_refresh() {   # [wait]  ->  si toca, revisa GitHub en segundo plano; "wait" 
 }
 
 upd_pending() {   # 0 si lo publicado en GitHub es distinto de lo instalado (lee lo guardado: sin red)
-  local rsum='' rver='' csum='' cur='' f=$RUN_DIR/bin.sum
+  local rsum='' rver='' csum cur
   [[ -s $UPD_AVAIL ]] && read -r rsum rver < "$UPD_AVAIL"
   [[ $rsum =~ ^[0-9a-f]{64}$ ]] || return 1
-  # huella y version de lo instalado: se calculan una vez y se guardan con la misma fecha que el archivo
-  if [[ -s $f && ! $f -nt $PANEL_BIN && ! $f -ot $PANEL_BIN ]]; then read -r csum cur < "$f"
-  elif [[ -f $PANEL_BIN ]] && run_dir; then
-    touch -r "$PANEL_BIN" "$f.$$" 2>/dev/null
-    csum=$(sha256sum "$PANEL_BIN" 2>/dev/null | cut -d' ' -f1); cur=$(ver_of "$PANEL_BIN")
-    { printf '%s %s\n' "$csum" "$cur" > "$f.tmp$$" && touch -r "$f.$$" "$f.tmp$$" && mv -f "$f.tmp$$" "$f"; } 2>/dev/null
-    rm -f "$f.$$" "$f.tmp$$"
-  fi
+  csum=$(sha256sum "$PANEL_BIN" 2>/dev/null | cut -d' ' -f1)
   [[ -n $csum && $csum != "$rsum" ]] || return 1               # igual a lo instalado (o no hay panel instalado)
+  cur=$(ver_of "$PANEL_BIN")
   if [[ $rver =~ ^[0-9][0-9.]*$ && $cur =~ ^[0-9][0-9.]*$ ]] && ver_lt "$rver" "$cur"; then
     return 1                                                   # lo publicado es una version anterior
   fi
@@ -11295,352 +6919,6 @@ ensure_base() {
 # ------------------------------ UDP Custom ----------------------------
 # Instalacion 100% automatica: descarga el binario, lo verifica, crea la
 # configuracion y el servicio. No hay que copiar ni pegar ningun enlace.
-udp_baja() {   # archivo  ->  el programa oficial; si su repositorio no responde, la copia (inst_udp comprueba el SHA256 de los dos)
-  local u
-  local -a l=("$UDP_BIN_URL" "$UDP_BIN_URL2")
-  [[ -n $UDPCUSTOM_URL ]] && l=("$UDPCUSTOM_URL")
-  for u in "${l[@]}"; do
-    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$1" "$u" || continue
-    [[ -n $UDPCUSTOM_URL || $(sha256sum < "$1") == "$UDP_BIN_SHA256 "* ]] && return 0
-  done
-  [[ -s $1 ]]
-}
-
-# Acelerador: una biblioteca que se carga dentro del UDP Custom oficial (LD_PRELOAD) y corrige en memoria su control de
-# velocidad. El archivo oficial no se toca. Solo se usa si el programa es exactamente el oficial (SHA256, y la biblioteca
-# comprueba ademas todo su codigo ya en memoria); si no, o si aqui no se puede compilar, UDP Custom funciona como siempre.
-udp_acel_ok() { [[ -s $1 && $(env LD_PRELOAD="$1" /etc/udp-custom/udp-custom -v 2>&1) == 'acelera: activo'$'\n'* ]]; }
-
-udp_acel_build() (   # carpeta con udp-acelera.c  ->  compila, comprueba con el programa instalado e instala
-  cd "$1" || exit 1
-  gcc -std=gnu11 -O2 -shared -fPIC -Wl,-z,relro,-z,now -o udp-acelera.so udp-acelera.c || exit 1
-  udp_acel_ok "$PWD/udp-acelera.so" || { echo "el acelerador no se activa en este sistema"; exit 1; }
-  mkdir -p "${UDP_ACEL%/*}" && install -m 755 udp-acelera.so "$UDP_ACEL.new" && mv -f "$UDP_ACEL.new" "$UDP_ACEL" || exit 1
-  install -m 644 udp-acelera.c "$UDP_ACEL_SRC"
-)
-
-udp_acel() {   # 0: el acelerador esta listo para el programa instalado (se compila una vez por version)
-  local d rc=1
-  [[ $(uname -m) =~ ^(x86_64|amd64)$ && ! -f $BASE/motor.off ]] || return 1
-  [[ $(sha256sum < /etc/udp-custom/udp-custom) == "$UDP_BIN_SHA256 "* ]] 2>/dev/null || return 1
-  mkdir -p "${UDP_ACEL_SRC%/*}" && d=$(mktemp -d "${UDP_ACEL_SRC%/*}/.b-XXXXXX") || return 1
-  udp_acel_src > "$d/udp-acelera.c"
-  if [[ -n ${FORCE:-} ]] || ! cmp -s "$d/udp-acelera.c" "$UDP_ACEL_SRC"; then
-    rm -f "$BASE/motor.off.udp"                    # REPARAR o version nueva: se vuelve a probar aunque la anterior fallara
-  elif [[ -f $BASE/motor.off.udp ]]; then rm -rf "$d"; return 1
-  elif udp_acel_ok "$UDP_ACEL"; then rm -rf "$d"; return 0; fi
-  if ! command -v gcc >/dev/null 2>&1 || [[ ! -f /usr/include/stdio.h ]]; then
-    if apt_busy; then logln "udp: apt esta ocupado; el acelerador se compilara en otra ocasion"
-    else RUN_QUIET=1 apt_i gcc libc6-dev || logln "udp: sin compilador"; fi
-  fi
-  command -v gcc >/dev/null 2>&1 && RUN_QUIET=1 run "Compilando el acelerador de UDP Custom" udp_acel_build "$d" && rc=0
-  rm -rf "$d"
-  return $rc
-}
-
-udp_acel_src() { cat <<'UCEOF'
-/* udp-acelera: se carga (LD_PRELOAD) dentro del UDP Custom oficial de HTTP Custom y corrige en memoria su control de velocidad.
-   El archivo oficial no se toca; si un solo byte de su codigo no es el esperado, no se cambia nada. */
-#define _GNU_SOURCE
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/mman.h>
-#include <errno.h>
-#include <immintrin.h>
-#include <netinet/in.h>
-#include <netinet/udp.h>
-#include <sys/random.h>
-#include <sys/socket.h>
-#include <sys/syscall.h>
-#include <sys/utsname.h>
-#include <unistd.h>
-#define PILA 16384
-__thread char ac_pila[PILA] __attribute__((aligned(64), tls_model("initial-exec"), visibility("hidden")));
-
-/* ---------- ritmo: BrutalSender (Hysteria 1.3.4) ---------- */
-#define BPS(b) (*(int64_t *)((b) + 0x10))       /* bytes por segundo; ritmo = BPS / ACK */
-#define ACK(b) (*(double *)((b) + 0x88))
-#define RTT(b, n) (*(int64_t *)(*(char **)((b) + 8) + 8 * (n)) * 1e-9f)   /* 1 menor, 2 ultimo, 3 suavizado */
-enum { ARRANCA, PLENO, AJUSTA };
-enum { CRUCERO, SUBE, ESPERA, BAJA };
-typedef struct {                                /* ocupa los 96 bytes que Brutal usaba para contar perdidas */
-  float R, bw, pac, pac1;                       /* techo; lo que entrega la linea; ritmo de ahora y el anterior */
-  int64_t t0;                                   /* principio de la medida en curso */
-  uint32_t ent, per, vuelo, tB;                 /* confirmados, perdidos y maximo en vuelo; cuando cambio el periodo de RTT */
-  float rttv, rttA, rttB;                       /* menor RTT de la medida y de los dos ultimos periodos */
-  float m[5];                                   /* ultimas medidas de entrega */
-  float pm, pb, gan;                            /* perdidas: media y las que no dependen del ritmo; empuje de la subida (en ARRANCA, la ventana en bytes) */
-  uint16_t cb, va, v0;                          /* en decimas de ms: retraso extra que no es cola (la radio); cuanto se ha vaciado sin que baje. KB en vuelo al empezar la medida */
-  uint8_t modo, fase, im, malas, n, antes;
-} E;
-_Static_assert(sizeof(E) <= 96, "E no cabe");
-#define EST(b) ((E *)((b) + 0x28))
-static inline float mn(float a, float b) { return a < b ? a : b; }
-static inline float mx(float a, float b) { return a > b ? a : b; }
-#define MINIMO 6e4f
-#define TECHO 125e6f                            /* sin limite practico (1 Gbps por movil) aunque la app pida menos; si pide mas, lo que pida */
-
-static void pon(char *b, E *e, float v) { e->pac1 = e->pac; v = mx(MINIMO, mn(v, e->R * 1.25f)); e->pac = v; BPS(b) = (int64_t)v; ACK(b) = 1; }
-static float techo = TECHO;
-static void nueva(E *e, int64_t t, int64_t vuelo) { e->t0 = t; e->ent = e->per = e->vuelo = 0; e->rttv = 1e9f; e->v0 = vuelo > 0x3ffffff ? 0xffff : vuelo >> 10; }
-static void ritmo0(char *b, E *e, float s) { pon(b, e, mx(2e5f, 2 * e->gan / s)); }                /* la ventana se envia en media ida y vuelta */
-static void empieza(char *b, E *e) {            /* a la primera vuelta, lo que cabria en la linea que pide la app (hasta 256 KB, o 16 Mbps si esta lejos); luego crece con lo que se confirma */
-  float r = BPS(b), s = RTT(b, 3); e->R = mx(r, techo); ACK(b) = 1; e->modo = ARRANCA; e->rttA = e->rttB = 1e9f; if (s <= 0) s = 0.1f;
-  e->gan = mx(49152, mn(r * s, mx(262144, 2e6f * s))); ritmo0(b, e, s);
-}
-static void guarda(E *e, float v) { e->m[e->im] = v; e->im = (e->im + 1) % 5; float s = 0; for (int i = 0; i < 5; i++) s = mx(s, e->m[i]); e->bw = s; }
-static void olvida(E *e, float v) { for (int i = 0; i < 5; i++) e->m[i] = 0; e->im = 0; guarda(e, v); }
-static void frena(char *b, E *e, float v) { e->modo = AJUSTA; e->fase = BAJA; e->malas = e->n = 0; e->gan = 1.25f; olvida(e, v); pon(b, e, 0.75f * v); }
-
-__attribute__((visibility("hidden"), used)) int64_t ac_vent(char *b);
-static void mide(char *b, E *e, int64_t t, int64_t vuelo) {
-  float T = (t - e->t0) * 1e-9f, tot = (float)e->ent + e->per, p = tot > 0 ? e->per / tot : 0, vel = e->ent / T, srtt = RTT(b, 3);
-  uint32_t ms = t / 1000000;
-  if (e->rttv < e->rttB) e->rttB = e->rttv;
-  if (ms - e->tB > 10000) { e->rttA = e->rttB; e->rttB = e->rttv; e->tB = ms; }
-  float rmin = mn(e->rttA, e->rttB), extra = e->rttv - rmin, lim = mx(0.07f, 0.6f * rmin), tol = e->pb + 0.08f, cola;
-  /* Si se ha vaciado mas de lo que se ve y sigue ahi, no es cola: es la radio, que tarda mas cuando hay trafico */
-  if (extra < e->cb * 1e-4f) e->cb = extra * 1e4f;
-  cola = extra - e->cb * 1e-4f;
-  if (cola < 0.01f) e->va = 0; else if (e->va * 1e-4f > cola + 0.01f) { e->cb = mn(extra, 6) * 1e4f; e->va = cola = 0; }
-  /* Solo se saca una conclusion de la linea si se le ha enviado todo lo que tocaba. Lo confirmado ahora se envio en la medida anterior: las dos tienen que ir llenas */
-  float env = (tot + vuelo - e->v0 * 1024.f) / T;
-  int ahora = e->vuelo < 0.85f * ac_vent(b) && (tot < 12000 || env < (e->modo == ARRANCA ? 0.6f : 0.88f) * e->pac), poco = ahora || e->antes, hueco = T > 3 * srtt + 0.3f;
-  float suave = 1 - mn(0.25f, mx(0, 0.5f * (cola - 0.02f * rmin - 0.002f - mn(0.04f, 8000 / mx(1, e->bw))) / mx(0.04f, rmin)));   /* en crucero, vaciar poco a poco la cola; quien mas velocidad tiene cede antes: asi se reparte la linea */
-  nueva(e, t, vuelo); e->antes = ahora;
-  if (hueco) return;
-  if (e->modo == AJUSTA && !poco) e->va = mn(60000, e->va + 1e4f * T * mx(0, 1 - e->pac1 / mx(1, e->bw)));
-  if (tot >= 24000) e->pm += 0.3f * (p - e->pm);
-  switch (e->modo) {
-  case ARRANCA:
-    if (poco) return;
-    { float antes = e->bw; guarda(e, vel);              /* en cuanto deja de crecer, hay cola o se pierde, a ajustar */
-      if (p > 0.12f || cola > lim || vel < 1.2f * antes) { if (p > 0.25f || cola > 2 * lim || ++e->malas >= 2) { frena(b, e, vel); return; } } else e->malas = 0; }
-    if (vel >= 0.85f * e->R) { e->modo = PLENO; e->malas = 0; pon(b, e, e->R); }
-    return;
-  case PLENO:
-    if (!poco && (cola > lim || (p > tol && vel < 0.85f * e->R))) { if (++e->malas >= 2 || p > 0.35f) { frena(b, e, vel); return; } } else e->malas = 0;
-    pon(b, e, e->R / mx(0.8f, 1 - e->pm));
-    return;
-  }
-  if (!poco && e->fase != BAJA && vel < 0.7f * e->bw && (p > tol + 0.12f || cola > lim)) { frena(b, e, vel); e->gan = 2; return; }       /* la linea da de pronto mucho menos */
-  if (poco) { if (e->fase != CRUCERO) { e->fase = CRUCERO; e->n = 0; } pon(b, e, e->bw); return; }
-  switch (e->fase) {
-  case BAJA: e->fase = CRUCERO; e->n = e->gan == 2 ? 2 : 0; pon(b, e, suave * e->bw); return;
-  case CRUCERO:
-    guarda(e, vel);
-    if (p > tol || cola > lim) {
-      if (++e->malas >= 2) {
-        if (cola < 0.5f * lim && vel > 0.8f * (1 - p) * e->pac1) { e->pb = mn(0.3f, p); e->malas = 0; e->fase = SUBE; pon(b, e, e->gan * e->bw); return; }   /* se pierde igual yendo mas despacio: es la radio, no el ritmo */
-        olvida(e, vel); e->malas = 0; e->fase = BAJA; pon(b, e, 0.75f * e->bw); return;
-      }
-    } else e->malas = 0;
-    if (++e->n >= 4) { e->fase = SUBE; pon(b, e, (e->gan + mn(0.35f, 2.5e5f / mx(1, e->bw))) * e->bw); }      /* quien menos tiene prueba con mas */ else pon(b, e, suave * e->bw);
-    return;
-  case SUBE: e->fase = ESPERA; pon(b, e, e->bw); return;
-  case ESPERA:
-    if (vel > 1.1f * e->bw && p <= tol && cola < lim) {
-      olvida(e, vel); if (vel >= 0.9f * e->R * (1 - e->pb)) { e->modo = PLENO; e->malas = 0; pon(b, e, e->R); return; }
-      if (cola < 0.012f) { e->modo = ARRANCA; e->malas = 0; e->gan = vel * (1.5f * rmin + 0.02f); ritmo0(b, e, mx(0.04f, srtt)); return; }      /* da mas y esta vacia: a buscar su tope como al principio */
-      e->gan = mn(2, e->gan * 1.25f); e->fase = SUBE; pon(b, e, e->gan * e->bw); return;      /* con cola (otros moviles en la misma linea), poco a poco */
-    }
-    e->gan = 1.25f; e->fase = BAJA; pon(b, e, 0.75f * e->bw); return;
-  }
-}
-__attribute__((visibility("hidden"), used)) void ac_conf(char *b, int64_t n, int64_t t, int64_t vuelo) {
-  E *e = EST(b);
-  if (e->R == 0) empieza(b, e);
-  if (e->t0 == 0) { nueva(e, t, vuelo); e->tB = t / 1000000; }
-  float r = RTT(b, 2); if (r > 0 && r < e->rttv) e->rttv = r;
-  e->ent += n; if (vuelo > e->vuelo) e->vuelo = vuelo > 0xffffffff ? 0xffffffff : vuelo;
-  float T = (t - e->t0) * 1e-9f, s = RTT(b, 3), rm = mn(mn(e->rttA, e->rttB), e->rttv), d = mx(0.04f, s);
-  if (e->modo == ARRANCA) {                       /* como el arranque de TCP: el doble por vuelta mientras se use y no se vea cola */
-    if (vuelo > 0.5f * mn(e->gan, e->pac * s) && r < rm + e->cb * 1e-4f + mx(0.045f, mn(0.09f, 0.55f * rm))) e->gan = mn(e->gan + n, 2 * e->R * d);
-    ritmo0(b, e, d);
-  }
-  if (e->modo != AJUSTA || e->fase != BAJA) d = mx(0.04f, mn(s, 1.25f * rm + 0.02f));       /* con cola, no esperar a que la vuelta entera pase por ella */
-  if (T >= d && (e->ent + e->per >= 24000 || T >= d + 0.25f)) mide(b, e, t, vuelo);
-}
-__attribute__((visibility("hidden"), used)) void ac_perd(char *b, int64_t n) { E *e = EST(b); if (e->R == 0) empieza(b, e); e->per += n; }
-__attribute__((visibility("hidden"), used)) int64_t ac_vent(char *b) {
-  E *e = EST(b); float s = RTT(b, 3), rmin = mn(e->rttA, e->rttB);
-  if (e->R == 0) empieza(b, e);
-  if (s <= 0) return 10240;
-  if (rmin > 1e8f) rmin = s;
-  if (e->modo == ARRANCA) return (int64_t)e->gan;
-  if (e->modo == PLENO || e->bw <= 0) return (int64_t)(1.5f * e->pac * s) + 16384;
-  return (int64_t)(e->bw * (2 * rmin + 0.04f) + mn(24576, 8192 + 0.1f * e->bw));
-}
-
-/* ---------- ofuscacion (XPlus): clave = SHA256(clave | sal), se repite cada 32 bytes ---------- */
-static const uint32_t K256[64] __attribute__((aligned(64))) = {
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
-    0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
-    0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
-    0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
-    0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
-    0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
-static const uint32_t H256[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-#define ROR(x, n) ((x) >> (n) | (x) << (32 - (n)))
-static uint32_t be32(const void *p) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
-static void bloque_c(uint32_t h[8], const uint8_t *p) {
-  uint32_t w[16], s[8]; for (int i = 0; i < 16; i++) w[i] = be32(p + 4 * i);
-  for (int i = 0; i < 8; i++) s[i] = h[i];
-  for (int i = 0; i < 64; i++) {
-    if (i > 15) { uint32_t a = w[(i + 1) & 15], b = w[(i + 14) & 15]; w[i & 15] += (ROR(a, 7) ^ ROR(a, 18) ^ a >> 3) + w[(i + 9) & 15] + (ROR(b, 17) ^ ROR(b, 19) ^ b >> 10); }
-#define V(x) s[((x) - i) & 7]
-    uint32_t e = V(4), a = V(0), t = V(7) + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + (V(6) ^ (e & (V(5) ^ V(6)))) + K256[i] + w[i & 15];
-    V(3) += t; V(7) = t + (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & V(1)) | (V(2) & (a | V(1))));
-#undef V
-  }
-  for (int i = 0; i < 8; i++) h[i] += s[i];
-}
-__attribute__((target("sha,sse4.1,ssse3"))) static void bloque_ni(uint32_t h[8], const uint8_t *p) {
-  const __m128i orden = _mm_set_epi64x(0x0c0d0e0f08090a0bull, 0x0405060700010203ull);
-  __m128i t = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)h), 0xB1), b = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)(h + 4)), 0x1B), a = _mm_alignr_epi8(t, b, 8), w[4];
-  b = _mm_blend_epi16(b, t, 0xF0); __m128i a0 = a, b0 = b;
-  for (int i = 0; i < 4; i++) w[i] = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + 16 * i)), orden);
-  for (int i = 0; i < 16; i++) {
-    if (i > 3) { __m128i x = _mm_add_epi32(_mm_sha256msg1_epu32(w[i & 3], w[(i + 1) & 3]), _mm_alignr_epi8(w[(i + 3) & 3], w[(i + 2) & 3], 4)); w[i & 3] = _mm_sha256msg2_epu32(x, w[(i + 3) & 3]); }
-    __m128i k = _mm_add_epi32(w[i & 3], _mm_load_si128((const __m128i *)(K256 + 4 * i))); b = _mm_sha256rnds2_epu32(b, a, k); a = _mm_sha256rnds2_epu32(a, b, _mm_shuffle_epi32(k, 0x0E));
-  }
-  a = _mm_add_epi32(a, a0); b = _mm_add_epi32(b, b0); t = _mm_shuffle_epi32(a, 0x1B); b = _mm_shuffle_epi32(b, 0xB1);
-  _mm_storeu_si128((__m128i *)h, _mm_blend_epi16(t, b, 0xF0)); _mm_storeu_si128((__m128i *)(h + 4), _mm_alignr_epi8(b, t, 8));
-}
-static int hay_ni;
-static void clave(const uint8_t *k, int n, const uint8_t *sal, uint8_t o[32]) {     /* n <= 39: siempre un bloque */
-  uint8_t b[64] __attribute__((aligned(16))) = {0}; uint32_t h[8]; for (int i = 0; i < n; i++) b[i] = k[i];
-  memcpy(b + n, sal, 16); b[n + 16] = 0x80; b[62] = (n + 16) * 8 >> 8; b[63] = (n + 16) * 8; for (int i = 0; i < 8; i++) h[i] = H256[i];
-  if (hay_ni) bloque_ni(h, b); else bloque_c(h, b);
-  for (int i = 0; i < 8; i++) { uint32_t v = __builtin_bswap32(h[i]); memcpy(o + 4 * i, &v, 4); }
-}
-static void mezcla(uint8_t *o, const uint8_t *p, int64_t n, const uint8_t k[32]) {
-  __m128i a = _mm_loadu_si128((const __m128i *)k), b = _mm_loadu_si128((const __m128i *)(k + 16)); int64_t i = 0;
-  for (; i + 32 <= n; i += 32) { _mm_storeu_si128((__m128i *)(o + i), _mm_xor_si128(_mm_loadu_si128((const __m128i *)(p + i)), a)); _mm_storeu_si128((__m128i *)(o + i + 16), _mm_xor_si128(_mm_loadu_si128((const __m128i *)(p + i + 16)), b)); }
-  for (; i < n; i++) o[i] = p[i] ^ k[i & 31];
-}
-
-/* ---------- envio: un solo sendmsg con segmentacion UDP para todo el grupo que prepara quic-go ---------- */
-typedef struct { uint8_t *p; int64_t n, cap; } Trozo;
-typedef struct { uint64_t rbx, rcx, rdi; } Regs;             /* lo que recibira la funcion original si queda algo por enviar */
-static uint64_t semilla; static __thread uint64_t az __attribute__((tls_model("initial-exec")));
-static int familia, sin_gso, gso_bien, gso_mal;
-static uint64_t azar(void) { uint64_t z; if (!az) az = semilla ^ (uintptr_t)&az ^ __builtin_ia32_rdtsc(); z = (az += 0x9e3779b97f4a7c15ull); z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9ull; z = (z ^ z >> 27) * 0x94d049bb133111ebull; return z ^ z >> 31; }
-static long llama3(long n, long a, long b, long c) { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory"); return r; }
-#define MAXG 32
-__attribute__((visibility("hidden"), used)) int64_t ac_envia(char *c, Trozo *p, int64_t n, char *ait, char *ad, Regs *g) {
-  if (*(uintptr_t *)(*(char **)c + 0x48) != 0x948c40 || *(uintptr_t *)(ait + 24) != 0x56f580 || n <= 0) return 0;   /* ofuscado y a una direccion UDP */
-  char *o = *(char **)(c + 8), *x = *(char **)(o + 16); int fd = (int)*(int64_t *)(**(char ***)o + 16);
-  const uint8_t *k = *(uint8_t **)x, *ip = *(uint8_t **)ad; int64_t nk = *(int64_t *)(x + 8), nip = *(int64_t *)(ad + 8); int puerto = (int)*(int64_t *)(ad + 24);
-  if (nk < 1 || nk > 39 || (nip != 4 && nip != 16) || *(int64_t *)(ad + 40)) return 0;
-  union { struct sockaddr_in v4; struct sockaddr_in6 v6; struct sockaddr sa; } d; memset(&d, 0, sizeof d);
-  if (!familia) { socklen_t l = sizeof d; __asm__ volatile("" ::: "memory"); long r = llama3(SYS_getsockname, fd, (long)&d, (long)&l); if (r) return 0; familia = d.sa.sa_family; memset(&d, 0, sizeof d); }
-  int es4 = nip == 4 || !memcmp(ip, "\0\0\0\0\0\0\0\0\0\0\xff\xff", 12);
-  if (familia == AF_INET) { if (!es4) return 0; d.v4.sin_family = AF_INET; d.v4.sin_port = htons(puerto); memcpy(&d.v4.sin_addr, ip + nip - 4, 4); }
-  else if (familia == AF_INET6) { d.v6.sin6_family = AF_INET6; d.v6.sin6_port = htons(puerto); if (nip == 16) memcpy(&d.v6.sin6_addr, ip, 16); else { d.v6.sin6_addr.s6_addr[10] = d.v6.sin6_addr.s6_addr[11] = 0xff; memcpy(d.v6.sin6_addr.s6_addr + 12, ip, 4); } }
-  else return 0;
-  uint8_t sal[MAXG][16] __attribute__((aligned(16))), cl[MAXG][32]; struct iovec v[2 * MAXG]; int64_t i = 0; int tope = sin_gso ? 1 : MAXG;
-  while (i < n) {
-    int m = 0; int64_t tam = p[i].n, suma = 0;
-    while (i + m < n && m < tope && p[i + m].n <= tam && p[i + m].n > 0 && suma + tam + 16 < 65000) {
-      uint64_t a = azar(), b = azar(); memcpy(sal[m], &a, 8); memcpy(sal[m] + 8, &b, 8); clave(k, nk, sal[m], cl[m]); mezcla(p[i + m].p, p[i + m].p, p[i + m].n, cl[m]);
-      v[2 * m] = (struct iovec){sal[m], 16}; v[2 * m + 1] = (struct iovec){p[i + m].p, (size_t)p[i + m].n}; suma += p[i + m].n + 16; m++;
-      if (p[i + m - 1].n < tam) break;                                     /* solo el ultimo puede ser mas corto */
-    }
-    if (!m) break;
-    char ctl[CMSG_SPACE(2)] __attribute__((aligned(8))) = {0}; struct msghdr h = {.msg_name = &d, .msg_namelen = familia == AF_INET ? sizeof d.v4 : sizeof d.v6, .msg_iov = v, .msg_iovlen = 2 * m};
-    if (m > 1) { h.msg_control = ctl; h.msg_controllen = sizeof ctl; struct cmsghdr *q = CMSG_FIRSTHDR(&h); q->cmsg_level = SOL_UDP; q->cmsg_type = UDP_SEGMENT; q->cmsg_len = CMSG_LEN(2); uint16_t s = tam + 16; memcpy(CMSG_DATA(q), &s, 2); }
-    long r;
-    do r = llama3(SYS_sendmsg, fd, (long)&h, MSG_NOSIGNAL); while (r == -EINTR);
-    if (r < 0) {                                                           /* se deja como estaba y lo termina la funcion original */
-      for (int j = 0; j < m; j++) mezcla(p[i + j].p, p[i + j].p, p[i + j].n, cl[j]);
-      if (m > 1 && r != -EAGAIN) { if (!gso_bien && ++gso_mal >= 4) sin_gso = 1; tope = 1; continue; }       /* este sistema o esta ruta no puede: de uno en uno */
-      break;
-    }
-    if (m > 1) gso_bien = 1;
-    i += m;
-  }
-  if (i == n) return 1;
-  g->rbx = (uint64_t)(p + i); g->rcx = n - i; g->rdi = n - i; return 0;
-}
-__attribute__((visibility("hidden"), used)) int64_t ac_limpia(char *x, const uint8_t *in, int64_t n, uint8_t *out, int64_t no) {
-  int64_t m = n - 16, nk = *(int64_t *)(x + 8); uint8_t c[32]; if (m <= 0 || no < m || nk < 1 || nk > 39) return 0;
-  clave(*(uint8_t **)x, nk, in, c); mezcla(out, in + 16, m, c); return m;
-}
-/* CanSend: ademas de la ventana, el ritmo del momento. Con la linea casi vacia (empieza una pagina) sale mas rapido; en
-   cuanto hay media ida y vuelta en camino, al ritmo medido. Asi lo pequeno llega antes y lo grande no hace cola */
-__attribute__((visibility("hidden"), used)) int64_t ac_puede(char *b, int64_t vuelo) {
-  int64_t v = ac_vent(b); E *e = EST(b); float rmin = mn(e->rttA, e->rttB); if (rmin > 1e8f) rmin = RTT(b, 3);
-  if (e->modo == AJUSTA) BPS(b) = (int64_t)(vuelo < 0.5f * e->bw * rmin && e->pm < 0.03f ? 2.5f * e->pac : e->pac);
-  return vuelo < v;
-}
-/* De la convencion de Go (rax, rbx, rcx, rdi, rsi, r8, r9...) a la de C, con pila propia: la de una gorutina es minuscula */
-#define PUENTE(nombre, antes, f) ".globl " nombre "\n.hidden " nombre "\n" nombre ":\n pushq %rbp\n movq %rsp,%rbp\n movq ac_pila@gottpoff(%rip),%r11\n addq %fs:0,%r11\n leaq " TAM "(%r11),%rsp\n" antes " call " f "\n xorps %xmm15,%xmm15\n movq %rbp,%rsp\n popq %rbp\n ret\n"
-#define TAM "16384"
-__asm__(".text\n"
-  PUENTE("ac_p_conf", " movq %rdi,%r9\n movq %rax,%rdi\n movq %rcx,%rsi\n movq %r8,%rdx\n movq %r9,%rcx\n", "ac_conf")
-  PUENTE("ac_p_perd", " movq %rax,%rdi\n movq %rcx,%rsi\n", "ac_perd")
-  PUENTE("ac_p_vent", " movq %rax,%rdi\n", "ac_vent")
-  PUENTE("ac_p_pued", " movq %rax,%rdi\n movq %rbx,%rsi\n", "ac_puede")
-  PUENTE("ac_p_limp", " movq %rsi,%r9\n movq %rax,%rdi\n movq %rbx,%rsi\n movq %rcx,%rdx\n movq %r9,%rcx\n", "ac_limpia")
-  /* WritePackets(rax c, rbx rcx rdi paquetes, rsi r8 direccion, r9 r10 r11 oob) -> rax n, rbx rcx error */
-  ".globl ac_p_envia\n.hidden ac_p_envia\nac_p_envia:\n pushq %rbp\n movq %rsp,%rbp\n movq ac_pila@gottpoff(%rip),%r12\n addq %fs:0,%r12\n leaq " TAM "(%r12),%rsp\n"
-  " pushq %rax\n pushq %rcx\n pushq %r8\n pushq %rsi\n pushq %r9\n pushq %r10\n pushq %r11\n subq $8,%rsp\n subq $32,%rsp\n"
-  " movq %rbx,(%rsp)\n movq %rcx,8(%rsp)\n movq %rdi,16(%rsp)\n"
-  " movq %rsi,%r9\n movq %rax,%rdi\n movq %rbx,%rsi\n movq %rcx,%rdx\n movq %r9,%rcx\n movq %rsp,%r9\n call ac_envia\n"
-  " movq (%rsp),%rbx\n movq 8(%rsp),%rcx\n movq 16(%rsp),%rdi\n addq $40,%rsp\n movq %rax,%r12\n"
-  " popq %r11\n popq %r10\n popq %r9\n popq %rsi\n popq %r8\n addq $8,%rsp\n popq %rax\n xorps %xmm15,%xmm15\n movq %rbp,%rsp\n popq %rbp\n"
-  " testq %r12,%r12\n jnz 1f\n cmpq 16(%r14),%rsp\n jbe 2f\n subq $0x48,%rsp\n movabsq $0x7d6f8e,%r12\n jmp *%r12\n"
-  "2: movabsq $0x7d702c,%r12\n jmp *%r12\n"
-  "1: movq %rcx,%rax\n xorl %ebx,%ebx\n xorl %ecx,%ecx\n ret\n"
-  /* (*pacer).TimeUntilSend: rdi = ns hasta poder enviar un paquete, xmm1 = bytes por segundo. Espera lo que tardan ac_paq
-     paquetes, entre ac_min y ac_max: despertar por cada paquete es lo que mas CPU gasta con muchos moviles lentos */
-  ".globl ac_p_paso\n.hidden ac_p_paso\nac_p_paso:\n movsd ac_paq(%rip),%xmm0\n divsd %xmm1,%xmm0\n cvttsd2si %xmm0,%rdx\n cmpq ac_min(%rip),%rdx\n cmovlq ac_min(%rip),%rdx\n cmpq ac_max(%rip),%rdx\n cmovgq ac_max(%rip),%rdx\n"
-  " cmpq %rdx,%rdi\n cmovlq %rdx,%rdi\n movabsq $0x949fb7,%r12\n jmp *%r12\n");
-__attribute__((visibility("hidden"))) double ac_paq = 6 * 1350 * 1e9;
-__attribute__((visibility("hidden"))) int64_t ac_min = 4000000, ac_max = 12000000;
-void ac_p_limp(void); void ac_p_envia(void); void ac_p_paso(void);
-void ac_p_conf(void); void ac_p_perd(void); void ac_p_vent(void); void ac_p_pued(void);
-
-/* ---------- arranque: si el programa no es exactamente el oficial (se comprueba todo su codigo), no se cambia nada ---------- */
-#define TEXTO 0x403420ul
-#define TAMANO 0x666a25ul
-#define HUELLA 0xdbd157497be0e655ull
-typedef struct { uint32_t d, n; const char *es; } Cambio;
-static const Cambio cambios[] = {
-  /* Subida: la ventana empieza en 512 KB (1,25 MB por movil) y quic-go la dobla mientras haga falta, hasta la de config.json (la
-     oficial). Con la grande desde el principio, un movil que envia mas de lo que da su linea se ahoga: 0,1 Mbps en una de 10 */
-  {0x97295c, 7, "\x48\xc7\xc2\x00\x00\x08\x00"}, {0x972972, 7, "\x48\xc7\xc2\x00\x00\x14\x00"},
-  {0x786b41, 1, "\x08"},                           /* y crece segun el menor retraso visto, no el que inflan las colas del propio movil */
-  {0x949ec5, 4, "\x80\x96\x98\x00"},               /* margen del ritmo: de 2 a 10 ms, para recuperar el retraso si la CPU estaba ocupada */
-  {0x446f36, 4, "\xe8\x03\x00\x00"}, {0x4470c0, 4, "\xe8\x03\x00\x00"},      /* el vigilante de Go, cada 1 ms y no cada 20 us: la quinta parte de la CPU */
-};
-static const struct { uint32_t d; void (*a)(void); } saltos[] = {
-  {0x949780, ac_p_conf}, {0x9499c0, ac_p_perd}, {0x949600, ac_p_vent}, {0x9495a0, ac_p_pued}, {0x949fa7, ac_p_paso}, {0x7d6f80, ac_p_envia}, {0x8ca1a0, ac_p_limp}};
-__attribute__((constructor)) static void ini(void) {
-  unsetenv("LD_PRELOAD");                          /* que no lo hereden los iptables y sysctl que lanza */
-  uintptr_t a = TEXTO & ~4095ul, z = (TEXTO + TAMANO + 4095) & ~4095ul; static unsigned char v[(TAMANO >> 12) + 3];
-  if (mincore((void *)a, z - a, v)) return;        /* otro programa: ahi no hay nada */
-  uint64_t h = 0; for (size_t i = 0; i < TAMANO / 8; i++) { h = (h ^ ((const uint64_t *)TEXTO)[i]) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
-  if (h != HUELLA) { fprintf(stderr, "acelera: no es el programa oficial, se deja como esta\n"); return; }
-  if (!access("/etc/vpspanel/motor.off.udp", F_OK)) { fprintf(stderr, "acelera: apagado (motor.off.udp)\n"); return; }
-#if defined(__x86_64__)
-  __builtin_cpu_init(); { unsigned x, b, c, d; __asm__("cpuid" : "=a"(x), "=b"(b), "=c"(c), "=d"(d) : "a"(7), "c"(0)); hay_ni = (b >> 29 & 1) && __builtin_cpu_supports("sse4.1") && __builtin_cpu_supports("ssse3"); }
-#endif
-  if (getrandom(&semilla, 8, 0) != 8) semilla = __builtin_ia32_rdtsc();
-  struct utsname u; sin_gso = !uname(&u) && atoi(u.release) < 5;             /* en los nucleos 4.x la segmentacion UDP da problemas */
-  if (mprotect((void *)a, z - a, PROT_READ | PROT_WRITE | PROT_EXEC)) { fprintf(stderr, "acelera: el sistema no lo permite\n"); return; }
-  for (size_t i = 0; i < sizeof cambios / sizeof *cambios; i++) memcpy((void *)(uintptr_t)cambios[i].d, cambios[i].es, cambios[i].n);
-  for (size_t i = 0; i < sizeof saltos / sizeof *saltos; i++) {              /* mov r12, funcion; jmp r12 */
-    unsigned char c[13] = {0x49, 0xbc}; void *f = (void *)saltos[i].a; memcpy(c + 2, &f, 8); c[10] = 0x41; c[11] = 0xff; c[12] = 0xe4; memcpy((void *)(uintptr_t)saltos[i].d, c, 13); }
-  mprotect((void *)a, z - a, PROT_READ | PROT_EXEC);
-  fprintf(stderr, "acelera: activo\n");
-}
-UCEOF
-}
-
 inst_udp() {
   log_use udp "Instalar UDP Custom"
   ensure_base || return 1
@@ -11650,10 +6928,11 @@ inst_udp() {
     *) err "UDP Custom solo tiene binario para x86_64 (este servidor es $(uname -m))"; return 1 ;;
   esac
 
-  local dir=/etc/udp-custom tmp sum
+  local dir=/etc/udp-custom tmp url=${UDPCUSTOM_URL:-$UDP_BIN_URL} sum
   if [[ -n ${FORCE:-} || ! -x $dir/udp-custom ]]; then
     tmp=$(mktemp)
-    if ! run "Descargando UDP Custom" udp_baja "$tmp"; then
+    if ! run "Descargando UDP Custom" \
+         curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$tmp" "$url"; then
       err "No se pudo descargar UDP Custom. Revisa la conexion del VPS."
       rm -f "$tmp"; return 1
     fi
@@ -11688,9 +6967,10 @@ udp_excl() {   # puertos UDP que udp-custom NO debe capturar (DNS, SlowDNS, Open
   printf '%s\n' "${e[@]}" | sort -un | paste -sd, -
 }
 
-# Varios protocolos escuchan en puertos que el kernel tambien reparte a las conexiones salientes. Con miles de sockets de
-# BadVPN, uno puede quedarse con el puerto justo cuando el servicio se reinicia, y entonces no arranca ("address already in
-# use") hasta que ese socket se cierra. Apartarlos impide que el kernel los entregue; escuchar en ellos sigue igual.
+# UDP Custom escucha en un puerto que el kernel tambien reparte a las conexiones salientes (por
+# defecto, de 32768 a 60999). Con miles de sockets de BadVPN, uno puede quedarse con el justo cuando
+# UDP Custom se reinicia, y entonces no arranca ("address already in use") hasta que ese socket se
+# cierra. Apartar el puerto impide que el kernel lo entregue; escuchar en el sigue igual.
 puerto_en_lista() {   # puerto lista("53,36712-36715")  ->  0 si la lista lo incluye
   local r a b
   local -a rs
@@ -11703,30 +6983,21 @@ puerto_en_lista() {   # puerto lista("53,36712-36715")  ->  0 si la lista lo inc
   return 1
 }
 
-udp_reserve() {   # aparta los puertos del panel ahora y en cada arranque (conserva los ya apartados)
-  local f=/proc/sys/net/ipv4/ip_local_reserved_ports cur new k p w='' V
-  [[ -r $f ]] || return 0
-  cur=$(< "$f"); new=$cur
-  for k in "${PORT_KEYS[@]}"; do
-    svc_port_v "$k"; p=$V
-    [[ $p =~ ^[0-9]+$ ]] && (( p >= 1024 )) || continue
-    puerto_en_lista "$p" "$new" || new=${new:+$new,}$p
-    [[ $k == psiphon ]] && { puerto_en_lista "$(( p + 1 ))" "$new" || new=${new:+$new,}$(( p + 1 )); }
-  done
-  veil_installed && w=$(veil_win) && [[ $w =~ ^[0-9]+-[0-9]+$ ]] && ! puerto_en_lista "${w%-*}" "$new" && new=${new:+$new,}$w
-  [[ $new == "$cur" && -s $UDP_RESERVA ]] && return 0
-  if ! sysctl -qw "net.ipv4.ip_local_reserved_ports=$new" >> "$LOG" 2>&1; then
-    logln "no se pudieron apartar los puertos del panel (el proveedor no lo permite)"; return 0
+udp_reserve() {   # aparta el puerto de UDP Custom ahora y en cada arranque (conserva los ya apartados)
+  local cur
+  [[ $PORT_UDP =~ ^[0-9]+$ ]] || return 0
+  cur=$(sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null) || return 0
+  puerto_en_lista "$PORT_UDP" "$cur" || cur=${cur:+$cur,}$PORT_UDP
+  if ! sysctl -qw "net.ipv4.ip_local_reserved_ports=$cur" >> "$LOG" 2>&1; then
+    logln "no se pudo apartar el puerto $PORT_UDP (el proveedor no lo permite)"; return 0
   fi
-  printf '%s\n' '# VPS PANEL: puertos de los protocolos apartados (ninguna conexion saliente los puede ocupar)' \
-    "net.ipv4.ip_local_reserved_ports = $new" > "$UDP_RESERVA" 2>/dev/null
+  printf '%s\n' '# VPS PANEL: puerto de UDP Custom apartado (ninguna conexion saliente lo puede ocupar)' \
+    "net.ipv4.ip_local_reserved_ports = $cur" > "$UDP_RESERVA" 2>/dev/null
   return 0
 }
 
 conf_udp() {   # configuracion y servicio de UDP Custom con el puerto actual
-  local dir=/etc/udp-custom rc ac=''
-  # Los tamanos de ventana (lo que un movil puede tener en camino HACIA el VPS) son los del programa oficial. Con el
-  # acelerador cada movil empieza con poco y crece solo hasta ahi si su linea lo aprovecha: un VPS pequeno no gasta RAM de mas.
+  local dir=/etc/udp-custom rc
   cat > "$dir/config.json" <<EOF
 {
   "listen": ":$PORT_UDP",
@@ -11736,36 +7007,25 @@ conf_udp() {   # configuracion y servicio de UDP Custom con el puerto actual
 }
 EOF
   udp_reserve                                      # antes de (re)iniciarlo
-  udp_acel && ac="Environment=LD_PRELOAD=$UDP_ACEL
-ExecStopPost=-/usr/local/bin/vps-fw udpfin
-"
   # udp-custom crea reglas DNAT para casi todos los puertos UDP y no las borra al detenerse:
   # se limpian antes de cada inicio y al detenerlo, asi no capturan puertos de otros servicios.
   mkunit udp-custom "UDP Custom" "$dir/udp-custom server -exclude $(udp_excl)" \
     "WorkingDirectory=$dir
-${ac}ExecStartPre=-/usr/local/bin/vps-fw udpclean $PORT_UDP
+ExecStartPre=-/usr/local/bin/vps-fw udpclean $PORT_UDP
 ExecStopPost=-/usr/local/bin/vps-fw udpclean $PORT_UDP"
   fw_sync
   verify udp "UDP Custom"; rc=$?
-  if (( rc )) && [[ -n $ac ]]; then                # se prueba sin el acelerador; si tampoco funciona, no era por el
-    warn "Se prueba UDP Custom sin el acelerador."
-    touch "$BASE/motor.off.udp"
-    FORCE='' conf_udp && return 0
-    rm -f "$BASE/motor.off.udp"
-    return 1
-  fi
   veil_fallback_sync                               # el disfraz VEIL (si esta activado) le pasa lo que no es veil
   return $rc
 }
 
 show_ports_plan() {
   section "PUERTOS A USAR"
-  prow DROPBEAR "$PORT_DROPBEAR"  SSL "$PORT_SSL"
-  prow WEBSOCKET "$PORT_WS"       SQUID "$PORT_SQUID"
-  prow V2RAY "$PORT_V2RAY"        BADVPN "$PORT_BADVPN"
-  prow UDPCUSTOM "$PORT_UDP"      "SOCKS PY" "$PORT_SOCKS"
-  prow WS-EPRO "$PORT_WSEPRO"     "OVPN UDP" "$PORT_OVPNUDP"
-  prow HCR "$PORT_HCR"
+  cols "1:$(pcell DROPBEAR "$PORT_DROPBEAR")"  "21:$(pcell SSL "$PORT_SSL")"
+  cols "1:$(pcell WEBSOCKET "$PORT_WS")"       "21:$(pcell SQUID "$PORT_SQUID")"
+  cols "1:$(pcell V2RAY "$PORT_V2RAY")"        "21:$(pcell BADVPN "$PORT_BADVPN")"
+  cols "1:$(pcell UDPCUSTOM "$PORT_UDP")"      "21:$(pcell "SOCKS PY" "$PORT_SOCKS")"
+  cols "1:$(pcell WS-EPRO "$PORT_WSEPRO")"     "21:$(pcell "OVPN UDP" "$PORT_OVPNUDP")"
 }
 
 install_all_plan() {   # "ya instalados" "se instalaran" sin_tun  ->  lo que se instala y lo que no se toca
@@ -11779,16 +7039,15 @@ install_all_plan() {   # "ya instalados" "se instalaran" sin_tun  ->  lo que se 
 # reinstala, no se reinicia y no se modifica: no hay instalaciones duplicadas y los protocolos nuevos se agregan solos.
 install_all() {
   ensure_base || { err "Sin la preparacion del sistema no se puede instalar. Revisa el error de arriba."; return 1; }
-  local step k n=0 total a notun=0 have_txt='' todo_txt='' HCR_AUTO=1
+  local step k n=0 total a notun=0 have_txt='' todo_txt=''
   local -a all=("dropbear:inst_dropbear:Dropbear" "ssl:inst_ssl:SSL (stunnel)" "badvpn:inst_badvpn:BadVPN UDPGW"
                 "ws:inst_ws:WebSocket" "socks:inst_socks:SOCKS Python" "wsepro:inst_wsepro:WS-ePro" "squid:inst_squid:Squid"
-                "v2ray:inst_v2ray:V2Ray" "udp:inst_udp:UDP Custom" "ovpnudp:inst_ovpnudp:OpenVPN UDP" "hcr:inst_hcr:HCR Tunnel") steps=() have=() okl=() bad=()
+                "v2ray:inst_v2ray:V2Ray" "udp:inst_udp:UDP Custom" "ovpnudp:inst_ovpnudp:OpenVPN UDP") steps=() have=() okl=() bad=()
   [[ -n ${SLOWDNS_NS:-} ]] && all+=("slowdns:inst_slowdns:SlowDNS")
   for step in "${all[@]}"; do
     k=${step%%:*}; step=${step#*:}                # clave:funcion:Nombre -> funcion:Nombre
     if proto_installed "$k"; then have+=("${step#*:}")
     elif [[ $k == ovpnudp && ! -c /dev/net/tun ]]; then notun=1   # sin TUN no puede funcionar: no se intenta
-    elif [[ $k == hcr ]] && ! hcr_arch; then :                    # su programa oficial es solo para x86_64
     else steps+=("$step"); fi
   done
   total=${#steps[@]}
@@ -11852,10 +7111,9 @@ show_ssh_info() { # usuario clave expira limite [texto del vencimiento] [titulo]
   field "CONEXIONES:" "$4"
   field "EXPIRA EN:" "${5:-${3:8:2}/${3:5:2}/${3:0:4}}"
   section "PUERTOS"
-  prow SSH "$SSH_PORT"     DROPBEAR "$PORT_DROPBEAR"
-  prow SSL "$PORT_SSL"     WEBSOCKET "$PORT_WS"
-  prow SQUID "$PORT_SQUID" UDPCUSTOM "$PORT_UDP"
-  proto_installed hcr && prow HCR "$PORT_HCR"
+  cols "1:$(pcell SSH "$SSH_PORT")"     "21:$(pcell DROPBEAR "$PORT_DROPBEAR")"
+  cols "1:$(pcell SSL "$PORT_SSL")"     "21:$(pcell WEBSOCKET "$PORT_WS")"
+  cols "1:$(pcell SQUID "$PORT_SQUID")" "21:$(pcell UDPCUSTOM "$PORT_UDP")"
   line_eq
   field "UDPGW:" "127.0.0.1:$PORT_BADVPN" "$GRN"
   printf ' %sPAYLOAD WS:%s\n' "$BLU" "$RST"
@@ -11876,7 +7134,7 @@ ssh_online() {
   done < <(/usr/local/bin/vps-sessions 2>/dev/null)
   printf '%s %-20s %s%s\n' "$LYE" USUARIO CONEXIONES "$RST"
   line_dash
-  while IFS='|' read -r u p e l || [[ -n $u ]]; do
+  while IFS='|' read -r u p e l; do
     [[ -n $u ]] || continue
     n=${N[$u]:-0}
     if (( n > 0 )); then printf ' %s%-20s%s %s%s%s\n' "$WHT" "$u" "$RST" "$GRN" "$n" "$RST"; tot=$(( tot + n )); fi
@@ -11921,9 +7179,7 @@ menu_ssh() {
 v2_create() {
   v2_need || return 1
   local n d id exp
-  v2_sync                                         # tambien las creadas fuera del panel
-  acct_table "$V2DB"                              # las cuentas que ya existen, como en NUEVO USUARIO SSH
-  menu_end VOLVER "$BTN_REDW"
+  menu_end1 VOLVER "$BTN_REDW"
   rd0 "NOMBRE DE LA CUENTA: " n || return 3
   [[ -n $n ]] || return 3
   valid_name "$n" || { err "Nombre invalido (3-31 caracteres: a-z 0-9 _ -)"; return 1; }
@@ -11932,14 +7188,16 @@ v2_create() {
   [[ $d =~ ^[0-9]+$ ]] || { err "Dias invalidos"; return 1; }
   id=$(cat /proc/sys/kernel/random/uuid)
   exp=$(date -d "+$d days" +%F)
-  /usr/local/bin/vps-v2user crea "$n" "$id" "$exp" >> "$LOG" 2>&1 || { err "No se pudo guardar la cuenta en v2ray.db"; return 1; }
+  v2_edit --arg id "$id" --arg em "$n" \
+    '.inbounds[0].settings.clients += [{"id":$id,"alterId":0,"email":$em}]' || return 1
+  db_add "$V2DB" "$n|$id|$exp" || { err "No se pudo guardar la cuenta en v2ray.db"; return 1; }
+  systemctl restart v2ray
   cls
   title "CUENTA V2RAY CREADA CON EXITO!" "$GRN"
   field "CUENTA:" "$n"
   field "EXPIRA EN:" "${exp:8:2}/${exp:5:2}/${exp:0:4}"
   field "PUERTO:" "$PORT_V2RAY"
   field "RED:" "ws"
-  v2_tls_active && field "TLS:" "SI (SNI: $(get_host))"
   field "PATH:" "$V2PATH"
   line_eq
   printf ' %sUUID%s\n %s\n\n' "$BLU" "$RST" "$id"
@@ -11947,21 +7205,16 @@ v2_create() {
 }
 
 v2_list() {
-  local n id e c=0 d col now l
+  local n id e c=0 d col now
   printf -v now '%(%s)T' -1
-  v2_sync
-  exec {l}< <(awk -F'|' '$1 != ""' "$V2DB" | v2_links)
-  while IFS='|' read -r n id e || [[ -n $n ]]; do
+  while IFS='|' read -r n id e; do
     [[ -n $n ]] || continue
-    e=${e%$'\r'}
     days_left "$e" "$now"; d=$DL
     if (( d < 0 )); then col=$RED; else col=$GRN; fi
-    if [[ $e == *[0-9]* ]]; then d="${e:8:2}/${e:5:2}/${e:0:4}"; else d='--/--/----'; fi
-    printf ' %s%s%s   %sEXPIRA%s %s%s%s\n' "$WHT" "$n" "$RST" "$BLU" "$RST" "$col" "$d" "$RST"
-    IFS= read -r d <&"$l"; printf ' %s\n\n' "$d"
+    printf ' %s%s%s   %sEXPIRA%s %s%s%s\n' "$WHT" "$n" "$RST" "$BLU" "$RST" "$col" "${e:8:2}/${e:5:2}/${e:0:4}" "$RST"
+    printf ' %s\n\n' "$(v2_link "$n" "$id")"
     c=$(( c + 1 ))
   done < "$V2DB"
-  exec {l}<&-
   (( c )) || echo " (sin cuentas)"
   printf ' %sTOTAL: %d%s\n' "$BLU" "$c" "$RST"
 }
@@ -11976,7 +7229,6 @@ menu_v2() {
     item 3 "RENOVAR CUENTA" "$GRN"
     line_dash
     item 4 "DETALLES Y ENLACES DE LAS CUENTAS" "$GRN"
-    item_on 5 "TLS (HTTPS) EN V2RAY" v2_tls_active
     menu_end VOLVER "$BTN_REDW"
     ask o u || return
     case $o in
@@ -11984,7 +7236,6 @@ menu_v2() {
       2) sub_header "REMOVER CUENTA V2RAY";      v2_delete; [[ $? == 3 ]] && continue ;;
       3) sub_header "RENOVAR CUENTA V2RAY";      v2_renew;  [[ $? == 3 ]] && continue ;;
       4) sub_header "DETALLES DE CUENTAS V2RAY"; v2_list ;;
-      5) sub_header "TLS EN V2RAY";              v2_tls_menu; [[ $? == 3 ]] && continue ;;
       0) return ;;
       *) continue ;;
     esac
@@ -11997,10 +7248,10 @@ pget() { local v=${PVAR[$1]}; printf '%s' "${!v}"; }
 
 proto_installed() {
   case $1 in
-    openvpn)   [[ -f $OVPN_DIR/server.conf || -f /etc/openvpn/server.conf ]] ;;
+    openvpn)   [[ -n $(ovpn_conf_file) ]] ;;
     ovpnudp)   [[ -f $OVPN_DIR/server-udp.conf ]] ;;
     wireguard) [[ -f $WG_CONF ]] ;;
-    *)         unit_file "${SVC[$1]}" ;;
+    *)         systemctl cat "${SVC[$1]}" >/dev/null 2>&1 ;;
   esac
 }
 
@@ -12013,15 +7264,14 @@ save_ports() {
 }
 
 load_ports() {   # lee /etc/vpspanel/ports.conf validando cada linea
-  local l k v h=''
+  local l k v
   if [[ -f $BASE/ports.conf ]]; then
     while IFS= read -r l; do
       k=${l%%=*}; v=${l#*=}
       case $k in
         PORT_DROPBEAR|PORT_SSL|PORT_BADVPN|PORT_WS|PORT_SQUID|PORT_V2RAY|PORT_UDP|PORT_SLOWDNS|\
-        PORT_SOCKS|PORT_WSEPRO|PORT_OVPN|PORT_OVPNUDP|PORT_WG|PORT_PSIPHON|PORT_HCR)
+        PORT_SOCKS|PORT_WSEPRO|PORT_OVPN|PORT_OVPNUDP|PORT_WG|PORT_PSIPHON)
           if [[ $v =~ ^[0-9]{1,5}$ ]] && (( 10#$v >= 1 && 10#$v <= 65535 )); then
-            [[ $k == PORT_HCR ]] && h=1
             printf -v "$k" '%s' "$(( 10#$v ))"
           fi ;;
         V2PATH) [[ $v =~ ^/[A-Za-z0-9._~/-]{1,40}$ ]] && V2PATH=$v ;;
@@ -12029,16 +7279,9 @@ load_ports() {   # lee /etc/vpspanel/ports.conf validando cada linea
     done < "$BASE/ports.conf"
   fi
   # OpenVPN y WireGuard: manda el puerto que tiene su configuracion real
-  local V
-  ovpn_port_v; PORT_OVPN=$V
-  ovpnudp_port_v; PORT_OVPNUDP=$V
-  wg_port_v; PORT_WG=$V
-  # HCR sin puerto elegido todavia (llego en la 4.2.0): si el 8888 ya es de otro protocolo de este VPS, el siguiente libre
-  if [[ -z $h ]]; then
-    l=" $SSH_PORT $(( PORT_PSIPHON + 1 )) "
-    for k in "${PORT_KEYS[@]}"; do [[ $k == hcr ]] || is_udp_key "$k" || { v=${PVAR[$k]}; l+="${!v} "; }; done
-    while [[ $l == *" $PORT_HCR "* ]]; do PORT_HCR=$(( PORT_HCR + 1 )); done
-  fi
+  [[ -n $(ovpn_conf_file) ]] && PORT_OVPN=$(ovpn_port)
+  [[ -f $OVPN_DIR/server-udp.conf ]] && PORT_OVPNUDP=$(ovpnudp_port)
+  [[ -f $WG_CONF ]] && PORT_WG=$(wg_port)
   return 0
 }
 
@@ -12087,17 +7330,10 @@ port_set() { printf -v "${PVAR[$1]}" '%s' "$2"; save_ports; }
 v2_tune() {
   local t rc=1
   [[ -f $V2CFG ]] && command -v jq >/dev/null 2>&1 || return 1
-  if [[ -n ${RAM_NEW:-} ]] && ! jq -e --argjson b "$(v2_buf)" '.policy.levels["0"].bufferSize == $b' "$V2CFG" >/dev/null 2>&1; then
-    v2_edit --argjson b "$(v2_buf)" '.policy.levels["0"].bufferSize = $b' && rc=0
-  fi
-  jq -e '.log.access != null and .policy.levels["0"].bufferSize != null and (.api != null or .routing != null)' "$V2CFG" >/dev/null 2>&1 && return $rc
+  jq -e '.log.access != null and .policy != null' "$V2CFG" >/dev/null 2>&1 && return 1
   t=$(mktemp --suffix=.json) || return 1
-  if jq --argjson b "$(v2_buf)" '.log.access //= "none" | .policy //= {"levels":{"0":{"connIdle":900,"uplinkOnly":5,"downlinkOnly":10}}}
-         | .policy.levels["0"].bufferSize //= $b
-         | if .api == null and .routing == null then .api = {"tag":"api","services":["HandlerService"]}
-             | .routing = {"rules":[{"type":"field","inboundTag":["api"],"outboundTag":"api"}]} | .inbounds[0].tag = "vmess"
-             | .inbounds += [{"tag":"api","listen":$s,"protocol":"dokodemo-door","settings":{"address":"127.0.0.1","network":"unix"}}]
-           else . end' --arg s "$V2API" "$V2CFG" > "$t" 2>/dev/null && [[ -s $t ]] && V2CFG=$t v2_test >/dev/null 2>&1; then
+  if jq '.log.access //= "none" | .policy //= {"levels":{"0":{"connIdle":900,"uplinkOnly":5,"downlinkOnly":10}}}' \
+       "$V2CFG" > "$t" 2>/dev/null && [[ -s $t ]] && V2CFG=$t v2_test >/dev/null 2>&1; then
     cat "$t" > "$V2CFG" && rc=0                           # cat: conserva permisos
   fi
   rm -f "$t"
@@ -12144,7 +7380,6 @@ apply_one() {
     ovpnudp)   [[ -f $OVPN_DIR/server-udp.conf ]] && ovpnudp_conf ;;
     wireguard) wg_apply ;;
     psiphon)   psi_apply ;;
-    hcr)       conf_hcr ;;
   esac
 }
 
@@ -12210,7 +7445,7 @@ ports_reset() {
   V2PATH=/v2ray
   save_ports
   ok "Puertos restaurados"
-  for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon hcr; do apply_proto "$k"; done
+  for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon; do apply_proto "$k"; done
   fw_sync
 }
 
@@ -12255,7 +7490,6 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
     [[ $k == openvpn ]]  && sub+="/$(ovpn_proto)"
     [[ $k == ovpnudp ]]  && sub+="/udp"
     [[ $k == ovpnudp ]] && veil_installed && sub+="   VEIL: $(veil_win)/udp"
-    [[ $k == hcr ]] && { hcr_load; sub+=" >> $SSH_PORT   TRANSPORTE: ${HCR_MODO^^}"; }
     cls
     title "$nm MANAGER"
     center "$sub" "$LYE"
@@ -12274,8 +7508,6 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
         openvpn|ovpnudp) pm_add "VER ARCHIVO .OVPN" ovpnfile ;;
         wireguard) pm_add "AGREGAR CLIENTE" wgadd; pm_add "ELIMINAR CLIENTE" wgdel; pm_add "VER CLIENTES / QR" wglist ;;
         psiphon)   pm_add "VER SERVER ENTRY" psientry ;;
-        hcr)       pm_add "CAMBIAR MODO DE TRANSPORTE" hcrmodo; pm_add "CAMBIAR MAX DOWNLOAD FRAME" hcrtrama
-                   pm_add "CAMBIAR DOWNLOAD POLL TIMEOUT" hcrespera; pm_add "VER DATOS PARA HTTP CUSTOM" hcrdatos ;;
       esac
       if [[ $k == ovpnudp ]]; then                   # disfraz para redes moviles que cortan OpenVPN (opcional)
         if veil_installed; then
@@ -12307,8 +7539,6 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
       wgdel)     wg_del ;;
       wglist)    wg_list ;;
       psientry)  psi_show ;;
-      hcrmodo|hcrtrama|hcrespera) hcr_set "${act[o-1]#hcr}" ;;
-      hcrdatos)  sub_header "DATOS PARA HTTP CUSTOM"; hcr_show ;;
       repair)    proto_repair "$k" ;;
       diag)      sub_header "DIAGNOSTICO: $nm"; proto_diag "$k" ;;
       uninstall) proto_uninstall "$k"; [[ $? == 3 ]] && continue ;;
@@ -12338,28 +7568,29 @@ menu_view() {   # mostrar u ocultar partes de la pantalla principal
 }
 
 # Celdas de la pantalla de preparacion del sistema (dos columnas, como la referencia)
-scell() {   # variable numero texto [clave de protocolo]  ->  " [1]> TEXTO         [ON]"
-  local ST=''
-  [[ -n ${4:-} ]] && onoff is_on "$4"
-  printf -v "$1" ' %s%4s%s%s>%s %s%-14s%s%s' "$GRN" "[$2]" "$RST" "$RED" "$RST" "$WHT" "$3" "$RST" "$ST"
+scell() {   # numero texto [clave de protocolo]  ->  " [1]> TEXTO         [ON]"
+  local st=''
+  [[ -n ${3:-} ]] && st=$(onoff is_on "$3")
+  printf ' %s%4s%s%s>%s %s%-14s%s%s' "$GRN" "[$1]" "$RST" "$RED" "$RST" "$WHT" "$2" "$RST" "$st"
 }
 
-qcell() {   # variable numero texto [comando [args]]  ->  " [11]> TEXTO  o"  (con comando: marca verde o roja en la columna del estado)
-  local v=$1 n=$2 t=$3 pad=14 m
-  shift 3
-  if (( $# )); then
-    if "$@"; then m=$GRN$MK_ON$RST; else m=$RED$MK_OFF$RST; fi
-    pad=$(( 14 - ${#t} )); (( pad < 1 )) && pad=1
-    printf -v m '%*s%s' "$pad" '' "$m"
+qcell() {   # numero texto [marca]  ->  " [11]> TEXTO  o"  (la marca va en la columna del estado)
+  local pad
+  printf ' %s%4s%s%s>%s %s%s%s' "$GRN" "[$1]" "$RST" "$RED" "$RST" "$WHT" "$2" "$RST"
+  if [[ -n ${3:-} ]]; then
+    pad=$(( 14 - ${#2} )); (( pad < 1 )) && pad=1
+    printf '%*s%s' "$pad" '' "$3"
   fi
-  printf -v "$v" ' %s%4s%s%s>%s %s%s%s%s' "$GRN" "[$n]" "$RST" "$RED" "$RST" "$WHT" "$t" "$RST" "${m:-}"
 }
-qrow() { cols "0:$1" "26:$2"; }
 
-swap_on() { local l=''; { read -r l; read -r l; } < /proc/swaps; [[ -n $l ]]; }     # la primera linea son los titulos
+swap_on() { swapon --show --noheadings 2>/dev/null | grep -q .; }
+
+mark() {   # comando [args]  ->  marca verde (activo) o roja (inactivo)
+  if "$@"; then printf '%s%s%s' "$GRN" "$MK_ON" "$RST"; else printf '%s%s%s' "$RED" "$MK_OFF" "$RST"; fi
+}
 
 menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y configuraciones rapidas
-  local o i h n a b ST
+  local o i h n
   while :; do
     svc_snapshot
     cls
@@ -12368,32 +7599,33 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
     section "MENU DE PROTOCOLOS"
     n=$MENU_N; h=$(( (n + 1) / 2 ))                  # izquierda 1..h, derecha h+1..n
     for (( i = 0; i < h; i++ )); do
-      scell a $(( i + 1 )) "${PROTO_NAMES[i]}" "${PROTO_KEYS[i]}"
-      if (( i + h < n )); then scell b $(( i + h + 1 )) "${PROTO_NAMES[i + h]}" "${PROTO_KEYS[i + h]}"
-      else scell b 30 "OPENVPN UDP" ovpnudp; fi      # ultima fila: el hueco de la derecha es de OPENVPN UDP
-      qrow "$a" "$b"
+      if (( i + h < n )); then
+        cols "0:$(scell $(( i + 1 )) "${PROTO_NAMES[i]}" "${PROTO_KEYS[i]}")" \
+             "26:$(scell $(( i + h + 1 )) "${PROTO_NAMES[i + h]}" "${PROTO_KEYS[i + h]}")"
+      else                                           # ultima fila: el hueco de la derecha es de OPENVPN UDP
+        cols "0:$(scell $(( i + 1 )) "${PROTO_NAMES[i]}" "${PROTO_KEYS[i]}")" \
+             "26:$(scell 30 "OPENVPN UDP" ovpnudp)"
+      fi
     done
-    scell a 31 "HCR TUNNEL" hcr; cols "0:$a"
     section "CONFIGURACIONES RAPIDAS"
-    qcell a 14 'CAMBIAR PUERTOS';          qcell b 19 'LIMPIAR CACHE/LOGS';                      qrow "$a" "$b"
-    qcell a 15 'RESTAURAR PUERTOS';        qcell b 20 'CONFIGURAR IP DNS';                       qrow "$a" "$b"
-    qcell a 16 'BANNER SSH';               qcell b 21 'GEN DOMI/CERT-SSL' test -s "$DOMAIN_F";   qrow "$a" "$b"
-    qcell a 17 'OPTIMIZAR RED' netopt_on;  qcell b 22 'CLAVE Y ACCESO ROOT';                     qrow "$a" "$b"
-    qcell a 18 'MEMORIA SWAP' swap_on;     qcell b 23 'REINICIAR SERVICIOS';                     qrow "$a" "$b"
+    cols "0:$(qcell 14 'CAMBIAR PUERTOS')"      "26:$(qcell 19 'LIMPIAR CACHE/LOGS')"
+    cols "0:$(qcell 15 'RESTAURAR PUERTOS')"    "26:$(qcell 20 'CONFIGURAR IP DNS')"
+    cols "0:$(qcell 16 'BANNER SSH')"           "26:$(qcell 21 'GEN DOMI/CERT-SSL' "$(mark test -s "$DOMAIN_F")")"
+    cols "0:$(qcell 17 'OPTIMIZAR RED' "$(mark netopt_on)")" "26:$(qcell 22 'CLAVE Y ACCESO ROOT')"
+    cols "0:$(qcell 18 'MEMORIA SWAP' "$(mark swap_on)")" "26:$(qcell 23 'REINICIAR SERVICIOS')"
     line_eq
     item 24 "NOMBRE DEL VPS"  "$DBL"
     item 25 "VISTA DEL PANEL" "$BLU"
     line_eq
-    onoff autostart_on
     printf ' %s%4s%s %s>%s    %s VOLVER %s        %s%4s%s %s>%s %sAUTO-INICIAR%s %s\n' \
       "$GRN" "[0]" "$RST" "$RED" "$RST" "$BTN_RED" "$RST" \
-      "$GRN" "[26]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$ST"
-    onoff autodel_on
+      "$GRN" "[26]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$(onoff autostart_on)"
     printf ' %26s%s%4s%s %s>%s %sAUTO-ELIMINAR%s %s\n' '' \
-      "$GRN" "[27]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$ST"
-    onoff watchdog_on
+      "$GRN" "[27]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$(onoff autodel_on)"
     printf ' %26s%s%4s%s %s>%s %sAUTO-REPARAR%s %s\n' '' \
-      "$GRN" "[28]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$ST"
+      "$GRN" "[28]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$(onoff watchdog_on)"
+    printf ' %26s%s%4s%s %s>%s %sPAGINA WEB%s %s\n' '' \
+      "$GRN" "[29]" "$RST" "$RED" "$RST" "$WHT" "$RST" "$(onoff web_on)"
     line_eq
     SVC_ON=()
     ask o || return
@@ -12414,8 +7646,8 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
       26) toggle_autostart ;;
       27) toggle_autodel ;;
       28) toggle_watchdog ;;
+      29) menu_web; continue ;;
       30) proto_menu ovpnudp "OPENVPN UDP"; continue ;;
-      31) proto_menu hcr "HCR TUNNEL"; continue ;;
       *)  if [[ $o =~ ^[0-9]+$ ]] && (( o >= 1 && o <= MENU_N )); then
             proto_menu "${PROTO_KEYS[o-1]}" "${PROTO_NAMES[o-1]}"
           fi
@@ -12427,12 +7659,11 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
 }
 
 # ---------------------------------- Menu ------------------------------
-fmt_mb_v() {   # variable MB -> 1.9Gi / 186Mi (redondeado como "free -h")
-  local m=$2 t
-  if (( m >= 1024 )); then t=$(( (m * 10 + 512) / 1024 )); printf -v "$1" '%d.%dGi' $(( t / 10 )) $(( t % 10 ))
-  else printf -v "$1" '%dMi' "$m"; fi
+fmt_mb() {   # MB -> 1.9Gi / 186Mi (redondeado como "free -h")
+  local m=$1 t
+  if (( m >= 1024 )); then t=$(( (m * 10 + 512) / 1024 )); printf '%d.%dGi' $(( t / 10 )) $(( t % 10 ))
+  else printf '%dMi' "$m"; fi
 }
-fmt_mb() { local x; fmt_mb_v x "$1"; printf '%s' "$x"; }
 
 sys_stats() {   # llena las variables de CPU y RAM que muestra header()
   local l1 a b c d mt=0 mu=0 mf=0 p
@@ -12441,46 +7672,47 @@ sys_stats() {   # llena las variables de CPU y RAM que muestra header()
   l1=${l1/./}; [[ $l1 =~ ^[0-9]+$ ]] || l1=0                  # carga en centesimas
   CPU_P=$(( 10#$l1 / CPU_N )); (( CPU_P > 100 )) && CPU_P=100
   while read -r a b c d _; do [[ $a == Mem: ]] && { mt=$b; mu=$c; mf=$d; }; done < <(free -m)
-  fmt_mb_v RAM_T "$mt"; fmt_mb_v RAM_U "$mu"; fmt_mb_v RAM_F "$mf"
+  RAM_T=$(fmt_mb "$mt"); RAM_U=$(fmt_mb "$mu"); RAM_F=$(fmt_mb "$mf")
   p=$(( mt > 0 ? (mu * 20000 / mt + 1) / 2 : 0 ))            # porcentaje con 2 decimales
   printf -v RAM_P '%d.%02d' $(( p / 100 )) $(( p % 100 ))
 }
 
 # Servicios del bloque de puertos (en este orden) y como se llaman ahi
-SHOW_KEYS=(badvpn dropbear ssh ssl v2ray ws socks wsepro udp squid slowdns openvpn ovpnudp wireguard psiphon hcr)
+SHOW_KEYS=(badvpn dropbear ssh ssl v2ray ws socks wsepro udp squid slowdns openvpn ovpnudp wireguard psiphon)
 declare -A SHOW_LABEL=([badvpn]=BADVPN [dropbear]=DROPBEAR [ssh]=SSH [ssl]=SSL [v2ray]=V2RAY [ws]=WEBSOCKET
                        [socks]="SOCKS PY" [wsepro]=WS-EPRO [udp]=UDPCUSTOM [squid]=SQUID [slowdns]=SLOWDNS
-                       [openvpn]=OPENVPN [ovpnudp]="OPENVPN UDP" [wireguard]=WIREGUARD [psiphon]=PSIPHON [hcr]=HCR)
+                       [openvpn]=OPENVPN [ovpnudp]="OPENVPN UDP" [wireguard]=WIREGUARD [psiphon]=PSIPHON)
 
-svc_port_v() {   # clave -> V = puerto que se muestra (openvpn, ovpnudp y wireguard lo leen de su configuracion)
+svc_port() {   # clave -> puerto que se muestra (openvpn, ovpnudp y wireguard lo leen de su configuracion)
   case $1 in
-    ssh)       V=$SSH_PORT ;;
-    openvpn)   ovpn_port_v ;;
-    ovpnudp)   ovpnudp_port_v ;;
-    wireguard) wg_port_v ;;
-    *)         V=${PVAR[$1]}; V=${!V} ;;
+    ssh)       echo "$SSH_PORT" ;;
+    openvpn)   ovpn_port ;;
+    ovpnudp)   ovpnudp_port ;;
+    wireguard) wg_port ;;
+    *)         pget "$1" ;;
   esac
 }
-svc_port() { local V; svc_port_v "$1"; printf '%s\n' "$V"; }
 
 ports_block() {   # puertos de los servicios activos: ETIQUETA: puerto, en dos columnas
-  local k p n=0
-  local -a left=()
+  local k p n=0 left=''
   for k in "${SHOW_KEYS[@]}"; do
     is_on "$k" || continue
-    svc_port_v "$k"; p=${V:--}
-    if (( n % 2 == 0 )); then left=("${SHOW_LABEL[$k]}" "$p")
-    else prow "${left[@]}" "${SHOW_LABEL[$k]}" "$p"; fi
+    p=$(svc_port "$k"); p=${p:--}
+    if (( n % 2 == 0 )); then
+      left=$(pcell "${SHOW_LABEL[$k]}" "$p")
+    else
+      cols "1:$left" "21:$(pcell "${SHOW_LABEL[$k]}" "$p")"
+    fi
     n=$(( n + 1 ))
   done
-  (( n % 2 )) && prow "${left[@]}"
+  (( n % 2 )) && cols "1:$left"
   (( n > 0 ))   # devuelve 0 solo si hay algo que mostrar
 }
 
 header() {
   local name hoy hora
   printf -v hoy '%(%D)T' -1; printf -v hora '%(%T)T' -1
-  name=''; { IFS= read -r name < "$NAME_F"; } 2>/dev/null
+  name=$(vps_name)
   if is_hidden name || [[ -z $name ]]; then name='VPS PANEL'; fi
   is_hidden server || sys_stats
   svc_snapshot
@@ -12616,6 +7848,7 @@ main() {
   banner_migrate
   helpers_update
   panel_unlock
+  web_refresh                     # si el panel trae una pagina web nueva, la actualiza
   case "${1:-}" in
     --install-all) data_recover; default_name; INSTALL_AUTO=1; netopt_update quiet; install_all; exit 0 ;;
     --restore)     [[ -n ${2:-} ]] || { usage; exit 1; }
@@ -12637,6 +7870,6203 @@ main() {
   fi
   netopt_update                                   # optimizacion de red: primera vez o version nueva
   main_menu
+}
+
+
+# ======================================================================================
+#  PAGINA WEB DE CUENTAS  (PREPARACION DEL SISTEMA > [29] PAGINA WEB)
+#
+#  Una pagina web donde tus clientes crean su usuario y contrasena, los cambian y ven cuando
+#  vence su cuenta. Es UNA sola pagina para todas tus VPS:
+#    - En la VPS donde va la pagina:   [1] INSTALAR LA PAGINA   y   [3] CODIGO PARA OTRA VPS
+#    - En cada VPS nueva:              [2] CONECTAR ESTA VPS A UNA PAGINA   (pega el codigo)
+#  El visitante elige el servidor y la cuenta se crea en esa VPS, con los mismos archivos y el
+#  mismo candado que usa este panel. La pagina corre como el usuario "vpsweb" (sin permisos) y solo
+#  puede llamar por sudo al ayudante /usr/local/bin/vps-webctl, sin argumentos. Las VPS conectadas
+#  son las que llaman a la pagina (no abren ningun puerto) y comprueban su certificado con la huella
+#  que lleva el codigo antes de enviar nada. El codigo sirve una sola vez y vence solo.
+#  Todo vive fuera de /etc/vpspanel: actualizar, reinstalar o restaurar el panel no lo toca. Al abrir
+#  el panel, si trae una version nueva de la pagina, la actualiza sola (el servicio se reinicia).
+# ======================================================================================
+WEB_V=bb28a221e952               # version de los archivos de la pagina que trae este panel
+WEB_USER=vpsweb
+WEB_OPT=/opt/vpsweb
+WEB_ETC=/etc/vpsweb
+WEB_VAR=/var/lib/vpsweb
+WEB_HELPER=/usr/local/bin/vps-webctl
+WEB_FWTOOL=/usr/local/bin/vpsweb-fw
+WEB_SUDOERS=/etc/sudoers.d/vpsweb
+WEB_UNIT=/etc/systemd/system/vpsweb.service
+WEB_NODE_UNIT=/etc/systemd/system/vpsweb-node.service
+WEB_PORT_DEF=8443
+WEB_PY=''
+
+# ---- Estado ----------------------------------------------------------------------------
+web_role() {   # central (la pagina esta en esta VPS) | node (esta VPS se conecta a una pagina) | nada
+  local r=''
+  { IFS= read -r r < "$WEB_ETC/role"; } 2>/dev/null
+  case $r in central|node) printf '%s' "$r"; return 0 ;; esac
+  # instalada antes con vpsweb-install.sh: es la pagina central
+  if [[ -f $WEB_ETC/vpsweb.conf && -f $WEB_UNIT ]]; then printf 'central'; fi
+  return 0
+}
+
+web_on() {   # 0 si la pagina (o la conexion con ella) esta funcionando
+  case $(web_role) in
+    central) systemctl is-active --quiet vpsweb ;;
+    node)    systemctl is-active --quiet vpsweb-node ;;
+    *)       return 1 ;;
+  esac
+}
+
+web_py() {   # deja en WEB_PY la ruta de python3
+  [[ -n $WEB_PY && -x $WEB_PY ]] && return 0
+  WEB_PY=$(command -v python3) || { WEB_PY=''; return 1; }
+  return 0
+}
+
+web_admin() { web_py && "$WEB_PY" -I "$WEB_OPT/server.py" admin "$@"; }   # ordenes de la pagina (como root; ella baja sus permisos)
+web_node()  { web_py && "$WEB_PY" -I "$WEB_OPT/node.py" "$@"; }           # ordenes de la conexion con la pagina
+
+web_conf_get() {   # CLAVE -> valor en /etc/vpsweb/vpsweb.conf
+  local v
+  v=$(sed -n "s/^$1=//p" "$WEB_ETC/vpsweb.conf" 2>/dev/null | head -n 1 | tr -d '\r')
+  case $v in \"*\") v=${v#\"}; v=${v%\"} ;; \'*\') v=${v#\'}; v=${v%\'} ;; esac
+  printf '%s' "$v"
+}
+
+web_conf_set() {   # CLAVE VALOR  (el valor puede llevar cualquier caracter menos saltos de linea)
+  local k=$1 v=${2//[$'\r\n']/} f=$WEB_ETC/vpsweb.conf tmp l found=0
+  tmp=$(mktemp "$f.tmp.XXXXXX") || return 1
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l == "$k="* ]]; then
+      (( found )) || printf '%s=%s\n' "$k" "$v"
+      found=1
+    else
+      printf '%s\n' "$l"
+    fi
+  done < "$f" > "$tmp"
+  (( found )) || printf '%s=%s\n' "$k" "$v" >> "$tmp"
+  chmod 640 "$tmp" && chown "root:$WEB_USER" "$tmp" && mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
+web_conf_ensure() {   # CLAVE VALOR  ->  agrega la clave si falta (no cambia la que ya esta)
+  grep -q "^$1=" "$WEB_ETC/vpsweb.conf" 2>/dev/null && return 0
+  web_conf_set "$1" "$2"
+}
+
+web_ago() {   # segundos desde 1970 -> "hace 5 min"
+  local t=${1:-0} now d
+  if ! [[ $t =~ ^[0-9]+$ ]] || (( t <= 0 )); then printf 'nunca'; return 0; fi
+  printf -v now '%(%s)T' -1
+  d=$(( now - t )); (( d < 0 )) && d=0
+  if   (( d < 60 ));    then printf 'hace %d s' "$d"
+  elif (( d < 3600 ));  then printf 'hace %d min' $(( d / 60 ))
+  elif (( d < 86400 )); then printf 'hace %d h' $(( d / 3600 ))
+  else                       printf 'hace %d d' $(( d / 86400 ))
+  fi
+}
+
+# ---- Escritura de archivos -----------------------------------------------------------------
+web_put() {   # RUTA MODO DUENO:GRUPO  (el contenido llega por la entrada estandar; escritura atomica)
+  local dst=$1 mode=$2 own=$3 tmp
+  mkdir -p "$(dirname "$dst")" || { err "No pude crear $(dirname "$dst")"; return 1; }
+  tmp=$(mktemp "$dst.tmp.XXXXXX") || { err "No pude escribir en $(dirname "$dst")"; return 1; }
+  cat > "$tmp" || { rm -f "$tmp"; err "Error al escribir $dst"; return 1; }
+  chmod "$mode" "$tmp" && chown "$own" "$tmp" || { rm -f "$tmp"; err "No pude dar permisos a $dst"; return 1; }
+  mv -f "$tmp" "$dst" || { rm -f "$tmp"; err "No pude dejar $dst en su lugar"; return 1; }
+}
+
+web_b64put() {   # igual que web_put, pero el contenido llega en base64
+  local tmp rc
+  tmp=$(mktemp) || { err "No pude crear un archivo temporal"; return 1; }
+  if ! base64 -d > "$tmp" 2>/dev/null || [[ ! -s $tmp ]]; then
+    rm -f "$tmp"; err "Archivo interno danado ($1): descarga el panel otra vez."; return 1
+  fi
+  web_put "$@" < "$tmp"; rc=$?
+  rm -f "$tmp"
+  return $rc
+}
+
+web_emit_node_py() {   # escribe en la salida el programa de la conexion (se usa para revisar el codigo y para instalarlo)
+  cat <<'__VPSWEB_FILE_NODE_PY__'
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+# VPS WEB 1.1 - agente de una VPS conectada a la pagina (solo biblioteca estandar de Python 3.8 o mas nueva)
+#
+# Esta VPS NO abre ningun puerto para esto: es ella la que llama a la pagina (/node/poll, una espera larga),
+# recibe una operacion de cuentas (crear, entrar, cambiar clave o usuario), la ejecuta con el ayudante
+# /usr/local/bin/vps-webctl (por sudo, igual que la pagina local) y devuelve el resultado (/node/result).
+# La conexion va por TLS y comprueba la huella del certificado de la pagina (la trae el codigo de conexion):
+# nunca manda el token a un servidor que no sea el de la pagina.
+#
+#   node.py connect CODIGO [--name NOMBRE]   canjea el codigo de conexion (un solo uso) y guarda la conexion
+#   node.py run                              servicio: espera trabajo de la pagina y lo ejecuta
+#   node.py status                           CLAVE=valor con el estado de la conexion
+#   node.py forget                           olvida la conexion (esta VPS deja de recibir trabajo)
+import base64
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import pwd
+import re
+import shlex
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+
+VERSION = "1.1"
+SVC_USER = "vpsweb"
+STATE_DIR = os.environ.get("VPSWEB_STATE", "/var/lib/vpsweb")
+HELPER_CMD = shlex.split(os.environ.get("VPSWEB_HELPER", "sudo -n /usr/local/bin/vps-webctl"))
+CFG_FILE = os.path.join(STATE_DIR, "node.json")
+STATUS_FILE = os.path.join(STATE_DIR, "node.status")
+POLL_SECS = 25
+
+# Operaciones permitidas y los campos que se aceptan de cada una (s = texto, i = entero).
+SCHEMA = {
+    "create": {"user": "s", "pass": "s", "days": "i", "limit": "i"},
+    "login": {"user": "s", "pass": "s"},
+    "info": {"user": "s"},
+    "passwd": {"user": "s", "pass": "s"},
+    "rename": {"user": "s", "new": "s"},
+}
+
+
+class PinError(Exception):
+    pass
+
+
+class CodeError(Exception):
+    pass
+
+
+def log(msg):
+    try:
+        sys.stderr.write(re.sub(r"[^\x20-\x7e]", "?", str(msg)) + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def b64d(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def drop_privileges():
+    if os.geteuid() != 0:
+        return
+    try:
+        info = pwd.getpwnam(SVC_USER)
+    except KeyError:
+        return
+    os.setgroups([])
+    os.setgid(info.pw_gid)
+    os.setuid(info.pw_uid)
+    os.umask(0o077)
+
+
+# ------------------------------------------------------------------ codigo de conexion y archivos
+def parse_code(code):
+    """VW1.<base64(direccion|puerto|huella|secreto)>.<4 hex de control>  ->  (direccion, puerto, huella, secreto)."""
+    code = re.sub(r"\s+", "", code or "")
+    m = re.fullmatch(r"VW1\.([A-Za-z0-9_-]{20,400})\.([0-9a-f]{4})", code)
+    if not m:
+        raise CodeError("formato")
+    try:
+        payload = b64d(m.group(1)).decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        raise CodeError("formato")
+    if hashlib.sha256(payload.encode("ascii")).hexdigest()[:4] != m.group(2):
+        raise CodeError("copia")           # faltan o sobran caracteres: se copio mal
+    parts = payload.split("|")
+    if len(parts) != 4:
+        raise CodeError("formato")
+    addr, port, fp, secret = parts
+    if not (re.fullmatch(r"[A-Za-z0-9.:_-]{1,253}", addr) and port.isdigit() and 1 <= int(port) <= 65535
+            and re.fullmatch(r"[0-9a-f]{32}", fp) and re.fullmatch(r"[A-Za-z0-9_-]{16,64}", secret)):
+        raise CodeError("formato")
+    return addr, int(port), fp, secret
+
+
+def write_json(path, obj):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read_json(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+        return obj if isinstance(obj, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def load_cfg():
+    c = read_json(CFG_FILE)
+    if not c:
+        return None
+    ok = (isinstance(c.get("a"), str) and isinstance(c.get("p"), int) and not isinstance(c.get("p"), bool)
+          and isinstance(c.get("f"), str) and isinstance(c.get("id"), str) and isinstance(c.get("t"), str))
+    return c if ok else None
+
+
+# ------------------------------------------------------------------ conexion con la pagina
+def open_conn(cfg, timeout):
+    """Conexion TLS hacia la pagina. No usa autoridades de certificados: exige que la huella sea la del codigo."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    conn = http.client.HTTPSConnection(cfg["a"], cfg["p"], timeout=timeout, context=ctx)
+    try:
+        conn.connect()
+        der = conn.sock.getpeercert(binary_form=True)
+        if not der or not hmac.compare_digest(hashlib.sha256(der).hexdigest()[:32], cfg["f"]):
+            raise PinError("la huella del certificado no coincide")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def call(cfg, path, body, timeout, token=None, on_connect=None):
+    conn = open_conn(cfg, timeout)
+    try:
+        if on_connect is not None:
+            on_connect()
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Content-Length": str(len(data)), "Connection": "close"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        conn.request("POST", path, body=data, headers=headers)
+        r = conn.getresponse()
+        raw = r.read(65536)
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            obj = {}
+        return r.status, (obj if isinstance(obj, dict) else {}), r.getheader("Retry-After")
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------------------ conectar
+def opt(args, name, default=None):
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith(name + "="):
+            return a[len(name) + 1:]
+    return default
+
+
+def code_arg(args):
+    """El codigo va como argumento, o por la entrada estandar si el argumento es "-" (asi no se ve en la lista de procesos)."""
+    code = [a for a in args if not a.startswith("--")]
+    name = opt(args, "--name", "")
+    if name:
+        code = [a for a in code if a != name]
+    if code and code[0] == "-":
+        return sys.stdin.readline(1024).strip()
+    return code[0] if code else ""
+
+
+def cmd_connect(args):
+    """Salida: CLAVE=valor. OK=1 si quedo conectada; si no, ERR=<motivo>."""
+    drop_privileges()
+    name = opt(args, "--name", "")
+    try:
+        addr, port, fp, secret = parse_code(code_arg(args))
+    except CodeError as e:
+        print("ERR=%s" % e)
+        return 2
+    cfg = {"a": addr, "p": port, "f": fp}
+    try:
+        status, obj, _ = call(cfg, "/node/register", {"code": secret, "name": name, "ver": VERSION}, 20)
+    except PinError:
+        print("ERR=huella")
+        return 3
+    except (OSError, ssl.SSLError, http.client.HTTPException) as e:
+        print("ERR=red")
+        print("MSG=%s" % re.sub(r"[^\x20-\x7e]", "?", str(e))[:160])
+        return 4
+    if status == 200 and obj.get("ok") is True and isinstance(obj.get("id"), str) and isinstance(obj.get("token"), str):
+        cfg.update({"id": obj["id"], "t": obj["token"], "n": str(obj.get("name") or "")[:24]})
+        try:
+            write_json(CFG_FILE, cfg)
+            write_json(STATUS_FILE, {"ts": int(time.time()), "state": "ok", "err": ""})
+        except OSError as e:
+            print("ERR=disco")
+            print("MSG=%s" % e)
+            return 6
+        print("OK=1")
+        print("ID=%s" % obj["id"])
+        print("NAME=%s" % cfg["n"])
+        return 0
+    err = obj.get("error")
+    if err == "node_code":
+        print("ERR=codigo_vencido")
+    elif err == "rate":
+        print("ERR=limite")
+    elif status == 404:
+        print("ERR=sin_pagina")
+    else:
+        print("ERR=rechazado")
+        print("MSG=%s %s" % (status, err))
+    return 5
+
+
+def cmd_show(args):
+    """Revisa un codigo SIN conectar. Salida: ADDR= y PORT=, o ERR=<motivo> (formato, copia)."""
+    try:
+        addr, port, _fp, _secret = parse_code(code_arg(args))
+    except CodeError as e:
+        print("ERR=%s" % e)
+        return 2
+    print("ADDR=%s" % addr)
+    print("PORT=%d" % port)
+    return 0
+
+
+def cmd_forget(args):
+    drop_privileges()
+    for p in (CFG_FILE, STATUS_FILE):
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+    print("OK=1")
+    return 0
+
+
+def cmd_status(args):
+    drop_privileges()
+    cfg = load_cfg()
+    if not cfg:
+        print("CONFIGURED=0")
+        return 0
+    print("CONFIGURED=1")
+    print("ADDR=%s" % re.sub(r"[^A-Za-z0-9.:_-]", "", cfg["a"]))
+    print("PORT=%d" % cfg["p"])
+    print("ID=%s" % re.sub(r"[^a-z0-9]", "", cfg["id"]))
+    print("NAME=%s" % re.sub(r"[^\w .+()\-]", "", str(cfg.get("n", ""))))
+    st = read_json(STATUS_FILE) or {}
+    ts = st.get("ts") if isinstance(st.get("ts"), (int, float)) and not isinstance(st.get("ts"), bool) else 0
+    print("STATE=%s" % (st.get("state") if st.get("state") in ("ok", "error", "revoked", "pin") else "unknown"))
+    print("AGE=%d" % (int(time.time() - ts) if ts else -1))
+    print("ERR=%s" % re.sub(r"[^\x20-\x7e]", "?", str(st.get("err") or ""))[:160])
+    return 0
+
+
+# ------------------------------------------------------------------ servicio
+_last = {"state": None, "t": 0.0}
+
+
+def set_status(state, err=""):
+    """Deja el estado en un archivo para que el panel lo muestre (se reescribe si cambia o cada minuto)."""
+    now = time.time()
+    if _last["state"] == (state, err) and now - _last["t"] < 60:
+        return
+    _last["state"], _last["t"] = (state, err), now
+    try:
+        write_json(STATUS_FILE, {"ts": int(now), "state": state, "err": err})
+    except OSError:
+        pass
+
+
+def clean_req(op, req):
+    """Solo pasan los campos esperados de la operacion, con su tipo y tamano; todo lo demas se descarta."""
+    schema = SCHEMA.get(op)
+    if schema is None or not isinstance(req, dict) or req.get("op") != op:
+        return None
+    out = {"op": op}
+    for k, kind in schema.items():
+        if k not in req:
+            continue
+        v = req[k]
+        if kind == "s":
+            if not isinstance(v, str) or len(v) > 128 or "\x00" in v:
+                return None
+        else:
+            if isinstance(v, bool) or not isinstance(v, int) or abs(v) > 10 ** 7:
+                return None
+        out[k] = v
+    return out
+
+
+def helper(req):
+    try:
+        p = subprocess.run(HELPER_CMD, input=json.dumps(req).encode("utf-8"), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=45)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "busy"}
+    except OSError as e:
+        log("ayudante: no se pudo ejecutar (%s)" % e)
+        return {"ok": False, "error": "helper"}
+    if p.stderr.strip():
+        log("ayudante: " + p.stderr.decode("utf-8", "replace").strip()[:300].replace("\n", " | "))
+    try:
+        out = json.loads(p.stdout.decode("utf-8"))
+        if isinstance(out, dict) and len(p.stdout) <= 8192:
+            return out
+    except ValueError:
+        pass
+    return {"ok": False, "error": "helper"}
+
+
+def do_job(cfg, job, slot):
+    try:
+        jid, op = job.get("id"), job.get("op")
+        if not (isinstance(jid, str) and re.fullmatch(r"[0-9a-f]{16}", jid)):
+            return
+        req = clean_req(op, job.get("req"))
+        res = helper(req) if req is not None else {"ok": False, "error": "bad_request"}
+        for attempt in range(3):
+            try:
+                call(cfg, "/node/result", {"id": jid, "res": res, "ver": VERSION}, 15, cfg["t"])
+                return
+            except (OSError, ssl.SSLError, http.client.HTTPException, PinError) as e:
+                log("no se pudo entregar el resultado (%s)" % e)
+                time.sleep(1)
+    except Exception as e:                      # un trabajo con problemas nunca debe tumbar el servicio
+        log("error en un trabajo: %r" % (e,))
+    finally:
+        slot.release()
+
+
+def cmd_run(args):
+    slots = threading.BoundedSemaphore(4)
+    backoff = 1
+    cfg = None
+    while True:
+        if cfg is None:
+            cfg = load_cfg()
+            if cfg is None:
+                time.sleep(15)
+                continue
+            log("conectando con la pagina %s:%d como %s" % (cfg["a"], cfg["p"], cfg["id"]))
+        slots.acquire()
+        started = False
+        try:
+            status, obj, retry = call(cfg, "/node/poll", {"wait": POLL_SECS, "ver": VERSION}, POLL_SECS + 15, cfg["t"],
+                                      on_connect=lambda: set_status("ok"))
+            if status == 200 and obj.get("ok") is True:
+                set_status("ok")
+                backoff = 1
+                job = obj.get("job")
+                if isinstance(job, dict):
+                    threading.Thread(target=do_job, args=(cfg, job, slots), daemon=True).start()
+                    started = True
+                continue
+            if status == 401:
+                set_status("revoked", "la pagina ya no reconoce esta VPS (la quitaron o cambiaron su configuracion)")
+                log("la pagina rechazo el token: esta VPS fue quitada. Se vuelve a intentar en 5 minutos.")
+                time.sleep(300)
+                cfg = None
+                continue
+            wait = backoff
+            if status == 429 and retry and str(retry).isdigit():
+                wait = max(wait, min(int(retry), 600))
+            set_status("error", "la pagina contesto %s" % status)
+            time.sleep(wait)
+            backoff = min(60, backoff * 2)
+        except PinError:
+            set_status("pin", "el certificado de la pagina cambio: hay que conectar de nuevo con un codigo nuevo")
+            log("la huella del certificado no coincide con la del codigo; no se envia nada")
+            time.sleep(60)
+        except (OSError, ssl.SSLError, http.client.HTTPException, socket.timeout) as e:
+            set_status("error", "sin conexion con la pagina")
+            log("sin conexion con la pagina (%s)" % e)
+            time.sleep(backoff)
+            backoff = min(60, backoff * 2)
+        finally:
+            if not started:
+                slots.release()
+
+
+def main(argv):
+    cmd = argv[0] if argv else ""
+    if cmd == "connect":
+        return cmd_connect(argv[1:])
+    if cmd == "run":
+        return cmd_run(argv[1:])
+    if cmd == "status":
+        return cmd_status(argv[1:])
+    if cmd == "forget":
+        return cmd_forget(argv[1:])
+    if cmd == "show":
+        return cmd_show(argv[1:])
+    sys.stderr.write("uso: node.py connect CODIGO [--name NOMBRE] | show CODIGO | run | status | forget\n")
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
+__VPSWEB_FILE_NODE_PY__
+}
+
+web_deps() {   # python3 (3.8 o mas), sudo, openssl y base64: lo que falte se instala con apt
+  local -a miss=()
+  command -v python3 >/dev/null 2>&1 || miss+=(python3)
+  { command -v sudo >/dev/null 2>&1 && command -v visudo >/dev/null 2>&1; } || miss+=(sudo)
+  command -v openssl >/dev/null 2>&1 || miss+=(openssl)
+  if (( ${#miss[@]} )); then
+    apt_i "${miss[@]}" || { err "No pude instalar: ${miss[*]}"; return 1; }
+  fi
+  WEB_PY=''
+  web_py || { err "No encuentro python3."; return 1; }
+  "$WEB_PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' ||
+    { err "Hace falta Python 3.8 o mas nuevo (aqui hay $("$WEB_PY" -V 2>&1))."; return 1; }
+  command -v base64 >/dev/null 2>&1 || { err "Falta el programa base64 (paquete coreutils)."; return 1; }
+  return 0
+}
+
+web_make_user() {
+  local uid sh=/usr/sbin/nologin
+  if id "$WEB_USER" >/dev/null 2>&1; then
+    uid=$(id -u "$WEB_USER")
+    if (( uid >= 1000 )); then
+      err "El usuario $WEB_USER ya existe con UID $uid y el panel lo tomaria por una cuenta VPN. Borralo o renombralo y repite."
+      return 1
+    fi
+    return 0
+  fi
+  [[ -x $sh ]] || sh=/bin/false
+  getent group "$WEB_USER" >/dev/null 2>&1 || groupadd --system "$WEB_USER" 2>/dev/null || groupadd -r "$WEB_USER" ||
+    { err "No pude crear el grupo $WEB_USER"; return 1; }
+  useradd --system --gid "$WEB_USER" --no-create-home --home-dir "$WEB_VAR" --shell "$sh" "$WEB_USER" 2>/dev/null ||
+    useradd -r -g "$WEB_USER" -M -d "$WEB_VAR" -s "$sh" "$WEB_USER" || { err "No pude crear el usuario $WEB_USER"; return 1; }
+  return 0
+}
+
+web_make_dirs() {   # central | node
+  install -d -m 755 -o root -g root "$WEB_OPT" || { err "No pude crear $WEB_OPT"; return 1; }
+  install -d -m 750 -o root -g "$WEB_USER" "$WEB_ETC" || { err "No pude crear $WEB_ETC"; return 1; }
+  install -d -m 700 -o "$WEB_USER" -g "$WEB_USER" "$WEB_VAR" || { err "No pude crear $WEB_VAR"; return 1; }
+  if [[ $1 == central ]]; then
+    install -d -m 755 -o root -g root "$WEB_OPT/static" "$WEB_OPT/static/fonts" || { err "No pude crear $WEB_OPT/static"; return 1; }
+    install -d -m 750 -o root -g "$WEB_USER" "$WEB_ETC/tls" || { err "No pude crear $WEB_ETC/tls"; return 1; }
+  fi
+  return 0
+}
+
+web_write_conf() {   # PUERTO
+  local fresh=0 nm
+  if [[ ! -f $WEB_ETC/vpsweb.conf ]]; then
+    fresh=1
+    web_put "$WEB_ETC/vpsweb.conf" 640 "root:$WEB_USER" <<'__VPSWEB_FILE_CONF__' || return 1
+# VPS WEB - configuración de la página de cuentas
+# Después de cambiar algo, aplica los cambios con:  systemctl restart vpsweb
+
+# Puerto donde atiende (HTTP y HTTPS en el MISMO puerto).
+# Si tu dominio pasa por Cloudflare (nube naranja), usa un puerto que Cloudflare acepte para HTTPS:
+# 443, 2053, 2083, 2087, 2096 u 8443.
+PORT=8443
+
+# Dirección donde escucha. 0.0.0.0 = IPv4. Usa :: para IPv4 e IPv6.
+BIND=0.0.0.0
+
+# Título de la página.
+SITE_NAME=Cuenta VPN
+
+# Los usuarios que se generan solos empiezan así (por ejemplo vpn48213).
+USER_PREFIX=vpn
+
+# Duración (días) y conexiones a la vez de las cuentas nuevas.
+DEFAULT_DAYS=30
+DEFAULT_LIMIT=1
+
+# 1 = el formulario deja elegir usuario, contraseña, días y conexiones (modo prueba, sin restricciones).
+# 0 = solo se pueden elegir usuario y contraseña; días y conexiones salen de los valores de arriba.
+ALLOW_CHOOSE=1
+
+# Máximo de días que se pueden pedir.
+MAX_DAYS=3650
+
+# Código de acceso para poder crear cuentas.
+# Vacío = cualquiera que tenga el enlace puede crear cuentas.
+REG_CODE=
+
+# Cuentas que una misma IP puede crear por hora (0 = sin límite).
+CREATE_PER_HOUR=60
+
+# Horas que dura la sesión iniciada en la página.
+SESSION_HOURS=168
+
+# Nombre de ESTA VPS en la lista de servidores de la página (cuando hay más de una VPS conectada).
+LOCAL_NAME=Servidor 1
+
+# 1 = otras VPS se pueden conectar a esta página con un código (PREPARACIÓN DEL SISTEMA > PÁGINA WEB).
+# 0 = la página solo maneja las cuentas de esta VPS.
+NODES=1
+__VPSWEB_FILE_CONF__
+  fi
+  nm=$(vps_name)
+  if (( fresh )) && [[ -n $nm ]]; then web_conf_set LOCAL_NAME "$nm"; fi
+  web_conf_ensure LOCAL_NAME "${nm:-Servidor 1}"
+  web_conf_ensure NODES 1
+  [[ $(web_conf_get PORT) == "$1" ]] || web_conf_set PORT "$1" || return 1
+  chown "root:$WEB_USER" "$WEB_ETC/vpsweb.conf" && chmod 640 "$WEB_ETC/vpsweb.conf"
+}
+
+web_write_helper() {   # el ayudante que crea y cambia cuentas (root, por sudo)
+  web_put "$WEB_HELPER" 755 root:root <<'__VPSWEB_FILE_HELPER_PY__' || return 1
+#!/usr/bin/python3 -I
+# -*- coding: utf-8 -*-
+# vps-webctl - ayudante con permisos de root de la pagina web (VPS WEB 1.0)
+#
+# El servicio web (usuario "vpsweb") lo llama con sudo. Lee UNA peticion JSON por la entrada
+# estandar y escribe UNA respuesta JSON por la salida estandar.
+#
+# Trabaja con los mismos archivos y el mismo candado que vps-panel.sh (users.db, users.exp y
+# cleanup.lock): asi el panel, vps-cleanup, vps-limiter y la pagina nunca se pisan entre si.
+# Solo toca cuentas "del estilo del panel": estan en users.db, tienen UID 1000-59999 y no tienen
+# shell. Nunca toca root ni cuentas del sistema.
+#
+# Operaciones: create, login, info, passwd, rename
+import datetime
+import errno
+import fcntl
+import grp
+import hmac
+import json
+import os
+import pwd
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+os.environ["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+os.environ["LC_ALL"] = "C"
+os.umask(0o077)
+
+BASE = "/etc/vpspanel"
+# Solo para pruebas: ejecutado directamente como root (nunca por sudo) acepta otra carpeta.
+if os.geteuid() == 0 and not os.environ.get("SUDO_USER") and os.environ.get("VPSWEB_TEST_BASE"):
+    BASE = os.environ["VPSWEB_TEST_BASE"]
+USERDB = BASE + "/users.db"      # usuario|clave|vence(AAAA-MM-DD)|limite
+PXDB = BASE + "/users.exp"       # usuario|segundos (vencimiento exacto de las cuentas de prueba)
+LOCKF = BASE + "/cleanup.lock"   # el mismo candado que usa el panel para sus bases
+SESSIONS = "/usr/local/bin/vps-sessions"
+
+NAME_RE = re.compile(r"[a-z_][a-z0-9_-]{2,30}")                  # igual que valid_name del panel
+PASS_RE = re.compile(r"[\x21-\x7b\x7d-\x7e]{4,64}")              # ASCII visible, sin espacios ni '|'
+NOLOGIN = ("/bin/false", "/usr/bin/false", "/usr/sbin/nologin", "/sbin/nologin", "/bin/nologin")
+MAX_DAYS = 3650
+
+
+class Fail(Exception):
+    def __init__(self, code, note=""):
+        Exception.__init__(self, code)
+        self.code = code
+        self.note = note
+
+
+def reply(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=True) + "\n")
+    sys.stdout.flush()
+
+
+def run(cmd, data=None, timeout=30):
+    """Ejecuta un programa SIN shell. Devuelve (codigo, salida, errores)."""
+    try:
+        p = subprocess.run(cmd, input=(data or "").encode("utf-8"), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=timeout)
+        return (p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"))
+    except subprocess.TimeoutExpired:
+        return (124, "", "tiempo agotado")
+    except OSError as e:
+        return (127, "", str(e))
+
+
+# ---------------------------------------------------------------- candado de las bases
+class DbLock(object):
+    """flock exclusivo sobre cleanup.lock (el mismo que DB_LOCK del panel), espera hasta 30 s."""
+
+    def __enter__(self):
+        self.fd = os.open(LOCKF, os.O_RDWR | os.O_CREAT, 0o600)
+        limit = time.time() + 30
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                    os.close(self.fd)
+                    raise
+                if time.time() > limit:
+                    os.close(self.fd)
+                    raise Fail("busy")
+                time.sleep(0.05)
+
+    def __exit__(self, *a):
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+        finally:
+            os.close(self.fd)
+        return False
+
+
+# ---------------------------------------------------------------- bases de cuentas
+def read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def write_atomic(path, text):
+    """Archivo temporal en la misma carpeta y reemplazo de una sola vez (como _db_filter del panel)."""
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def db_lines():
+    ls = read_text(USERDB).split("\n")
+    if ls and ls[-1] == "":
+        ls.pop()
+    return ls
+
+
+def save_db(lines):
+    write_atomic(USERDB, "".join(l + "\n" for l in lines))
+
+
+def find_row(lines, user):
+    for i, l in enumerate(lines):
+        p = l.split("|")
+        if p[0] == user:
+            return i, p
+    return -1, None
+
+
+def px_get(user):
+    for l in read_text(PXDB).split("\n"):
+        p = l.split("|")
+        if len(p) >= 2 and p[0] == user and p[1].isdigit():
+            return int(p[1])
+    return None
+
+
+def px_drop(user, rename_to=None):
+    """Quita (o renombra) la hora exacta de vencimiento de una cuenta de prueba."""
+    text = read_text(PXDB)
+    if not text:
+        return
+    out, changed = [], False
+    for l in text.split("\n"):
+        if l == "":
+            continue
+        p = l.split("|")
+        if p[0] == user:
+            changed = True
+            if rename_to:
+                p[0] = rename_to
+                out.append("|".join(p))
+            continue
+        out.append(l)
+    if changed:
+        write_atomic(PXDB, "".join(x + "\n" for x in out))
+
+
+# ---------------------------------------------------------------- cuentas del sistema
+def sys_user(name):
+    try:
+        return pwd.getpwnam(name)
+    except KeyError:
+        return None
+
+
+def sys_group(name):
+    try:
+        return grp.getgrnam(name)
+    except KeyError:
+        return None
+
+
+def is_panel_acct(name):
+    """Igual que panel_acct del panel: UID normal y sin shell."""
+    pw = sys_user(name)
+    return bool(pw) and 1000 <= pw.pw_uid < 60000 and pw.pw_shell in NOLOGIN
+
+
+def date_plus(days):
+    """AAAA-MM-DD de hoy + dias, calculado con date igual que el panel."""
+    rc, out, _ = run(["date", "-d", "+%d days" % days, "+%F"])
+    out = out.strip()
+    if rc == 0 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", out):
+        return out
+    return (datetime.date.today() + datetime.timedelta(days=days)).isoformat()
+
+
+def midnight_utc(datestr):
+    try:
+        y, m, d = [int(x) for x in datestr.split("-")]
+        return int(datetime.datetime(y, m, d, tzinfo=datetime.timezone.utc).timestamp())
+    except Exception:
+        return None
+
+
+def make_info(user, parts):
+    """Datos de la cuenta. La cuenta vence a las 00:00 UTC de su fecha (como en el panel); las de
+    prueba, a la hora exacta de users.exp."""
+    pw = parts[1] if len(parts) > 1 else ""
+    exp = parts[2] if len(parts) > 2 else ""
+    lim = parts[3] if len(parts) > 3 else ""
+    now = int(time.time())
+    px = px_get(user)
+    eff = px if px is not None else midnight_utc(exp)
+    if eff is None:
+        eff = 0
+    return {
+        "ok": True, "user": user, "pass": pw, "exp": exp, "exp_ts": eff,
+        "exact": px is not None,
+        "days_left": (eff - now) // 86400,          # hacia abajo, igual que days_left del panel
+        "expired": now >= eff,
+        "limit": int(lim) if lim.isdigit() else None,
+    }
+
+
+# ---------------------------------------------------------------- validaciones
+def want_name(v):
+    if not isinstance(v, str) or not NAME_RE.fullmatch(v):
+        raise Fail("bad_user")
+    return v
+
+
+def want_pass(v):
+    if not isinstance(v, str) or not PASS_RE.fullmatch(v):
+        raise Fail("bad_pass")
+    return v
+
+
+def want_int(v, lo, hi, code):
+    if isinstance(v, bool):
+        raise Fail(code)
+    if isinstance(v, str) and re.fullmatch(r"[0-9]{1,6}", v):
+        v = int(v)
+    if not isinstance(v, int) or v < lo or v > hi:
+        raise Fail(code)
+    return v
+
+
+def need_account(user, lines):
+    i, parts = find_row(lines, user)
+    if parts is None or not is_panel_acct(user):
+        raise Fail("not_found")
+    return i, parts
+
+
+def kill_sessions(user):
+    """Corta las conexiones de la cuenta (SSH y Dropbear), como hace el panel al borrarla."""
+    pids = set()
+    if os.path.exists(SESSIONS):
+        rc, out, _ = run([SESSIONS], timeout=25)
+        for line in out.splitlines():
+            f = line.split()
+            if len(f) >= 2 and f[0] == user and f[1].isdigit() and int(f[1]) > 1 and int(f[1]) != os.getpid():
+                pids.add(int(f[1]))
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    run(["pkill", "-KILL", "-u", user])
+
+
+# ---------------------------------------------------------------- operaciones
+def op_create(r):
+    user = want_name(r.get("user"))
+    pw = want_pass(r.get("pass"))
+    days = want_int(r.get("days", 30), 1, MAX_DAYS, "bad_days")
+    limit = want_int(r.get("limit", 1), 1, 999, "bad_limit")
+    with DbLock():
+        lines = db_lines()
+        if find_row(lines, user)[0] >= 0 or sys_user(user) or sys_group(user):
+            raise Fail("exists")
+        exp = date_plus(days)
+        rc, _, err = run(["useradd", "-M", "-s", "/bin/false", "-e", exp, user])
+        if rc != 0:
+            raise Fail("exists" if rc == 9 else "create_failed", err)
+        try:
+            rc, _, err = run(["chpasswd"], "%s:%s\n" % (user, pw))
+            if rc != 0:
+                raise Fail("create_failed", err)
+            px_drop(user)                       # una cuenta normal no tiene hora exacta de vencimiento
+            lines.append("%s|%s|%s|%d" % (user, pw, exp, limit))
+            save_db(lines)
+        except BaseException:
+            run(["userdel", "-f", user])
+            raise
+        return make_info(user, [user, pw, exp, str(limit)])
+
+
+def op_login(r):
+    user, pw = r.get("user"), r.get("pass")
+    fmt_ok = (isinstance(user, str) and NAME_RE.fullmatch(user) is not None
+              and isinstance(pw, str) and 0 < len(pw) <= 128)
+    parts = None
+    if fmt_ok:
+        parts = find_row(db_lines(), user)[1]
+    stored = parts[1] if parts is not None and len(parts) > 1 else "\x00sin-cuenta"
+    given = pw if isinstance(pw, str) else ""
+    same = hmac.compare_digest(stored.encode("utf-8", "surrogateescape"), given.encode("utf-8", "surrogateescape"))
+    if not (fmt_ok and parts is not None and same and is_panel_acct(user)):
+        raise Fail("bad_login")
+    return make_info(user, parts)
+
+
+def op_info(r):
+    user = want_name(r.get("user"))
+    parts = need_account(user, db_lines())[1]
+    return make_info(user, parts)
+
+
+def op_passwd(r):
+    user = want_name(r.get("user"))
+    pw = want_pass(r.get("pass"))
+    with DbLock():
+        lines = db_lines()
+        i, parts = need_account(user, lines)
+        old = parts[1] if len(parts) > 1 else ""
+        rc, _, err = run(["chpasswd"], "%s:%s\n" % (user, pw))
+        if rc != 0:
+            raise Fail("passwd_failed", err)
+        while len(parts) < 4:
+            parts.append("")
+        parts[1] = pw
+        new_lines = list(lines)
+        new_lines[i] = "|".join(parts)
+        try:
+            save_db(new_lines)
+        except BaseException:
+            if PASS_RE.fullmatch(old):          # la base no cambio: la clave del sistema vuelve a la anterior
+                run(["chpasswd"], "%s:%s\n" % (user, old))
+            raise
+        return make_info(user, parts)
+
+
+def rename_system(old, new):
+    for _ in range(4):
+        rc, _, err = run(["usermod", "-l", new, old])
+        if rc == 0:
+            return True
+        if rc != 8:                              # 8 = la cuenta tiene procesos (conexiones) activos
+            sys.stderr.write("usermod -l: %s\n" % err.strip()[:200])
+            return False
+        kill_sessions(old)
+        time.sleep(0.4)
+    return False
+
+
+def op_rename(r):
+    old = want_name(r.get("user"))
+    new = want_name(r.get("new"))
+    if old == new:
+        raise Fail("same")
+    with DbLock():
+        lines = db_lines()
+        i, parts = need_account(old, lines)
+        if find_row(lines, new)[0] >= 0 or sys_user(new) or sys_group(new):
+            raise Fail("exists")
+        if not rename_system(old, new):
+            raise Fail("rename_failed")
+        grp_done = False
+        g, pw_new = sys_group(old), sys_user(new)
+        if g is not None and pw_new is not None and g.gr_gid == pw_new.pw_gid and not sys_group(new):
+            grp_done = run(["groupmod", "-n", new, old])[0] == 0   # el grupo privado sigue al usuario
+        steps = []
+        try:
+            new_parts = [new] + parts[1:]
+            new_lines = list(lines)
+            new_lines[i] = "|".join(new_parts)
+            save_db(new_lines)
+            steps.append("db")
+            px_drop(old, rename_to=new)
+            steps.append("px")
+        except BaseException:
+            try:                                  # volver atras todo lo que se alcanzo a cambiar
+                if "px" in steps:
+                    px_drop(new, rename_to=old)
+                if "db" in steps:
+                    save_db(lines)
+            except Exception:
+                pass
+            if grp_done:
+                run(["groupmod", "-n", old, new])
+            run(["usermod", "-l", old, new])
+            raise
+        return make_info(new, new_parts)
+
+
+OPS = {"create": op_create, "login": op_login, "info": op_info, "passwd": op_passwd, "rename": op_rename}
+
+
+def main():
+    raw = sys.stdin.buffer.read(8192)
+    try:
+        req = json.loads(raw.decode("utf-8"))
+        if not isinstance(req, dict):
+            raise ValueError("no es un objeto")
+    except Exception:
+        return reply({"ok": False, "error": "bad_request"})
+    fn = OPS.get(req.get("op"))
+    if fn is None:
+        return reply({"ok": False, "error": "bad_request"})
+    if os.geteuid() != 0:
+        return reply({"ok": False, "error": "need_root"})
+    if not os.path.isdir(BASE):
+        return reply({"ok": False, "error": "no_panel"})
+    try:
+        out = fn(req)
+    except Fail as e:
+        if e.note:
+            sys.stderr.write("%s: %s\n" % (e.code, e.note.strip()[:300]))
+        out = {"ok": False, "error": e.code}
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        out = {"ok": False, "error": "internal"}
+    reply(out)
+
+
+if __name__ == "__main__":
+    main()
+__VPSWEB_FILE_HELPER_PY__
+  sed -i "1s|^#!.*|#!$WEB_PY -I|" "$WEB_HELPER"
+}
+
+web_write_central_files() {
+  web_put "$WEB_OPT/server.py" 755 root:root <<'__VPSWEB_FILE_SERVER_PY__' || return 1
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+# VPS WEB 1.1 - servidor de la pagina de cuentas (solo biblioteca estandar de Python 3.8 o mas nueva)
+#
+# Corre como el usuario "vpsweb" (sin permisos). Todo lo que toca cuentas del sistema lo pide al
+# ayudante /usr/local/bin/vps-webctl (root) con sudo; este programa nunca lee users.db.
+#
+#   - HTTP y HTTPS en el MISMO puerto (se detecta si la conexion empieza con un saludo TLS).
+#   - Sesion con cookie firmada (HttpOnly, SameSite=Strict); cambiar la clave cierra las demas sesiones.
+#   - Limite de intentos fallidos por IP y por usuario, y de cuentas creadas por hora y por IP.
+#   - Varias VPS: las VPS nuevas se conectan a esta pagina con un codigo de un solo uso. Ellas llaman
+#     (long-poll, TLS fijado al certificado de esta pagina) y reciben las operaciones de cuentas; esta
+#     pagina nunca abre conexiones hacia ellas. La VPS donde corre la pagina es el servidor "local".
+#   - Administracion (la usa el panel, como root):  server.py admin code|nodes|remove|rename|fp|...
+import base64
+import fcntl
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import pwd
+import re
+import secrets
+import shlex
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+VERSION = "1.1"
+
+CONF_FILE = os.environ.get("VPSWEB_CONF", "/etc/vpsweb/vpsweb.conf")
+STATIC_DIR = os.environ.get("VPSWEB_STATIC", "/opt/vpsweb/static")
+STATE_DIR = os.environ.get("VPSWEB_STATE", "/var/lib/vpsweb")
+HELPER_CMD = shlex.split(os.environ.get("VPSWEB_HELPER", "sudo -n /usr/local/bin/vps-webctl"))
+
+DEFAULTS = {
+    "PORT": "8443",                 # puerto (HTTP y HTTPS a la vez)
+    "BIND": "0.0.0.0",              # direccion; "::" para IPv4 e IPv6
+    "SITE_NAME": "Cuenta VPN",      # titulo de la pagina
+    "USER_PREFIX": "vpn",           # prefijo de los usuarios que se generan solos
+    "DEFAULT_DAYS": "30",           # dias de validez por defecto
+    "DEFAULT_LIMIT": "1",           # conexiones simultaneas por defecto
+    "ALLOW_CHOOSE": "1",            # 1 = el formulario deja elegir dias y conexiones (prueba); 0 = no
+    "MAX_DAYS": "3650",             # maximo de dias que se pueden pedir
+    "REG_CODE": "",                 # vacio = cualquiera puede crear cuentas; con valor, pide ese codigo
+    "CREATE_PER_HOUR": "60",        # cuentas que una misma IP puede crear por hora (0 = sin limite)
+    "SESSION_HOURS": "168",         # duracion de la sesion
+    "LOCAL_NAME": "Servidor 1",     # como se llama esta VPS en la lista de servidores de la pagina
+    "NODES": "1",                   # 1 = acepta VPS conectadas con codigo; 0 = solo esta VPS
+    "TLS_CERT": "/etc/vpsweb/tls/cert.pem",
+    "TLS_KEY": "/etc/vpsweb/tls/key.pem",
+}
+
+# Rangos de IP de Cloudflare (https://www.cloudflare.com/ips). Solo si la conexion llega desde uno de
+# ellos se cree en CF-Connecting-IP; si Cloudflare agrega rangos nuevos, simplemente se usa la IP directa.
+CF_NETS = [ipaddress.ip_network(n) for n in (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+    "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+    "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
+    "2a06:98c0::/29", "2c0f:f248::/32")]
+
+NAME_RE = re.compile(r"[a-z_][a-z0-9_-]{2,30}")                 # igual que valid_name del panel
+PASS_RE = re.compile(r"[\x21-\x7b\x7d-\x7e]{4,64}")             # ASCII visible, sin espacios ni '|'
+PW_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"   # sin 0/O/1/l/I
+
+STATUS = {
+    "bad_request": 400, "bad_user": 400, "bad_pass": 400, "bad_days": 400, "bad_limit": 400, "same": 400,
+    "bad_server": 400,
+    "bad_login": 401, "no_session": 401, "not_found": 401, "node_auth": 401,
+    "code": 403, "node_code": 403, "origin": 403, "page": 404, "method": 405, "exists": 409,
+    "length": 411, "big": 413, "ctype": 415, "rate": 429,
+    "internal": 500, "create_failed": 500, "passwd_failed": 500, "rename_failed": 500,
+    "busy": 503, "helper": 503, "need_root": 503, "no_panel": 503, "node_offline": 503, "node_timeout": 504,
+}
+MSG = {
+    "bad_request": "Solicitud no válida.",
+    "bad_user": "Usuario no válido: usa de 3 a 31 caracteres (letras minúsculas, números, _ o -) y empieza con una letra o _.",
+    "bad_pass": "Contraseña no válida: de 4 a 64 caracteres, sin espacios y sin el símbolo |.",
+    "bad_days": "Días no válidos.",
+    "bad_limit": "Conexiones no válidas (de 1 a 999).",
+    "same": "El usuario nuevo es igual al actual.",
+    "bad_login": "Usuario o contraseña incorrectos.",
+    "no_session": "Inicia sesión para continuar.",
+    "not_found": "Esa cuenta ya no existe.",
+    "code": "Código de acceso incorrecto.",
+    "origin": "Solicitud rechazada.",
+    "page": "No encontrado.",
+    "method": "Método no permitido.",
+    "exists": "Ese usuario ya existe. Elige otro.",
+    "length": "Solicitud no válida.",
+    "big": "Solicitud demasiado grande.",
+    "ctype": "Solicitud no válida.",
+    "rate": "Demasiados intentos. Espera un momento y vuelve a intentar.",
+    "internal": "Error interno. Intenta otra vez.",
+    "create_failed": "No se pudo crear la cuenta en el servidor.",
+    "passwd_failed": "No se pudo cambiar la contraseña en el servidor.",
+    "rename_failed": "No se pudo cambiar el usuario (si estaba conectado, vuelve a intentar).",
+    "busy": "El servidor está ocupado. Intenta otra vez en unos segundos.",
+    "helper": "El servidor no pudo completar la operación. Revisa que VPS PANEL siga instalado.",
+    "need_root": "El servidor no pudo completar la operación.",
+    "no_panel": "VPS PANEL no está instalado en este servidor.",
+    "bad_server": "Elige un servidor de la lista.",
+    "node_auth": "No autorizado.",
+    "node_code": "Código de conexión no válido o vencido.",
+    "node_offline": "Ese servidor no está disponible ahora. Inténtalo de nuevo en unos minutos.",
+    "node_timeout": "El servidor tardó demasiado en responder. Inténtalo otra vez.",
+}
+
+SEC_HEADERS = (
+    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                                "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+)
+
+NOCACHE = "no-store"
+LONGCACHE = "public, max-age=604800"
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8", NOCACHE),
+    "/index.html": ("index.html", "text/html; charset=utf-8", NOCACHE),
+    "/app.css": ("app.css", "text/css; charset=utf-8", NOCACHE),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8", NOCACHE),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml", LONGCACHE),
+    "/fonts/b612-400.woff2": ("fonts/b612-400.woff2", "font/woff2", LONGCACHE),
+    "/fonts/b612-700.woff2": ("fonts/b612-700.woff2", "font/woff2", LONGCACHE),
+    "/fonts/b612-mono-400.woff2": ("fonts/b612-mono-400.woff2", "font/woff2", LONGCACHE),
+    "/fonts/b612-mono-700.woff2": ("fonts/b612-mono-700.woff2", "font/woff2", LONGCACHE),
+}
+
+CONF = dict(DEFAULTS)
+SECRET = b""
+TLS_CTX = None
+SLOTS = threading.BoundedSemaphore(100)         # conexiones atendidas a la vez (cada VPS conectada ocupa una)
+HELPER_SLOTS = threading.BoundedSemaphore(6)    # llamadas al ayudante a la vez
+COOKIE = "vw_session"
+
+
+def log(msg):
+    try:
+        sys.stderr.write(re.sub(r"[^\x20-\x7e -￿]", "?", str(msg)) + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ configuracion
+def load_conf(path):
+    conf = dict(DEFAULTS)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k, v = k.strip().upper(), v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                    v = v[1:-1]
+                if k in DEFAULTS:
+                    conf[k] = v
+    except FileNotFoundError:
+        pass
+    return conf
+
+
+def conf_int(key, lo, hi):
+    try:
+        v = int(CONF[key])
+    except ValueError:
+        v = int(DEFAULTS[key])
+    return max(lo, min(hi, v))
+
+
+def load_secret():
+    path = os.path.join(STATE_DIR, "secret")
+    try:
+        with open(path, "rb") as f:
+            s = f.read().strip()
+            if len(s) >= 32:
+                return s
+    except OSError:
+        pass
+    s = secrets.token_hex(32).encode("ascii")
+    try:
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(s + b"\n")
+    except OSError:
+        log("aviso: no se pudo guardar la clave de las sesiones; se cerraran al reiniciar el servicio")
+    return s
+
+
+def make_tls():
+    cert, key = CONF["TLS_CERT"], CONF["TLS_KEY"]
+    if cert and key and os.path.exists(cert) and os.path.exists(key):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(cert, key)
+        try:
+            ctx.set_alpn_protocols(["http/1.1"])
+        except (NotImplementedError, ssl.SSLError):
+            pass
+        return ctx
+    return None
+
+
+# ------------------------------------------------------------------ red / limites
+def parse_ip(s):
+    try:
+        ip = ipaddress.ip_address(str(s).split("%")[0])
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip
+
+
+def from_cloudflare(peer):
+    ip = parse_ip(peer)
+    return ip is not None and any(ip.version == n.version and ip in n for n in CF_NETS)
+
+
+class Window(object):
+    """Cuenta eventos por clave en una ventana de tiempo (en memoria)."""
+
+    def __init__(self, limit, seconds):
+        self.limit, self.seconds = limit, seconds
+        self.hits = {}
+        self.lock = threading.Lock()
+
+    def _prune(self, key, now):
+        q = [t for t in self.hits.get(key, []) if now - t < self.seconds]
+        if q:
+            self.hits[key] = q
+        else:
+            self.hits.pop(key, None)
+        return q
+
+    def wait(self, key):
+        """Segundos que faltan para poder volver a intentar (0 = libre)."""
+        if self.limit <= 0:
+            return 0
+        now = time.time()
+        with self.lock:
+            q = self._prune(key, now)
+            if len(q) < self.limit:
+                return 0
+            return int(self.seconds - (now - q[0])) + 1
+
+    def add(self, key):
+        if self.limit <= 0:
+            return
+        now = time.time()
+        with self.lock:
+            q = self._prune(key, now)
+            q.append(now)
+            self.hits[key] = q
+            if len(self.hits) > 20000:
+                for k in list(self.hits)[:10000]:
+                    self._prune(k, now)
+
+    def reset(self, key):
+        with self.lock:
+            self.hits.pop(key, None)
+
+
+FAIL_IP = Window(30, 600)       # 30 intentos fallidos por IP en 10 minutos
+FAIL_USER = Window(10, 600)     # 10 intentos fallidos por usuario en 10 minutos
+CREATE_WIN = Window(60, 3600)   # se ajusta al arrancar con CREATE_PER_HOUR
+
+
+# ------------------------------------------------------------------ sesion
+def b64e(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+
+def b64d(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def fingerprint(user, pw):
+    return hmac.new(SECRET, ("pw\x00%s\x00%s" % (user, pw)).encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+
+
+def make_token(user, pw, ttl, node=None):
+    body = json.dumps({"u": user, "n": node or LOCAL, "pf": fingerprint(user, pw), "exp": int(time.time()) + ttl},
+                      separators=(",", ":")).encode("utf-8")
+    return b64e(body) + "." + b64e(hmac.new(SECRET, body, hashlib.sha256).digest())
+
+
+def read_token(tok):
+    try:
+        body_b64, sig_b64 = tok.split(".", 1)
+        body, sig = b64d(body_b64), b64d(sig_b64)
+        if not hmac.compare_digest(sig, hmac.new(SECRET, body, hashlib.sha256).digest()):
+            return None
+        data = json.loads(body.decode("utf-8"))
+        if (not isinstance(data, dict) or not isinstance(data.get("u"), str)
+                or not isinstance(data.get("pf"), str) or int(data.get("exp", 0)) < time.time()):
+            return None
+        if not isinstance(data.get("n", LOCAL), str):
+            return None
+        data["n"] = data.get("n", LOCAL)          # las sesiones de la version 1.0 no traen servidor: eran de la local
+        return data
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------------ ayudante root
+def helper(req):
+    with HELPER_SLOTS:
+        try:
+            p = subprocess.run(HELPER_CMD, input=json.dumps(req).encode("utf-8"), stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, timeout=45)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "busy"}
+        except OSError as e:
+            log("ayudante: no se pudo ejecutar (%s)" % e)
+            return {"ok": False, "error": "helper"}
+    if p.stderr.strip():
+        log("ayudante: " + p.stderr.decode("utf-8", "replace").strip()[:300].replace("\n", " | "))
+    try:
+        out = json.loads(p.stdout.decode("utf-8"))
+        if isinstance(out, dict):
+            return out
+    except ValueError:
+        pass
+    return {"ok": False, "error": "helper"}
+
+
+def public(acc, node=None):
+    out = dict((k, acc.get(k)) for k in ("user", "pass", "exp", "exp_ts", "exact", "days_left", "expired"))
+    out["server"] = server_name(node or acc.get("node"))
+    return out
+
+
+def gen_password(n=10):
+    return "".join(secrets.choice(PW_ALPHABET) for _ in range(n))
+
+
+def gen_username():
+    return "%s%05d" % (CONF["USER_PREFIX"], secrets.randbelow(100000))
+
+
+class ApiError(Exception):
+    def __init__(self, code, status=None, retry=None):
+        Exception.__init__(self, code)
+        self.code = code if code in MSG else "internal"
+        self.status = status or STATUS.get(self.code, 400)
+        self.retry = retry
+
+
+def from_helper(res):
+    return ApiError(res.get("error") if isinstance(res.get("error"), str) else "helper")
+
+
+def sget(b, key, maxlen):
+    v = b.get(key, "")
+    if v is None:
+        return ""
+    if not isinstance(v, str) or len(v) > maxlen:
+        raise ApiError("bad_request")
+    return v
+
+
+def to_int(v, default, lo, hi, code):
+    if v is None or v == "":
+        return default
+    if isinstance(v, bool):
+        raise ApiError(code)
+    if isinstance(v, str) and re.fullmatch(r"[0-9]{1,6}", v):
+        v = int(v)
+    if not isinstance(v, int) or v < lo or v > hi:
+        raise ApiError(code)
+    return v
+
+
+# ------------------------------------------------------------------ servidores (varias VPS)
+LOCAL = "local"                 # id de la VPS donde corre la pagina
+SVC_USER = "vpsweb"
+NODE_ID_RE = re.compile(r"n[0-9a-f]{8}")
+NODE_TOKEN_RE = re.compile(r"(n[0-9a-f]{8})\.([A-Za-z0-9_-]{20,64})")
+NODE_OPS = ("create", "login", "info", "passwd", "rename")
+def _env_secs(name, default):       # las variables VPSWEB_* de tiempos son solo para pruebas
+    try:
+        return max(1, min(600, int(os.environ.get(name, default))))
+    except ValueError:
+        return default
+
+
+ONLINE_SECS = _env_secs("VPSWEB_ONLINE_SECS", 35)   # una VPS cuenta como conectada si llamo hace menos de esto
+MAX_NODES = 30                  # VPS conectadas como maximo
+MAX_CODES = 20                  # codigos de conexion pendientes como maximo
+CODE_HOURS = 24                 # validez de un codigo de conexion
+JOB_SECS = _env_secs("VPSWEB_JOB_SECS", 12)         # cuanto espera la pagina la respuesta de una VPS (el navegador corta a los 15 s)
+POLL_SECS = _env_secs("VPSWEB_POLL_SECS", 25)       # cuanto espera una VPS por trabajo antes de volver a llamar
+MAX_QUEUE = 40                  # operaciones en espera por VPS
+NOSAVE = object()
+NODES_FILE = os.path.join(STATE_DIR, "nodes.json")
+USERMAP_FILE = os.path.join(STATE_DIR, "users.map")
+NODE_FAIL = None                # se crea mas abajo (Window)
+
+
+def sha(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def num(v, default=0):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return default
+    return v
+
+
+def clean_name(v, fallback):
+    s = re.sub(r"[^\w .+()\-]", "", str(v if v is not None else ""))
+    s = re.sub(r" +", " ", s).strip()[:24].strip()
+    return s or fallback
+
+
+def clean_ver(v):
+    return re.sub(r"[^0-9A-Za-z._-]", "", str(v if v is not None else ""))[:12]
+
+
+def clean_ip(v):
+    return re.sub(r"[^0-9A-Fa-f.:]", "", str(v if v is not None else ""))[:45]
+
+
+def unique_name(nodes, want, reserved=()):
+    taken = set(str(v.get("name", "")).lower() for v in nodes.values() if isinstance(v, dict))
+    taken.update(str(r).lower() for r in reserved)
+    if want.lower() not in taken:
+        return want
+    for i in range(2, 100):
+        cand = "%s %d" % (want[:20].strip(), i)
+        if cand.lower() not in taken:
+            return cand
+    return want
+
+
+class Registry(object):
+    """VPS conectadas y codigos de conexion pendientes. Es un archivo JSON compartido con "server.py admin"
+    (candado flock + escritura atomica); solo se vuelve a leer cuando cambia."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.RLock()
+        self.data = {"nodes": {}, "codes": {}}
+        self.sig = None
+        self.seen = {}              # id -> ultima vez que llamo (en memoria; al archivo va cada minuto)
+
+    def _read(self):
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            if self.sig is not None:
+                self.data, self.sig = {"nodes": {}, "codes": {}}, None
+            return
+        sig = (st.st_mtime_ns, st.st_size)
+        if sig == self.sig:
+            return
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if not (isinstance(d, dict) and isinstance(d.get("nodes"), dict) and isinstance(d.get("codes"), dict)):
+                raise ValueError("formato")
+        except (OSError, ValueError) as e:
+            log("aviso: no se pudo leer %s (%s); se sigue con lo que habia en memoria" % (self.path, e))
+            self.sig = sig
+            return
+        self.data, self.sig = d, sig
+
+    def _write(self):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        tmp = "%s.tmp%d" % (self.path, os.getpid())
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, separators=(",", ":"), sort_keys=True)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        st = os.stat(self.path)
+        self.sig = (st.st_mtime_ns, st.st_size)
+
+    def mutate(self, fn):
+        """Lee el archivo con candado, aplica fn(data) y lo guarda. fn puede devolver NOSAVE para no escribir."""
+        with self.lock:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            fd = os.open(self.path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.sig = None
+                self._read()
+                out = fn(self.data)
+                if out is not NOSAVE:
+                    self._write()
+                    return out
+                return None
+            finally:
+                os.close(fd)
+
+    # --- consulta
+    def nodes(self):
+        with self.lock:
+            self._read()
+            items = [(k, dict(v)) for k, v in self.data["nodes"].items()
+                     if NODE_ID_RE.fullmatch(k) and isinstance(v, dict) and isinstance(v.get("tok"), str)]
+        items.sort(key=lambda kv: (num(kv[1].get("added")), kv[0]))
+        return items
+
+    def get(self, nid):
+        with self.lock:
+            self._read()
+            v = self.data["nodes"].get(nid) if isinstance(nid, str) else None
+            if isinstance(v, dict) and isinstance(v.get("tok"), str):
+                return dict(v)
+        return None
+
+    def name(self, nid):
+        n = self.get(nid)
+        return clean_name(n.get("name"), "Servidor") if n else "Servidor"
+
+    def auth(self, token):
+        """id de la VPS dueña del token, o None."""
+        m = NODE_TOKEN_RE.fullmatch(token or "")
+        if not m:
+            return None
+        n = self.get(m.group(1))
+        if n is not None and hmac.compare_digest(n["tok"], sha(token)):
+            return m.group(1)
+        return None
+
+    def pending_codes(self):
+        now = time.time()
+        with self.lock:
+            self._read()
+            return sorted(int(num(c.get("exp"))) for c in self.data["codes"].values()
+                          if isinstance(c, dict) and num(c.get("exp")) > now)
+
+    # --- cambios
+    def touch(self, nid, ip, ver):
+        now = time.time()
+        self.seen[nid] = now
+        with self.lock:
+            self._read()
+            n = self.data["nodes"].get(nid)
+            if not isinstance(n, dict):
+                return
+            stale = now - num(n.get("seen")) >= 60 or n.get("ip") != ip or n.get("ver") != ver
+        if not stale:
+            return
+
+        def fn(d):
+            m = d["nodes"].get(nid)
+            if not isinstance(m, dict):
+                return NOSAVE
+            m["seen"], m["ip"], m["ver"] = int(now), ip, ver
+
+        try:
+            self.mutate(fn)
+        except OSError as e:
+            log("aviso: no se pudo guardar el estado de una VPS (%s)" % e)
+
+    def enroll(self, secret, name, ip, ver, reserved=()):
+        """Canjea un codigo de un solo uso por una VPS nueva. Devuelve (id, token, nombre) o None."""
+        h = sha(secret)
+        now = int(time.time())
+
+        def fn(d):
+            codes = d["codes"]
+            for k in [k for k, c in codes.items() if not isinstance(c, dict) or num(c.get("exp")) < now]:
+                del codes[k]
+            if h not in codes or len(d["nodes"]) >= MAX_NODES:
+                return None
+            del codes[h]
+            nid = "n" + secrets.token_hex(4)
+            while nid in d["nodes"]:
+                nid = "n" + secrets.token_hex(4)
+            token = "%s.%s" % (nid, secrets.token_urlsafe(32))
+            nm = unique_name(d["nodes"], clean_name(name, "VPS %d" % (len(d["nodes"]) + 2)), reserved)
+            d["nodes"][nid] = {"name": nm, "tok": sha(token), "added": round(time.time(), 3), "seen": now, "ip": ip, "ver": ver}
+            return (nid, token, nm)
+
+        return self.mutate(fn)
+
+    def new_code(self, hours):
+        secret = secrets.token_urlsafe(18)
+        now = int(time.time())
+        exp = now + int(hours * 3600)
+
+        def fn(d):
+            codes = d["codes"]
+            for k in [k for k, c in codes.items() if not isinstance(c, dict) or num(c.get("exp")) < now]:
+                del codes[k]
+            while len(codes) >= MAX_CODES:
+                del codes[min(codes, key=lambda k: num(codes[k].get("exp")))]
+            codes[sha(secret)] = {"exp": exp}
+
+        self.mutate(fn)
+        return secret, exp
+
+    def drop_codes(self):
+        self.mutate(lambda d: d["codes"].clear())
+
+    def remove(self, nid):
+        def fn(d):
+            return True if d["nodes"].pop(nid, None) is not None else NOSAVE
+        done = bool(self.mutate(fn))
+        self.seen.pop(nid, None)
+        return done
+
+    def rename(self, nid, name, reserved=()):
+        def fn(d):
+            n = d["nodes"].get(nid)
+            if not isinstance(n, dict):
+                return NOSAVE
+            others = dict((k, v) for k, v in d["nodes"].items() if k != nid)
+            n["name"] = unique_name(others, name, reserved)
+            return n["name"]
+        return self.mutate(fn)
+
+
+class UserMap(object):
+    """usuario -> servidor donde se creo la cuenta. Archivo de lineas "usuario|servidor" (la ultima gana;
+    "usuario|" borra). Solo escribe este programa."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.map = {}
+        self.loaded = False
+
+    def load(self):
+        with self.lock:
+            self.map, lines = {}, 0
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        lines += 1
+                        u, _, n = line.rstrip("\n").partition("|")
+                        if not NAME_RE.fullmatch(u):
+                            continue
+                        if n == LOCAL or NODE_ID_RE.fullmatch(n):
+                            self.map[u] = n
+                        else:
+                            self.map.pop(u, None)
+            except OSError:
+                pass
+            self.loaded = True
+            if lines > 2 * len(self.map) + 200:
+                self._rewrite()
+
+    def _rewrite(self):
+        tmp = "%s.tmp%d" % (self.path, os.getpid())
+        try:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                for u, n in sorted(self.map.items()):
+                    f.write("%s|%s\n" % (u, n))
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log("aviso: no se pudo compactar %s (%s)" % (self.path, e))
+
+    def _append(self, line):
+        try:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                f.write(line)
+        except OSError as e:
+            log("aviso: no se pudo guardar %s (%s)" % (self.path, e))
+
+    def get(self, user):
+        with self.lock:
+            return self.map.get(user)
+
+    def set(self, user, node):
+        if not NAME_RE.fullmatch(user or ""):
+            return
+        with self.lock:
+            if self.map.get(user) == node:
+                return
+            self.map[user] = node
+            self._append("%s|%s\n" % (user, node))
+
+    def delete(self, user):
+        with self.lock:
+            if self.map.pop(user, None) is not None:
+                self._append("%s|\n" % user)
+
+
+class Job(object):
+    __slots__ = ("id", "node", "op", "req", "ev", "res", "taken")
+
+    def __init__(self, node, op, req):
+        self.id = secrets.token_hex(8)
+        self.node, self.op, self.req = node, op, req
+        self.ev = threading.Event()
+        self.res = None
+        self.taken = False
+
+
+class Hub(object):
+    """Cola de operaciones por VPS. La pagina deja la operacion aqui; la VPS la recoge con /node/poll y
+    devuelve el resultado con /node/result."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.queues = {}            # id de VPS -> [Job] (aun sin recoger)
+        self.waiting = {}           # id de trabajo -> Job (esperando respuesta)
+        self.polls = {}             # id de VPS -> llamadas esperando trabajo ahora mismo
+
+    def active(self, nid):
+        with self.cond:
+            return self.polls.get(nid, 0) > 0
+
+    def enter(self, nid):
+        with self.cond:
+            self.polls[nid] = self.polls.get(nid, 0) + 1
+
+    def leave(self, nid):
+        with self.cond:
+            n = self.polls.get(nid, 0) - 1
+            if n > 0:
+                self.polls[nid] = n
+            else:
+                self.polls.pop(nid, None)
+
+    def submit(self, nid, op, req, timeout):
+        job = Job(nid, op, req)
+        with self.cond:
+            q = self.queues.setdefault(nid, [])
+            if len(q) >= MAX_QUEUE:
+                raise ApiError("busy")
+            q.append(job)
+            self.waiting[job.id] = job
+            self.cond.notify_all()
+        got = job.ev.wait(timeout)
+        with self.cond:
+            self.waiting.pop(job.id, None)
+            q = self.queues.get(nid, [])
+            if job in q:
+                q.remove(job)
+        if not got:
+            raise ApiError("node_timeout")
+        return job.res
+
+    def poll(self, nid, wait):
+        end = time.time() + wait
+        with self.cond:
+            while True:
+                q = self.queues.get(nid)
+                if q:
+                    job = q.pop(0)
+                    job.taken = True
+                    return job
+                left = end - time.time()
+                if left <= 0:
+                    return None
+                self.cond.wait(left)
+
+    def requeue(self, job):
+        """La respuesta no llego a la VPS: el trabajo vuelve al principio de la cola."""
+        with self.cond:
+            if job.id in self.waiting and not job.ev.is_set():
+                job.taken = False
+                self.queues.setdefault(job.node, []).insert(0, job)
+                self.cond.notify_all()
+
+    def finish(self, nid, job_id, res):
+        with self.cond:
+            job = self.waiting.get(job_id)
+            if job is None or job.node != nid or not job.taken or job.ev.is_set():
+                return False
+            job.res = res
+        job.ev.set()
+        return True
+
+
+REG = Registry(NODES_FILE)
+HUB = Hub()
+USERS = UserMap(USERMAP_FILE)
+NODE_FAIL = Window(20, 600)     # 20 intentos fallidos de una VPS por IP en 10 minutos
+
+
+def local_name():
+    return clean_name(CONF.get("LOCAL_NAME"), "Servidor 1")
+
+
+def node_online(nid):
+    if nid == LOCAL:
+        return True
+    return HUB.active(nid) or time.time() - REG.seen.get(nid, 0) < ONLINE_SECS
+
+
+def servers():
+    """[(id, nombre, conectada)] con la VPS local primero."""
+    out = [(LOCAL, local_name(), True)]
+    for nid, n in REG.nodes():
+        out.append((nid, clean_name(n.get("name"), "Servidor"), node_online(nid)))
+    return out
+
+
+def server_name(nid):
+    return local_name() if nid in (None, LOCAL) else REG.name(nid)
+
+
+def valid_server(nid):
+    return nid == LOCAL or (isinstance(nid, str) and REG.get(nid) is not None)
+
+
+def clean_res(res):
+    """Las respuestas de otras VPS no son de fiar: solo pasan los campos esperados, con su tipo."""
+    if not isinstance(res, dict):
+        return {"ok": False, "error": "helper"}
+    if res.get("ok") is True:
+        u, p = res.get("user"), res.get("pass")
+        if not (isinstance(u, str) and 0 < len(u) <= 64 and "\x00" not in u
+                and isinstance(p, str) and 0 < len(p) <= 128 and "\x00" not in p):
+            return {"ok": False, "error": "helper"}
+        exp = res.get("exp")
+        ts, dl = res.get("exp_ts"), res.get("days_left")
+        return {
+            "ok": True, "user": u, "pass": p,
+            "exp": exp if isinstance(exp, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", exp) else "",
+            "exp_ts": ts if isinstance(ts, int) and not isinstance(ts, bool) and 0 <= ts <= 4102444800 else 0,
+            "exact": res.get("exact") is True,
+            "days_left": dl if isinstance(dl, int) and not isinstance(dl, bool) and -100000 <= dl <= 100000 else 0,
+            "expired": res.get("expired") is True,
+        }
+    err = res.get("error")
+    return {"ok": False, "error": err if isinstance(err, str) and err in MSG else "helper"}
+
+
+def backend(node, req):
+    """Ejecuta una operacion de cuentas en la VPS indicada (la local o una conectada)."""
+    if node == LOCAL:
+        return clean_res(helper(req))
+    if REG.get(node) is None:
+        raise ApiError("bad_server")
+    if not node_online(node):
+        raise ApiError("node_offline")
+    return clean_res(HUB.submit(node, req["op"], req, JOB_SECS))
+
+
+def name_taken(user, node):
+    """Otro servidor (no el elegido) ya tiene una cuenta con ese nombre, creada desde la pagina. Se comprueba
+    con el servidor dueño: si la cuenta ya no existe (vencio y la borraron), el nombre vuelve a estar libre."""
+    other = USERS.get(user)
+    if other is None or other == node or not valid_server(other):
+        return False
+    try:
+        res = backend(other, {"op": "info", "user": user})
+    except ApiError:
+        return True                 # no se puede comprobar ahora: mejor evitar el choque
+    if res.get("ok"):
+        return True
+    if res.get("error") in ("not_found", "bad_user"):
+        USERS.delete(user)
+        return False
+    return True
+
+
+def login_any(user, pw):
+    """Busca la cuenta: en su servidor si ya se sabe cual es; si no, en cada VPS conectada. (servidor, cuenta)."""
+    mapped = USERS.get(user)
+    if mapped is not None and not valid_server(mapped):
+        mapped = None
+    if mapped is not None:
+        order = [mapped]
+    else:
+        order = [LOCAL] + [nid for nid, _ in REG.nodes() if node_online(nid)]
+    req = {"op": "login", "user": user, "pass": pw}
+    for n in order:
+        try:
+            res = backend(n, req)
+        except ApiError as e:
+            if e.code in ("node_offline", "node_timeout", "busy") and mapped is None:
+                continue
+            raise
+        if res.get("ok"):
+            USERS.set(res["user"], n)
+            return n, res
+        if res.get("error") != "bad_login":
+            raise from_helper(res)
+    raise ApiError("bad_login")
+
+
+# ------------------------------------------------------------------ HTTP
+class Handler(BaseHTTPRequestHandler):
+    server_version = "vpsweb"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+    timeout = 20
+    is_tls = False
+    _timer = None
+    _body_read = False
+
+    # --- conexion: HTTP o HTTPS segun el primer byte
+    def setup(self):
+        conn = self.request
+        conn.settimeout(10)
+        try:
+            first = conn.recv(1, socket.MSG_PEEK)
+        except OSError:
+            first = b""
+        if not first:
+            raise ConnectionError("conexion vacia")
+        if first == b"\x16":
+            if TLS_CTX is None:
+                raise ConnectionError("HTTPS no esta activado")
+            conn = TLS_CTX.wrap_socket(conn, server_side=True)
+            self.request = conn
+            self.is_tls = True
+        # una conexion no puede vivir mas de 60 s (frena conexiones lentas que ocupan un lugar)
+        self._timer = threading.Timer(60, self._cut)
+        self._timer.daemon = True
+        self._timer.start()
+        BaseHTTPRequestHandler.setup(self)
+
+    def _cut(self):
+        for fn in (lambda: self.request.shutdown(socket.SHUT_RDWR), lambda: self.request.close()):
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def finish(self):
+        if self._timer is not None:
+            self._timer.cancel()
+        try:
+            BaseHTTPRequestHandler.finish(self)
+        finally:
+            try:
+                self.connection.close()
+            except Exception:
+                pass
+
+    # --- datos del cliente
+    def get_ip(self):
+        peer = self.client_address[0]
+        if from_cloudflare(peer):
+            ip = parse_ip((self.headers.get("CF-Connecting-IP") or "").strip())
+            if ip is not None:
+                return str(ip)
+        p = parse_ip(peer)
+        return str(p) if p is not None else str(peer)
+
+    def is_secure(self):
+        if self.is_tls:
+            return True
+        if from_cloudflare(self.client_address[0]):
+            if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https":
+                return True
+            if '"https"' in (self.headers.get("CF-Visitor") or ""):
+                return True
+        return False
+
+    def log_message(self, fmt, *args):
+        try:
+            ip = self.get_ip()
+        except Exception:
+            ip = self.client_address[0]
+        log("%s %s" % (ip, fmt % args))
+
+    # --- respuestas
+    def _send(self, status, body, ctype, extra=None, head=False, cache=NOCACHE):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        for k, v in SEC_HEADERS:
+            self.send_header(k, v)
+        for k, v in (extra or []):
+            self.send_header(k, v)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        if not head and body:
+            self.wfile.write(body)
+
+    def send_json(self, status, obj, extra=None, head=False):
+        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", extra, head)
+
+    def send_error(self, code, message=None, explain=None):
+        self._send(code, ("error %d\n" % code).encode("ascii"), "text/plain; charset=utf-8",
+                   head=(getattr(self, "command", None) == "HEAD"))
+
+    def drain(self):
+        """Descarta el cuerpo que no se alcanzo a leer: si se cierra con datos pendientes, el cliente puede
+        recibir un reinicio de conexion en vez de ver el mensaje de error."""
+        if self._body_read:
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if 0 < n <= 65536:
+                self.rfile.read(n)
+            self._body_read = True
+        except (ValueError, OSError):
+            pass
+
+    def fail(self, e, head=False):
+        extra = [("Retry-After", str(e.retry))] if e.retry else None
+        out = {"ok": False, "error": e.code, "message": MSG.get(e.code, MSG["internal"])}
+        if e.retry:
+            out["retry"] = e.retry
+        self.send_json(e.status, out, extra, head)
+
+    def cookie(self, token, max_age):
+        parts = ["%s=%s" % (COOKIE, token), "Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=%d" % max_age]
+        if self.is_secure():
+            parts.append("Secure")
+        return ("Set-Cookie", "; ".join(parts))
+
+    def session_reply(self, status, acc, node, **more):
+        ttl = conf_int("SESSION_HOURS", 1, 24 * 90) * 3600
+        out = {"ok": True, "account": public(acc, node)}
+        out.update(more)
+        self.send_json(status, out, [self.cookie(make_token(acc["user"], acc["pass"], ttl, node), ttl)])
+
+    # --- sesion actual
+    def session_account(self):
+        raw = self.headers.get("Cookie") or ""
+        try:
+            ck = SimpleCookie()
+            ck.load(raw)
+        except CookieError:
+            return None
+        m = ck.get(COOKIE)
+        data = read_token(m.value) if m else None
+        if not data:
+            return None
+        try:
+            res = backend(data["n"], {"op": "info", "user": data["u"]})
+        except ApiError as e:
+            if e.code == "bad_server":          # esa VPS ya no esta conectada: la sesion no sirve
+                return None
+            raise
+        if res.get("ok"):
+            if hmac.compare_digest(fingerprint(res["user"], res["pass"]), data["pf"]):
+                res["node"] = data["n"]
+                return res
+            return None
+        if res.get("error") in ("not_found", "bad_user"):
+            return None
+        raise from_helper(res)
+
+    # --- entrada
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_HEAD(self):
+        self.dispatch("HEAD")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+    def do_PUT(self):
+        self.dispatch("OTHER")
+
+    do_DELETE = do_PATCH = do_OPTIONS = do_PUT
+
+    def dispatch(self, method):
+        try:
+            path = urlsplit(self.path).path
+            if method == "OTHER":
+                raise ApiError("method")
+            if method == "POST":
+                self.handle_post(path)
+            else:
+                self.handle_get(path, method == "HEAD")
+        except ApiError as e:
+            self.drain()
+            self.fail(e, head=(method == "HEAD"))
+        except (ConnectionError, socket.timeout, ssl.SSLError):
+            self.close_connection = True
+        except Exception:
+            log(traceback.format_exc())
+            try:
+                self.fail(ApiError("internal"))
+            except Exception:
+                self.close_connection = True
+
+    def handle_get(self, path, head):
+        if path in STATIC:
+            name, ctype, cache = STATIC[path]
+            try:
+                with open(os.path.join(STATIC_DIR, name), "rb") as f:
+                    body = f.read()
+            except OSError:
+                raise ApiError("page")
+            return self._send(200, body, ctype, head=head, cache=cache)
+        if path == "/healthz":
+            return self._send(200, b"ok\n", "text/plain; charset=utf-8", head=head)
+        if path == "/api/config":
+            return self.send_json(200, {
+                "ok": True, "site": CONF["SITE_NAME"], "needs_code": bool(CONF["REG_CODE"]),
+                "allow_choose": CONF["ALLOW_CHOOSE"] == "1",
+                "default_days": conf_int("DEFAULT_DAYS", 1, conf_int("MAX_DAYS", 1, 3650)),
+                "default_limit": conf_int("DEFAULT_LIMIT", 1, 999),
+                "max_days": conf_int("MAX_DAYS", 1, 3650),
+                "servers": [{"id": i, "name": n, "online": o} for i, n, o in servers()],
+            }, head=head)
+        if path == "/api/me":
+            acc = self.session_account()
+            if acc is None:
+                raise ApiError("no_session")
+            return self.send_json(200, {"ok": True, "account": public(acc, acc["node"])}, head=head)
+        raise ApiError("page")
+
+    ROUTES = {"/api/create": "api_create", "/api/login": "api_login", "/api/logout": "api_logout",
+              "/api/password": "api_password", "/api/username": "api_username"}
+    NODE_ROUTES = {"/node/register": "node_register", "/node/poll": "node_poll", "/node/result": "node_result"}
+
+    def handle_post(self, path):
+        name = self.NODE_ROUTES.get(path)
+        if name is not None:
+            if CONF["NODES"] != "1":
+                raise ApiError("page")
+            return getattr(self, name)(self.read_json(8192))
+        name = self.ROUTES.get(path)
+        if name is None:
+            raise ApiError("page")
+        self.check_origin()
+        getattr(self, name)(self.read_json())
+
+    def check_origin(self):
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return
+        host = (self.headers.get("Host") or "").lower()
+        try:
+            same = urlsplit(origin).netloc.lower() == host and origin != "null"
+        except ValueError:
+            same = False
+        if not same:
+            raise ApiError("origin")
+
+    def read_json(self, limit=4096):
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            raise ApiError("ctype")
+        try:
+            n = int(self.headers.get("Content-Length") or "-1")
+        except ValueError:
+            n = -1
+        if n < 0:
+            raise ApiError("length")
+        if n > limit:
+            raise ApiError("big")
+        try:
+            raw = self.rfile.read(n)
+            self._body_read = True
+            obj = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ApiError("bad_request")
+        if not isinstance(obj, dict):
+            raise ApiError("bad_request")
+        return obj
+
+    # --- acciones
+    def api_create(self, b):
+        ip = self.get_ip()
+        w = max(CREATE_WIN.wait(ip), FAIL_IP.wait(ip))
+        if w:
+            raise ApiError("rate", retry=w)
+        CREATE_WIN.add(ip)
+        if CONF["REG_CODE"]:
+            code = sget(b, "code", 128)
+            if not hmac.compare_digest(code.encode("utf-8"), CONF["REG_CODE"].encode("utf-8")):
+                FAIL_IP.add(ip)
+                raise ApiError("code")
+        node = self.pick_server(b)
+        user = sget(b, "user", 64).strip().lower()
+        pw = sget(b, "pass", 128)
+        auto_user = (user == "")
+        if CONF["ALLOW_CHOOSE"] == "1":
+            max_days = conf_int("MAX_DAYS", 1, 3650)
+            days = to_int(b.get("days"), conf_int("DEFAULT_DAYS", 1, max_days), 1, max_days, "bad_days")
+            limit = to_int(b.get("limit"), conf_int("DEFAULT_LIMIT", 1, 999), 1, 999, "bad_limit")
+        else:
+            days = conf_int("DEFAULT_DAYS", 1, 3650)
+            limit = conf_int("DEFAULT_LIMIT", 1, 999)
+        generated_pass = (pw == "")
+        if generated_pass:
+            pw = gen_password()
+        if not auto_user and not NAME_RE.fullmatch(user):
+            raise ApiError("bad_user")
+        if not PASS_RE.fullmatch(pw):
+            raise ApiError("bad_pass")
+        if not auto_user and name_taken(user, node):
+            raise ApiError("exists")
+        res = {}
+        for _ in range(8 if auto_user else 1):
+            if auto_user:
+                user = gen_username()
+                if name_taken(user, node):
+                    continue
+            res = backend(node, {"op": "create", "user": user, "pass": pw, "days": days, "limit": limit})
+            if res.get("ok") or res.get("error") != "exists" or not auto_user:
+                break
+        if not res.get("ok"):
+            raise from_helper(res)
+        USERS.set(res["user"], node)
+        self.session_reply(200, res, node, created=True, generated_user=auto_user, generated_pass=generated_pass)
+
+    def pick_server(self, b):
+        """Servidor elegido en el formulario (o el primero conectado). Falla si no existe o esta desconectado."""
+        sid = sget(b, "server", 16)
+        if sid == "":
+            for i, _, online in servers():
+                if online:
+                    return i
+            raise ApiError("node_offline")
+        if sid != LOCAL and not (NODE_ID_RE.fullmatch(sid) and REG.get(sid) is not None):
+            raise ApiError("bad_server")
+        if not node_online(sid):
+            raise ApiError("node_offline")
+        return sid
+
+
+    def api_login(self, b):
+        ip = self.get_ip()
+        user = sget(b, "user", 64).strip().lower()
+        pw = sget(b, "pass", 128)
+        w = max(FAIL_IP.wait(ip), FAIL_USER.wait(user))
+        if w:
+            raise ApiError("rate", retry=w)
+        try:
+            node, res = login_any(user, pw)
+        except ApiError as e:
+            if e.code == "bad_login":
+                FAIL_IP.add(ip)
+                FAIL_USER.add(user)
+                time.sleep(0.4)
+            raise
+        FAIL_USER.reset(user)
+        self.session_reply(200, res, node)
+
+    def api_logout(self, b):
+        self.send_json(200, {"ok": True}, [("Set-Cookie", "%s=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0" % COOKIE)])
+
+    def api_password(self, b):
+        acc = self.session_account()
+        if acc is None:
+            raise ApiError("no_session")
+        pw = sget(b, "new_pass", 128)
+        generated = (pw == "")
+        if generated:
+            pw = gen_password()
+        if not PASS_RE.fullmatch(pw):
+            raise ApiError("bad_pass")
+        res = backend(acc["node"], {"op": "passwd", "user": acc["user"], "pass": pw})
+        if not res.get("ok"):
+            raise from_helper(res)
+        self.session_reply(200, res, acc["node"], generated_pass=generated)
+
+    def api_username(self, b):
+        acc = self.session_account()
+        if acc is None:
+            raise ApiError("no_session")
+        new = sget(b, "new_user", 64).strip().lower()
+        if not NAME_RE.fullmatch(new):
+            raise ApiError("bad_user")
+        if new != acc["user"] and name_taken(new, acc["node"]):
+            raise ApiError("exists")
+        res = backend(acc["node"], {"op": "rename", "user": acc["user"], "new": new})
+        if not res.get("ok"):
+            raise from_helper(res)
+        USERS.delete(acc["user"])
+        USERS.set(res["user"], acc["node"])
+        self.session_reply(200, res, acc["node"])
+
+
+    # --- VPS conectadas (no son para navegadores: llevan el codigo o el token en el cuerpo / cabecera)
+    def node_auth(self):
+        ip = self.get_ip()
+        w = NODE_FAIL.wait(ip)
+        if w:
+            raise ApiError("rate", retry=w)
+        h = self.headers.get("Authorization") or ""
+        nid = REG.auth(h[7:].strip()) if h[:7].lower() == "bearer " else None
+        if nid is None:
+            NODE_FAIL.add(ip)
+            raise ApiError("node_auth")
+        return nid
+
+    def node_register(self, b):
+        ip = self.get_ip()
+        w = NODE_FAIL.wait(ip)
+        if w:
+            raise ApiError("rate", retry=w)
+        code = sget(b, "code", 64)
+        got = REG.enroll(code, sget(b, "name", 80), ip, clean_ver(b.get("ver")), [local_name()]) if code else None
+        if got is None:
+            NODE_FAIL.add(ip)
+            raise ApiError("node_code")
+        nid, token, name = got
+        REG.touch(nid, ip, clean_ver(b.get("ver")))
+        log("VPS conectada: %s (%s) desde %s" % (name, nid, ip))
+        self.send_json(200, {"ok": True, "id": nid, "token": token, "name": name})
+
+    def node_poll(self, b):
+        nid = self.node_auth()
+        wait = min(to_int(b.get("wait"), POLL_SECS, 1, 60, "bad_request"), POLL_SECS)
+        ip, ver = self.get_ip(), clean_ver(b.get("ver"))
+        REG.touch(nid, ip, ver)
+        HUB.enter(nid)
+        try:
+            job = HUB.poll(nid, wait)
+        finally:
+            HUB.leave(nid)
+        REG.touch(nid, ip, ver)
+        if job is None:
+            return self.send_json(200, {"ok": True, "job": None})
+        try:
+            self.send_json(200, {"ok": True, "job": {"id": job.id, "op": job.op, "req": job.req}})
+        except BaseException:
+            HUB.requeue(job)
+            raise
+
+    def node_result(self, b):
+        nid = self.node_auth()
+        jid = sget(b, "id", 32)
+        res = b.get("res")          # cualquier cosa: clean_res() se encarga de lo que no sea una respuesta valida
+        REG.touch(nid, self.get_ip(), clean_ver(b.get("ver")))
+        self.send_json(200, {"ok": True, "used": HUB.finish(nid, jid, res)})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, addr, handler):
+        if ":" in addr[0]:
+            self.address_family = socket.AF_INET6
+        ThreadingHTTPServer.__init__(self, addr, handler)
+
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            except OSError:
+                pass
+        ThreadingHTTPServer.server_bind(self)
+
+    def process_request(self, request, client_address):
+        if not SLOTS.acquire(blocking=False):       # demasiadas conexiones a la vez: se corta la nueva
+            self.shutdown_request(request)
+            return
+        try:
+            ThreadingHTTPServer.process_request(self, request, client_address)
+        except BaseException:
+            SLOTS.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            ThreadingHTTPServer.process_request_thread(self, request, client_address)
+        finally:
+            SLOTS.release()
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (OSError, ssl.SSLError, ConnectionError)):
+            log("%s conexion terminada: %s" % (client_address[0], exc))
+        else:
+            log(traceback.format_exc())
+
+
+def main():
+    global CONF, SECRET, TLS_CTX
+    CONF = load_conf(CONF_FILE)
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,20}", CONF["USER_PREFIX"]):
+        CONF["USER_PREFIX"] = "vpn"
+    CREATE_WIN.limit = conf_int("CREATE_PER_HOUR", 0, 100000)
+    SECRET = load_secret()
+    USERS.load()
+    try:
+        TLS_CTX = make_tls()
+    except (OSError, ssl.SSLError) as e:
+        log("aviso: no se pudo cargar el certificado, solo HTTP (%s)" % e)
+        TLS_CTX = None
+    port = conf_int("PORT", 1, 65535)
+    srv = Server((CONF["BIND"], port), Handler)
+    log("VPS WEB %s en %s:%d (%s)" % (VERSION, CONF["BIND"], port, "HTTP y HTTPS" if TLS_CTX else "solo HTTP"))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+# ------------------------------------------------------------------ administracion (la usa el panel, como root)
+def drop_privileges():
+    """Si lo ejecuta root, pasa al usuario del servicio: asi los archivos de estado siempre quedan suyos."""
+    if os.geteuid() != 0:
+        return
+    try:
+        info = pwd.getpwnam(SVC_USER)
+    except KeyError:
+        return
+    os.setgroups([])
+    os.setgid(info.pw_gid)
+    os.setuid(info.pw_uid)
+    os.umask(0o077)
+
+
+def cert_fingerprint():
+    """Huella (32 caracteres hex) del certificado de esta pagina: las VPS que se conectan la comprueban."""
+    with open(CONF["TLS_CERT"], "r", encoding="ascii", errors="replace") as f:
+        pem = f.read()
+    m = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S)
+    if not m:
+        raise ValueError("el certificado no tiene el formato esperado")
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(m.group(0))).hexdigest()[:32]
+
+
+def make_code(addr, port, fp, secret):
+    """Codigo de conexion: VW1.<base64(direccion|puerto|huella|secreto)>.<4 hex de control>."""
+    payload = "%s|%d|%s|%s" % (addr, port, fp, secret)
+    return "VW1.%s.%s" % (b64e(payload.encode("ascii")), sha(payload)[:4])
+
+
+def admin_opt(args, name, default=None):
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith(name + "="):
+            return a[len(name) + 1:]
+    return default
+
+
+def admin_find(ref):
+    """Un id (n1234abcd) o un nombre -> id."""
+    nodes = REG.nodes()
+    for nid, n in nodes:
+        if nid == ref:
+            return nid
+    for nid, n in nodes:
+        if clean_name(n.get("name"), "").lower() == str(ref).strip().lower():
+            return nid
+    return None
+
+
+def admin(argv):
+    """server.py admin <orden>. Escribe resultados simples (CLAVE=valor o lineas con |) y devuelve 0 si salio bien."""
+    global CONF
+    drop_privileges()
+    CONF = load_conf(CONF_FILE)
+    reserved = [local_name()]
+    cmd, args = (argv[0] if argv else ""), argv[1:]
+    try:
+        if cmd == "code":
+            addr = admin_opt(args, "--addr", "")
+            if not re.fullmatch(r"[A-Za-z0-9.:_-]{1,253}", addr or ""):
+                sys.stderr.write("falta --addr con la direccion de esta VPS (IP o dominio)\n")
+                return 2
+            try:
+                hours = float(admin_opt(args, "--hours", CODE_HOURS))
+            except ValueError:
+                hours = CODE_HOURS
+            hours = max(0.1, min(24 * 30, hours))
+            fp = cert_fingerprint()
+            secret, exp = REG.new_code(hours)
+            print("CODE=" + make_code(addr, conf_int("PORT", 1, 65535), fp, secret))
+            print("EXP=%d" % exp)
+            return 0
+        if cmd == "nodes":
+            now = time.time()
+            for nid, n in REG.nodes():
+                online = 1 if now - num(n.get("seen")) < 150 else 0
+                print("%s|%s|%d|%d|%d|%s|%s" % (nid, clean_name(n.get("name"), "Servidor"), online, int(num(n.get("seen"))),
+                                                int(num(n.get("added"))), clean_ip(n.get("ip")), clean_ver(n.get("ver"))))
+            return 0
+        if cmd == "remove":
+            nid = admin_find(args[0]) if args else None
+            if nid is None or not REG.remove(nid):
+                sys.stderr.write("no existe esa VPS\n")
+                return 1
+            print("OK")
+            return 0
+        if cmd == "rename":
+            nid = admin_find(args[0]) if len(args) >= 2 else None
+            if nid is None:
+                sys.stderr.write("no existe esa VPS\n")
+                return 1
+            name = clean_name(" ".join(args[1:]), "")
+            if not name:
+                sys.stderr.write("nombre no valido\n")
+                return 2
+            print("NAME=" + str(REG.rename(nid, name, reserved)))
+            return 0
+        if cmd == "codes":
+            pend = REG.pending_codes()
+            print("COUNT=%d" % len(pend))
+            print("NEXT_EXP=%d" % (pend[0] if pend else 0))
+            return 0
+        if cmd == "reset-codes":
+            REG.drop_codes()
+            print("OK")
+            return 0
+        if cmd == "fp":
+            print("FP=" + cert_fingerprint())
+            return 0
+    except (OSError, ValueError) as e:
+        sys.stderr.write("error: %s\n" % e)
+        return 1
+    sys.stderr.write("uso: server.py admin code --addr IP [--hours N] | nodes | remove ID | rename ID NOMBRE | "
+                     "codes | reset-codes | fp\n")
+    return 2
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "admin":
+        sys.exit(admin(sys.argv[2:]))
+    main()
+__VPSWEB_FILE_SERVER_PY__
+  sed -i "1s|^#!.*|#!$WEB_PY|" "$WEB_OPT/server.py"
+  web_write_helper || return 1
+  web_put "$WEB_FWTOOL" 755 root:root <<'__VPSWEB_FILE_FW__' || return 1
+#!/bin/bash
+# vpsweb-fw - abre (o con --remove cierra) el puerto de la página web en el firewall del VPS.
+# Lo ejecuta el servicio antes de arrancar. Nunca falla: si no hay firewall o no se puede, sigue.
+# Las reglas se marcan con el comentario "vpsweb" para no mezclarse con las de VPS PANEL
+# (que reescribe las suyas desde cero cada vez).
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+CONF=/etc/vpsweb/vpsweb.conf
+LAST=/etc/vpsweb/fw.last
+TAG=vpsweb
+
+remove=0
+[ "${1:-}" = "--remove" ] && remove=1
+
+port=$(sed -n 's/^PORT=//p' "$CONF" 2>/dev/null | head -n 1 | tr -cd '0-9')
+[ -n "$port" ] || port=8443
+last=$(tr -cd '0-9' 2>/dev/null < "$LAST")      # (2>/dev/null va antes: si el archivo no existe, el aviso es del shell)
+
+# --- iptables / ip6tables
+for bin in iptables ip6tables; do
+  command -v "$bin" >/dev/null 2>&1 || continue
+  # -w: espera si otro programa (VPS PANEL) está usando iptables en ese momento
+  W=""
+  "$bin" -w -S INPUT >/dev/null 2>&1 && W="-w"
+  # shellcheck disable=SC2086
+  "$bin" $W -S INPUT >/dev/null 2>&1 || continue
+  # quita las reglas anteriores de esta página (por si cambió el puerto) y pone la nueva primero
+  # shellcheck disable=SC2086
+  "$bin" $W -S INPUT 2>/dev/null | grep -E -- "--comment \"?$TAG\"? " | while read -r rule; do
+    # shellcheck disable=SC2086
+    "$bin" $W ${rule/#-A/-D} >/dev/null 2>&1
+  done
+  if [ "$remove" = 0 ]; then
+    # shellcheck disable=SC2086
+    "$bin" $W -I INPUT 1 -p tcp --dport "$port" -m comment --comment "$TAG" -j ACCEPT >/dev/null 2>&1
+  fi
+done
+
+# --- ufw
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+  if [ -n "$last" ] && { [ "$remove" = 1 ] || [ "$last" != "$port" ]; }; then
+    ufw delete allow "$last/tcp" >/dev/null 2>&1
+  fi
+  if [ "$remove" = 0 ]; then
+    ufw allow "$port/tcp" comment "$TAG" >/dev/null 2>&1 || ufw allow "$port/tcp" >/dev/null 2>&1
+  fi
+fi
+
+# --- firewalld
+if command -v firewall-cmd >/dev/null 2>&1 && [ "$(firewall-cmd --state 2>/dev/null)" = running ]; then
+  if [ -n "$last" ] && { [ "$remove" = 1 ] || [ "$last" != "$port" ]; }; then
+    firewall-cmd --permanent --remove-port="$last/tcp" >/dev/null 2>&1
+    firewall-cmd --remove-port="$last/tcp" >/dev/null 2>&1
+  fi
+  if [ "$remove" = 0 ]; then
+    firewall-cmd --permanent --add-port="$port/tcp" >/dev/null 2>&1
+    firewall-cmd --add-port="$port/tcp" >/dev/null 2>&1
+  fi
+fi
+
+if [ "$remove" = 1 ]; then
+  rm -f "$LAST"
+else
+  { echo "$port" > "$LAST"; } 2>/dev/null
+fi
+exit 0
+__VPSWEB_FILE_FW__
+  web_put "$WEB_OPT/static/index.html" 644 root:root <<'__VPSWEB_FILE_INDEX_HTML__' || return 1
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#E8EEF2">
+<title>Cuenta VPN</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/b612-mono-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/b612-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="page">
+
+  <header class="top">
+    <h1 class="brand" id="brand">Cuenta VPN</h1>
+    <button class="link" id="btn-logout" type="button" hidden>Salir</button>
+  </header>
+
+  <main id="main">
+    <noscript><p class="msg">Activa JavaScript en tu navegador para crear tu cuenta o ver tus datos.</p></noscript>
+
+    <section class="offline" id="offline" hidden>
+      <p class="msg" id="offline-msg" role="alert"></p>
+      <button class="btn btn-line" id="btn-retry" type="button">Reintentar</button>
+    </section>
+
+    <section class="pass is-empty" id="pass" aria-label="Datos de tu cuenta" tabindex="-1" hidden>
+      <dl class="pass-body">
+        <div class="field">
+          <dt class="field-label">Usuario</dt>
+          <dd class="field-row">
+            <span class="value" id="v-user">se crea al instante</span>
+            <button class="chip" id="b-copy-user" type="button" aria-label="Copiar usuario" hidden>Copiar</button>
+          </dd>
+        </div>
+        <div class="field">
+          <dt class="field-label">Contraseña</dt>
+          <dd class="field-row">
+            <span class="value" id="v-pass"></span>
+            <button class="chip" id="b-reveal" type="button" aria-controls="v-pass" hidden>Ver</button>
+            <button class="chip" id="b-copy-pass" type="button" aria-label="Copiar contraseña" hidden>Copiar</button>
+          </dd>
+        </div>
+        <div class="field" id="f-server" hidden>
+          <dt class="field-label">Servidor</dt>
+          <dd class="field-row">
+            <span class="value value-plain" id="v-server"></span>
+          </dd>
+        </div>
+      </dl>
+      <div class="perf" aria-hidden="true"></div>
+      <div class="pass-stub">
+        <p class="stub-label" id="s-label">Duración</p>
+        <p class="stub-date" id="s-date">30 días</p>
+        <p class="stub-time" id="s-time" hidden></p>
+        <div class="gauge" id="gauge" aria-hidden="true"></div>
+        <p class="stub-left" id="s-left"></p>
+      </div>
+    </section>
+
+    <section class="guest" id="guest" hidden>
+      <div class="tabs" role="tablist" aria-label="Elige una opción">
+        <button class="tab" id="tab-create" type="button" role="tab" aria-selected="true" aria-controls="panel-create">Crear cuenta</button>
+        <button class="tab" id="tab-login" type="button" role="tab" aria-selected="false" aria-controls="panel-login" tabindex="-1">Ingresar</button>
+      </div>
+
+      <div class="panel" id="panel-create" role="tabpanel" aria-labelledby="tab-create">
+        <form id="form-create" novalidate>
+          <div class="block" id="code-block" hidden>
+            <label class="label" for="in-code">Código de acceso</label>
+            <input class="input" id="in-code" name="code" type="password" maxlength="128" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+          </div>
+
+          <fieldset class="servers" id="servers-block" hidden>
+            <legend class="label">Servidor</legend>
+            <div class="server-list" id="server-list"></div>
+          </fieldset>
+
+          <details class="opts" id="opts">
+            <summary class="opts-sum" id="opts-sum">Elegir usuario, contraseña y duración</summary>
+            <div class="opts-body">
+              <div class="block">
+                <label class="label" for="in-user">Usuario</label>
+                <input class="input input-mono" id="in-user" name="user" type="text" maxlength="31" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="h-user">
+                <p class="hint" id="h-user">Opcional. De 3 a 31 caracteres: minúsculas, números, - y _.</p>
+              </div>
+              <div class="block">
+                <label class="label" for="in-pass">Contraseña</label>
+                <input class="input input-mono" id="in-pass" name="pass" type="text" maxlength="64" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="h-pass">
+                <p class="hint" id="h-pass">Opcional. De 4 a 64 caracteres, sin espacios.</p>
+              </div>
+              <div class="pair" id="choose-block">
+                <div class="block">
+                  <label class="label" for="in-days">Días</label>
+                  <input class="input" id="in-days" name="days" type="number" inputmode="numeric" min="1" max="3650" step="1" aria-describedby="h-days">
+                  <p class="hint" id="h-days">De 1 a 3650.</p>
+                </div>
+                <div class="block">
+                  <label class="label" for="in-limit">Conexiones</label>
+                  <input class="input" id="in-limit" name="limit" type="number" inputmode="numeric" min="1" max="999" step="1" aria-describedby="h-limit">
+                  <p class="hint" id="h-limit">A la vez, de 1 a 999.</p>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <p class="msg" id="msg-create" role="alert" hidden></p>
+          <button class="btn btn-signal" id="btn-create" type="submit">Crear mi cuenta</button>
+          <p class="fine">Se genera un usuario y una contraseña. Después puedes cambiarlos aquí.</p>
+        </form>
+      </div>
+
+      <div class="panel" id="panel-login" role="tabpanel" aria-labelledby="tab-login" hidden>
+        <form id="form-login" novalidate>
+          <div class="block">
+            <label class="label" for="in-login-user">Usuario</label>
+            <input class="input input-mono" id="in-login-user" name="username" type="text" maxlength="64" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
+          </div>
+          <div class="block">
+            <label class="label" for="in-login-pass">Contraseña</label>
+            <div class="pw">
+              <input class="input input-mono" id="in-login-pass" name="password" type="password" maxlength="128" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false">
+              <button class="pw-toggle" id="b-login-reveal" type="button" aria-controls="in-login-pass">Ver</button>
+            </div>
+          </div>
+          <p class="msg" id="msg-login" role="alert" hidden></p>
+          <button class="btn btn-signal" id="btn-login" type="submit">Ingresar</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="tools" id="tools" hidden aria-label="Cambiar datos">
+      <p class="notice" id="notice" role="status" hidden></p>
+
+      <form class="tool" id="form-user" novalidate>
+        <h2 class="tool-title">Cambiar usuario</h2>
+        <label class="label" for="new-user">Nuevo usuario</label>
+        <input class="input input-mono" id="new-user" name="new_user" type="text" maxlength="31" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="h-new-user">
+        <p class="hint" id="h-new-user">De 3 a 31 caracteres: minúsculas, números, - y _.</p>
+        <p class="msg" id="msg-user" role="alert" hidden></p>
+        <button class="btn btn-ink" id="btn-user" type="submit">Guardar usuario</button>
+      </form>
+
+      <form class="tool" id="form-pass" novalidate>
+        <h2 class="tool-title">Cambiar contraseña</h2>
+        <label class="label" for="new-pass">Nueva contraseña</label>
+        <input class="input input-mono" id="new-pass" name="new_pass" type="text" maxlength="64" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="h-new-pass">
+        <p class="hint" id="h-new-pass">De 4 a 64 caracteres, sin espacios. Con Generar se crea una al azar.</p>
+        <p class="msg" id="msg-pass" role="alert" hidden></p>
+        <div class="btn-row">
+          <button class="btn btn-line" id="btn-gen" type="button">Generar</button>
+          <button class="btn btn-ink" id="btn-pass" type="submit">Guardar contraseña</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="sr-only" id="live" role="status" aria-live="polite"></div>
+</body>
+</html>
+__VPSWEB_FILE_INDEX_HTML__
+  web_put "$WEB_OPT/static/app.css" 644 root:root <<'__VPSWEB_FILE_APP_CSS__' || return 1
+/* Cuenta VPN: un pase de acceso.
+   Tipografía B612 y B612 Mono (diseñadas para pantallas de cabina: 0/O y 1/l/I se distinguen). Licencia OFL en /fonts. */
+
+@font-face { font-family: "B612"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/b612-400.woff2") format("woff2"); }
+@font-face { font-family: "B612"; font-style: normal; font-weight: 700; font-display: swap; src: url("/fonts/b612-700.woff2") format("woff2"); }
+@font-face { font-family: "B612 Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("/fonts/b612-mono-400.woff2") format("woff2"); }
+@font-face { font-family: "B612 Mono"; font-style: normal; font-weight: 700; font-display: swap; src: url("/fonts/b612-mono-700.woff2") format("woff2"); }
+
+:root {
+  --hielo: #E8EEF2;    /* fondo de la página */
+  --tinta: #0D2B45;    /* texto y botones oscuros */
+  --cabina: #123A5C;   /* cuerpo del pase */
+  --senal: #FF8A1F;    /* talón del pase y acción principal */
+  --niebla: #4A6073;   /* texto secundario */
+  --papel: #F4F8FB;    /* texto sobre el pase */
+  --linea: #9DB1C0;    /* borde de los campos */
+  --error: #B3261E;
+
+  --font: "B612", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: "B612 Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --r-pass: 20px;
+  --r-ctl: 12px;
+  --r-chip: 9px;
+  --notch: 12px;
+}
+
+[hidden] { display: none !important; }
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  background: var(--hielo);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--hielo);
+  color: var(--tinta);
+  font: 400 1rem/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: rgba(13, 43, 69, .12);
+}
+
+button, input { font: inherit; color: inherit; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- estructura ---------- */
+
+.page {
+  width: calc(100% - 2.5rem);
+  max-width: 28rem;
+  margin: 0 auto;
+  padding: 1.25rem 0 3rem;
+  padding-top: max(1.25rem, env(safe-area-inset-top));
+  padding-bottom: max(3rem, env(safe-area-inset-bottom));
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.75rem;
+  margin-bottom: 1.25rem;
+}
+
+.brand {
+  margin: 0;
+  font-size: 1.125rem;
+  line-height: 1.2;
+  font-weight: 700;
+}
+
+.link {
+  min-height: 2.75rem;
+  margin-right: -.5rem;
+  padding: 0 .5rem;
+  border: 0;
+  background: none;
+  font-size: .9375rem;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: .22em;
+  cursor: pointer;
+}
+
+/* ---------- el pase ---------- */
+
+.pass { position: relative; margin: 0 0 1.75rem; color: var(--papel); }
+.pass:focus { outline: none; }
+
+.pass-body {
+  margin: 0;
+  padding: 1.25rem 1.25rem 1.5rem;
+  background: var(--cabina);
+  border-radius: var(--r-pass) var(--r-pass) 0 0;
+}
+
+.field { margin: 0; }
+.field + .field { margin-top: 1.125rem; }
+
+.field-label {
+  margin: 0 0 .25rem;
+  font-size: .875rem;
+  line-height: 1.3;
+  color: #AFC6DA;
+}
+
+.field-row { display: flex; align-items: center; margin: 0; }
+.field-row > * + * { margin-left: .5rem; }
+
+.value {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 1.1875rem;
+  font-size: clamp(1.1875rem, 5.6vw, 1.5rem);
+  line-height: 1.3;
+  letter-spacing: .02em;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  -webkit-user-select: all;
+  user-select: all;
+}
+
+.chip {
+  flex: none;
+  min-width: 4.25rem;
+  min-height: 2.5rem;
+  padding: 0 .75rem;
+  border: 0;
+  border-radius: var(--r-chip);
+  background: rgba(244, 248, 251, .15);
+  color: var(--papel);
+  font-size: .875rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+.chip:hover { background: rgba(244, 248, 251, .26); }
+.chip:active { transform: translateY(1px); }
+.chip:focus { outline: 3px solid var(--papel); outline-offset: 2px; }
+.chip:focus:not(:focus-visible) { outline: none; }
+
+/* línea de perforación: agujeros entre el cuerpo y el talón */
+.perf {
+  position: relative;
+  z-index: 1;
+  height: 4px;
+  margin: -2px calc(var(--notch) + .5rem);
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, var(--hielo) 0, var(--hielo) 1.5px, transparent 2px) 0 0 / 10px 4px repeat-x;
+}
+
+.pass-stub {
+  position: relative;
+  padding: 1.25rem 1.25rem 1.375rem;
+  background: var(--senal);
+  color: var(--tinta);
+  border-radius: 0 0 var(--r-pass) var(--r-pass);
+}
+
+/* muescas laterales */
+.pass-stub::before,
+.pass-stub::after {
+  content: "";
+  position: absolute;
+  top: calc(var(--notch) * -1);
+  width: calc(var(--notch) * 2);
+  height: calc(var(--notch) * 2);
+  border-radius: 50%;
+  background: var(--hielo);
+}
+.pass-stub::before { left: calc(var(--notch) * -1); }
+.pass-stub::after { right: calc(var(--notch) * -1); }
+
+.stub-label { margin: 0; font-size: .875rem; line-height: 1.3; font-weight: 700; }
+
+.stub-date {
+  margin: .125rem 0 0;
+  font-size: 1.1875rem;
+  font-size: clamp(1.1875rem, 5.6vw, 1.375rem);
+  line-height: 1.25;
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+.stub-time { margin: .125rem 0 0; font-size: .9375rem; line-height: 1.35; }
+
+.gauge {
+  display: grid;
+  grid-template-columns: repeat(30, 1fr);
+  grid-gap: 3px;
+  gap: 3px;
+  margin: 1rem 0 .75rem;
+}
+.gauge i {
+  display: block;
+  height: 1.125rem;
+  border-radius: 2px;
+  background: rgba(13, 43, 69, .2);
+  transform-origin: 50% 100%;
+}
+.gauge i.on { background: var(--tinta); }
+
+.stub-left { margin: 0; font-size: 1rem; line-height: 1.35; font-weight: 700; }
+
+/* el nombre del servidor va en letra normal: no es un dato que se copie */
+.value-plain {
+  font-family: var(--font);
+  font-size: 1.0625rem;
+  font-size: clamp(1.0625rem, 4.8vw, 1.25rem);
+  letter-spacing: 0;
+  word-break: normal;
+}
+
+/* pase vacío: vista previa antes de crear la cuenta */
+.pass.is-empty .pass-body { background: rgba(18, 58, 92, .09); color: var(--tinta); }
+.pass.is-empty .field-label { color: var(--niebla); }
+.pass.is-empty .value {
+  font-weight: 400;
+  font-size: 1.0625rem;
+  color: rgba(13, 43, 69, .6);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.pass.is-empty .value-plain { font-family: var(--font); }
+.pass.is-empty .pass-stub { background: rgba(255, 138, 31, .3); }
+.pass.is-empty .gauge i { background: rgba(13, 43, 69, .1); }
+.pass.is-empty .gauge i.on { background: rgba(13, 43, 69, .26); }
+.pass.is-empty .stub-left { font-weight: 400; }
+
+/* pase vencido */
+.pass.is-expired .pass-stub { background: #C3CFD9; }
+
+/* único movimiento de la página: el medidor se llena al mostrar el pase */
+@media (prefers-reduced-motion: no-preference) {
+  .pass.is-fresh .gauge i.on {
+    animation: tick .34s cubic-bezier(.2, .8, .2, 1) both;
+    animation-delay: calc(var(--i, 0) * 14ms);
+  }
+}
+@keyframes tick {
+  from { transform: scaleY(.15); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+/* ---------- formularios ---------- */
+
+.tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-gap: .25rem;
+  gap: .25rem;
+  margin: 0 0 1.375rem;
+  padding: .25rem;
+  border-radius: var(--r-ctl);
+  background: rgba(13, 43, 69, .09);
+}
+.tab {
+  min-height: 2.75rem;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--tinta);
+  font-size: .9375rem;
+  font-weight: 700;
+  line-height: 1.1;
+  cursor: pointer;
+}
+.tab[aria-selected="true"] { background: var(--tinta); color: var(--papel); }
+.tab:focus { outline: 3px solid var(--tinta); outline-offset: 2px; }
+.tab:focus:not(:focus-visible) { outline: none; }
+
+.block { margin: 0 0 1.125rem; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; grid-gap: .875rem; gap: .875rem; }
+.pair .block { margin-bottom: 1.125rem; min-width: 0; }
+
+.label { display: block; margin: 0 0 .375rem; font-size: .9375rem; line-height: 1.3; font-weight: 700; }
+
+.input {
+  display: block;
+  width: 100%;
+  min-height: 3.25rem;
+  padding: .5rem .875rem;
+  border: 2px solid var(--linea);
+  border-radius: var(--r-ctl);
+  background: #fff;
+  color: var(--tinta);
+  font-size: 1rem;
+  line-height: 1.4;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.input-mono { font-family: var(--mono); font-size: 1.0625rem; letter-spacing: .02em; }
+.input::placeholder { color: #6B7F90; opacity: 1; }
+.input:focus { outline: 3px solid var(--tinta); outline-offset: 1px; border-color: var(--tinta); }
+.input[aria-invalid="true"] { border-color: var(--error); }
+.input[aria-invalid="true"]:focus { outline-color: var(--error); }
+
+.hint { margin: .375rem 0 0; font-size: .875rem; line-height: 1.4; color: var(--niebla); }
+.fine { margin: .875rem 0 0; font-size: .875rem; line-height: 1.45; color: var(--niebla); }
+
+.pw { position: relative; }
+.pw .input { padding-right: 4.5rem; }
+.pw-toggle {
+  position: absolute;
+  top: 50%;
+  right: .375rem;
+  min-width: 3.75rem;
+  min-height: 2.5rem;
+  margin-top: -1.25rem;
+  padding: 0 .5rem;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(13, 43, 69, .09);
+  font-size: .875rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pw-toggle:hover { background: rgba(13, 43, 69, .16); }
+.pw-toggle:focus { outline: 3px solid var(--tinta); outline-offset: 1px; }
+.pw-toggle:focus:not(:focus-visible) { outline: none; }
+
+/* "Elegir usuario, contraseña y duración" */
+/* elegir el servidor (solo cuando hay dos o más) */
+.servers { margin: 0 0 1.125rem; padding: 0; border: 0; min-width: 0; }
+.servers .label { padding: 0; }
+.server-list { display: grid; grid-gap: .5rem; gap: .5rem; }
+.server { position: relative; display: block; cursor: pointer; }
+.server-input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+.server-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 3.25rem;
+  padding: .5rem .875rem;
+  border: 2px solid var(--linea);
+  border-radius: var(--r-ctl);
+  background: #fff;
+  color: var(--tinta);
+}
+.server-name { min-width: 0; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.server-state { flex: none; display: flex; align-items: center; margin-left: .75rem; font-size: .875rem; color: var(--niebla); }
+.server-state::before {
+  content: "";
+  width: .5rem;
+  height: .5rem;
+  margin-right: .4rem;
+  border-radius: 50%;
+  background: #2E8B57;
+}
+.server-input:checked + .server-box { border-color: var(--tinta); background: var(--tinta); color: var(--papel); }
+.server-input:checked + .server-box .server-state { color: #C9DAE8; }
+.server-input:focus + .server-box { outline: 3px solid var(--tinta); outline-offset: 2px; }
+.server-input:focus:not(:focus-visible) + .server-box { outline: none; }
+.server-input:disabled + .server-box { background: transparent; color: var(--niebla); border-style: dashed; cursor: not-allowed; }
+.server-input:disabled + .server-box .server-state::before { background: var(--linea); }
+.server.is-off { cursor: not-allowed; }
+
+.opts { margin: 0 0 1.125rem; border-top: 2px solid rgba(13, 43, 69, .14); border-bottom: 2px solid rgba(13, 43, 69, .14); }
+.opts-sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 3rem;
+  font-size: .9375rem;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+.opts-sum::-webkit-details-marker { display: none; }
+.opts-sum::after {
+  content: "";
+  flex: none;
+  width: .5rem;
+  height: .5rem;
+  margin: 0 .25rem 0 .75rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg) translate(-2px, -2px);
+}
+.opts[open] .opts-sum::after { transform: rotate(-135deg) translate(-2px, -2px); }
+.opts-sum:focus { outline: 3px solid var(--tinta); outline-offset: 2px; }
+.opts-sum:focus:not(:focus-visible) { outline: none; }
+.opts-body { padding: .5rem 0 0; }
+
+.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 3.25rem;
+  padding: .5rem 1.25rem;
+  border: 2px solid transparent;
+  border-radius: var(--r-ctl);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+}
+.btn:active { transform: translateY(1px); }
+.btn:focus { outline: 3px solid var(--tinta); outline-offset: 3px; }
+.btn:focus:not(:focus-visible) { outline: none; }
+.btn:disabled { opacity: .65; cursor: progress; }
+
+.btn-signal { background: var(--senal); color: var(--tinta); }
+.btn-signal:hover { background: #FF9A3D; }
+.btn-ink { background: var(--tinta); color: var(--papel); }
+.btn-ink:hover { background: #18405F; }
+.btn-line { background: transparent; border-color: var(--tinta); color: var(--tinta); }
+.btn-line:hover { background: rgba(13, 43, 69, .08); }
+
+.btn-row { display: grid; grid-template-columns: auto 1fr; grid-gap: .75rem; gap: .75rem; }
+
+/* ---------- mensajes ---------- */
+
+.msg {
+  margin: 0 0 1rem;
+  padding: .625rem .75rem;
+  border-left: 4px solid var(--error);
+  background: #fff;
+  color: var(--error);
+  font-size: .9375rem;
+  line-height: 1.4;
+  font-weight: 700;
+}
+
+.notice {
+  margin: 0 0 .5rem;
+  padding: .625rem .75rem;
+  border-left: 4px solid var(--senal);
+  background: #fff;
+  font-size: .9375rem;
+  line-height: 1.45;
+}
+
+.offline { margin-top: 1.5rem; }
+
+/* ---------- cambiar datos ---------- */
+
+.tool { margin-top: 1.75rem; padding-top: 1.5rem; border-top: 2px solid rgba(13, 43, 69, .14); }
+.notice + .tool { margin-top: 1.25rem; }
+.tool-title { margin: 0 0 1rem; font-size: 1.125rem; line-height: 1.25; font-weight: 700; }
+.tool .hint { margin-bottom: 1rem; }
+
+/* ---------- avisos flotantes ---------- */
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.25rem;
+  bottom: max(1.25rem, env(safe-area-inset-bottom));
+  z-index: 10;
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  max-width: min(26rem, calc(100% - 2rem));
+  padding: .75rem 1rem;
+  border-radius: var(--r-ctl);
+  background: var(--tinta);
+  color: var(--papel);
+  font-size: .9375rem;
+  line-height: 1.4;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, .5rem);
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+@media (prefers-reduced-motion: no-preference) {
+  .toast { transition: opacity .2s ease, transform .2s ease; }
+}
+
+.clip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+  pointer-events: none;
+}
+
+/* ---------- pantallas amplias y muy pequeñas ---------- */
+
+@media (min-width: 40rem) {
+  .page { padding-top: 3rem; }
+  .top { margin-bottom: 1.75rem; }
+  .pass-body { padding: 1.5rem 1.5rem 1.75rem; }
+  .pass-stub { padding: 1.5rem 1.5rem 1.625rem; }
+}
+
+@media (max-width: 22rem) {
+  .page { width: calc(100% - 1.75rem); }
+  .pass-body, .pass-stub { padding-left: 1rem; padding-right: 1rem; }
+  .chip { min-width: 3.5rem; padding: 0 .5rem; }
+  .pair { grid-template-columns: 1fr; }
+}
+__VPSWEB_FILE_APP_CSS__
+  web_put "$WEB_OPT/static/app.js" 644 root:root <<'__VPSWEB_FILE_APP_JS__' || return 1
+(function () {
+  "use strict";
+
+  var MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+  var TICKS = 30;
+  var ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  var NBSP = " ";
+  var MASK = "••••••••••";
+  var NOTICE_NEW = "Tu cuenta está lista. Guarda tu usuario y contraseña: los necesitas para volver a entrar.";
+
+  var cfg = { site: "Cuenta VPN", needs_code: false, allow_choose: true, default_days: 30, default_limit: 1, max_days: 3650, servers: [] };
+  var state = { account: null, revealed: false, busy: false, notice: "", loadedAt: 0 };
+  var ticks = [];
+  var toastTimer = 0;
+  var liveTimer = 0;
+
+  function $(id) { return document.getElementById(id); }
+  function show(node, on) { node.hidden = !on; }
+  function two(n) { return n < 10 ? "0" + n : String(n); }
+  function reduceMotion() {
+    return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  /* ---------- fechas ---------- */
+
+  function dayText(d) {
+    return d.getDate() + " de " + MONTHS[d.getMonth()] + " de " + d.getFullYear();
+  }
+
+  function clockText(d) {
+    var h = d.getHours();
+    var suffix = h >= 12 ? "p." + NBSP + "m." : "a." + NBSP + "m.";
+    h = h % 12;
+    if (h === 0) { h = 12; }
+    return h + ":" + two(d.getMinutes()) + NBSP + suffix;
+  }
+
+  // Muestra el momento real del corte en la zona horaria del dispositivo.
+  function expiryOf(a) {
+    var ts = Number(a.exp_ts);
+    if (isFinite(ts) && ts > 0) {
+      var d = new Date(ts * 1000);
+      return { date: dayText(d), time: clockText(d) };
+    }
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(a.exp || ""));
+    if (m) { return { date: dayText(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))), time: "" }; }
+    return { date: String(a.exp || "Sin fecha"), time: "" };
+  }
+
+  function leftText(a) {
+    if (a.expired) { return "Esta cuenta ya no funciona."; }
+    var n = Number(a.days_left);
+    if (n >= 2) { return "Faltan " + n + " días"; }
+    if (n === 1) { return "Falta 1 día"; }
+    return "Queda menos de un día";
+  }
+
+  /* ---------- red ---------- */
+
+  function api(method, path, body) {
+    var opts = { method: method, credentials: "same-origin", cache: "no-store", headers: {} };
+    var timer = 0;
+    if (typeof AbortController === "function") {
+      var ctl = new AbortController();
+      opts.signal = ctl.signal;
+      timer = setTimeout(function () { ctl.abort(); }, 15000);
+    }
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(function (r) {
+      return r.text().then(function (t) {
+        var data = {};
+        try { data = JSON.parse(t) || {}; } catch (e) { data = {}; }
+        return { status: r.status, data: data };
+      });
+    }).catch(function () {
+      return { status: 0, data: { ok: false, error: "network" } };
+    }).then(function (res) {
+      if (timer) { clearTimeout(timer); }
+      return res;
+    });
+  }
+
+  function waitText(s) {
+    s = Math.max(1, Math.ceil(Number(s) || 30));
+    if (s < 60) { return "en " + s + (s === 1 ? " segundo" : " segundos"); }
+    var m = Math.ceil(s / 60);
+    return "en " + m + (m === 1 ? " minuto" : " minutos");
+  }
+
+  function errorText(res) {
+    var d = res.data || {};
+    if (res.status === 0) { return "No se pudo conectar con el servidor. Revisa tu conexión e inténtalo de nuevo."; }
+    if (d.error === "rate") { return "Demasiados intentos. Vuelve a intentarlo " + waitText(d.retry) + "."; }
+    if (d.error === "bad_days") { return "Elige una duración de 1 a " + cfg.max_days + " días."; }
+    if (typeof d.message === "string" && d.message) { return d.message; }
+    return "Algo salió mal. Inténtalo de nuevo.";
+  }
+
+  /* ---------- servidores ---------- */
+
+  function cleanServers(list) {
+    var out = [];
+    if (!Array.isArray(list)) { return out; }
+    for (var i = 0; i < list.length && out.length < 30; i++) {
+      var s = list[i];
+      if (s && typeof s.id === "string" && typeof s.name === "string" && s.id && s.name) {
+        out.push({ id: s.id, name: s.name, online: s.online !== false });
+      }
+    }
+    return out;
+  }
+
+  function multi() { return cfg.servers.length >= 2; }
+
+  function selectedServer() {
+    var r = document.querySelector("#server-list input[name=server]:checked");
+    return r ? r.value : "";
+  }
+
+  function serverLabel(id) {
+    for (var i = 0; i < cfg.servers.length; i++) {
+      if (cfg.servers[i].id === id) { return cfg.servers[i].name; }
+    }
+    return "";
+  }
+
+  // Dibuja la lista de servidores (solo si hay dos o más). Conserva la elección si sigue disponible.
+  function buildServers(keep) {
+    var box = $("server-list");
+    box.textContent = "";
+    show($("servers-block"), multi());
+    if (!multi()) { return; }
+    var pick = "";
+    var i;
+    for (i = 0; i < cfg.servers.length; i++) {
+      if (cfg.servers[i].id === keep && cfg.servers[i].online) { pick = keep; }
+    }
+    if (!pick) {
+      for (i = 0; i < cfg.servers.length; i++) {
+        if (cfg.servers[i].online) { pick = cfg.servers[i].id; break; }
+      }
+    }
+    for (i = 0; i < cfg.servers.length; i++) {
+      var sv = cfg.servers[i];
+      var label = document.createElement("label");
+      label.className = sv.online ? "server" : "server is-off";
+      var input = document.createElement("input");
+      input.type = "radio";
+      input.name = "server";
+      input.className = "server-input";
+      input.value = sv.id;
+      input.disabled = !sv.online;
+      input.defaultChecked = input.checked = (sv.id === pick);
+      input.addEventListener("change", function () { if (!state.account) { paintPass(false); } });
+      var face = document.createElement("span");
+      face.className = "server-box";
+      var nm = document.createElement("span");
+      nm.className = "server-name";
+      nm.textContent = sv.name;
+      var st = document.createElement("span");
+      st.className = "server-state";
+      st.textContent = sv.online ? "En línea" : "Sin conexión";
+      face.appendChild(nm);
+      face.appendChild(st);
+      label.appendChild(input);
+      label.appendChild(face);
+      box.appendChild(label);
+    }
+  }
+
+  function reloadServers() {
+    api("GET", "/api/config").then(function (res) {
+      if (res.status === 200 && res.data && res.data.ok) {
+        cfg.servers = cleanServers(res.data.servers);
+        buildServers(selectedServer());
+        if (!state.account) { paintPass(false); }
+      }
+    });
+  }
+
+  /* ---------- pintar el pase ---------- */
+
+  function buildGauge() {
+    var g = $("gauge");
+    for (var i = 0; i < TICKS; i++) {
+      var t = document.createElement("i");
+      t.style.setProperty("--i", String(i));
+      g.appendChild(t);
+      ticks.push(t);
+    }
+  }
+
+  function setGauge(n) {
+    for (var i = 0; i < TICKS; i++) { ticks[i].classList.toggle("on", i < n); }
+  }
+
+  function setMask(node, srText) {
+    node.textContent = "";
+    var m = document.createElement("span");
+    m.setAttribute("aria-hidden", "true");
+    m.textContent = MASK;
+    var s = document.createElement("span");
+    s.className = "sr-only";
+    s.textContent = srText;
+    node.appendChild(m);
+    node.appendChild(s);
+  }
+
+  function paintSecret() {
+    var a = state.account;
+    var vp = $("v-pass");
+    if (a && state.revealed) {
+      vp.textContent = a.pass;
+      $("b-reveal").textContent = "Ocultar";
+    } else {
+      setMask(vp, a ? "Contraseña oculta" : "Se genera al crear la cuenta");
+      $("b-reveal").textContent = "Ver";
+    }
+  }
+
+  function paintPass(fresh) {
+    var a = state.account;
+    var pass = $("pass");
+    pass.classList.toggle("is-empty", !a);
+    pass.classList.toggle("is-expired", !!(a && a.expired));
+    pass.classList.remove("is-fresh");
+    show($("b-copy-user"), !!a);
+    show($("b-copy-pass"), !!a);
+    show($("b-reveal"), !!a);
+
+    var time = $("s-time");
+    var fs = $("f-server");
+    if (!a) {
+      var dd = Number(cfg.default_days) || 30;
+      show(fs, multi());
+      $("v-server").textContent = serverLabel(selectedServer());
+      $("v-user").textContent = "se crea al instante";
+      $("s-label").textContent = "Duración";
+      $("s-date").textContent = dd + (dd === 1 ? " día" : " días");
+      time.textContent = "";
+      show(time, false);
+      $("s-left").textContent = "Empieza a contar cuando la creas";
+      setGauge(Math.min(TICKS, dd));
+      paintSecret();
+      return;
+    }
+
+    var when = expiryOf(a);
+    show(fs, multi() && !!a.server);
+    $("v-server").textContent = a.server || "";
+    $("v-user").textContent = a.user;
+    $("s-label").textContent = a.expired ? "Venció" : "Vence";
+    $("s-date").textContent = when.date;
+    time.textContent = when.time ? "a las " + when.time : "";
+    show(time, !!when.time);
+    $("s-left").textContent = leftText(a);
+    setGauge(a.expired ? 0 : Math.max(1, Math.min(TICKS, Number(a.days_left) || 0)));
+    paintSecret();
+
+    if (fresh) {
+      void pass.offsetWidth;
+      pass.classList.add("is-fresh");
+    }
+  }
+
+  function render(o) {
+    var a = state.account;
+    show($("offline"), false);
+    show($("pass"), true);
+    show($("guest"), !a);
+    show($("tools"), !!a);
+    show($("btn-logout"), !!a);
+    paintPass(!!(o && o.fresh));
+    var n = $("notice");
+    n.textContent = a ? state.notice : "";
+    show(n, !!(a && state.notice));
+  }
+
+  function offline(text) {
+    show($("pass"), false);
+    show($("guest"), false);
+    show($("tools"), false);
+    show($("btn-logout"), false);
+    $("offline-msg").textContent = text;
+    show($("offline"), true);
+  }
+
+  function applyConfig(c) {
+    if (typeof c.site === "string" && c.site) { cfg.site = c.site; }
+    cfg.needs_code = !!c.needs_code;
+    cfg.allow_choose = !!c.allow_choose;
+    cfg.default_days = Number(c.default_days) || 30;
+    cfg.default_limit = Number(c.default_limit) || 1;
+    cfg.max_days = Number(c.max_days) || 3650;
+    cfg.servers = cleanServers(c.servers);
+    buildServers(selectedServer());
+
+    $("brand").textContent = cfg.site;
+    document.title = cfg.site;
+    show($("code-block"), cfg.needs_code);
+    show($("choose-block"), cfg.allow_choose);
+    $("opts-sum").textContent = cfg.allow_choose ? "Elegir usuario, contraseña y duración" : "Elegir usuario y contraseña";
+    var days = $("in-days");
+    days.max = String(cfg.max_days);
+    days.placeholder = String(cfg.default_days);
+    $("h-days").textContent = "De 1 a " + cfg.max_days + ". Vacío: " + cfg.default_days + ".";
+    $("in-limit").placeholder = String(cfg.default_limit);
+    $("h-limit").textContent = "A la vez, de 1 a 999. Vacío: " + cfg.default_limit + ".";
+  }
+
+  /* ---------- mensajes y estados ---------- */
+
+  function showMsg(node, text) {
+    node.textContent = text || "";
+    node.hidden = !text;
+  }
+
+  function markInvalid(input) {
+    var det = input.closest ? input.closest("details") : null;
+    if (det) { det.open = true; }
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+  }
+
+  function clearInvalid(form) {
+    var list = form.querySelectorAll("[aria-invalid]");
+    for (var i = 0; i < list.length; i++) { list[i].removeAttribute("aria-invalid"); }
+  }
+
+  function failLocal(msgNode, text, fieldId) {
+    showMsg(msgNode, text);
+    if (fieldId) { markInvalid($(fieldId)); }
+  }
+
+  function failForm(res, msgNode, fields) {
+    showMsg(msgNode, errorText(res));
+    var id = fields && res.data ? fields[res.data.error] : "";
+    if (id) { markInvalid($(id)); }
+  }
+
+  function busy(btn, on, text) {
+    state.busy = on;
+    if (on) {
+      btn.setAttribute("data-label", btn.textContent);
+      btn.textContent = text;
+      btn.disabled = true;
+      btn.setAttribute("aria-busy", "true");
+    } else {
+      btn.textContent = btn.getAttribute("data-label") || btn.textContent;
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+    }
+  }
+
+  function toast(text) {
+    var t = $("toast");
+    t.textContent = text;
+    t.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove("show"); }, 4500);
+  }
+
+  function announce(text) {
+    var live = $("live");
+    live.textContent = "";
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(function () { live.textContent = text; }, 40);
+  }
+
+  function flash(btn, text) {
+    if (!btn.getAttribute("data-label")) { btn.setAttribute("data-label", btn.textContent); }
+    btn.textContent = text;
+    clearTimeout(btn._t);
+    btn._t = setTimeout(function () { btn.textContent = btn.getAttribute("data-label"); }, 1600);
+  }
+
+  function toTop() {
+    try { window.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" }); }
+    catch (e) { window.scrollTo(0, 0); }
+  }
+
+  /* ---------- copiar ---------- */
+
+  function legacyCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.className = "clip";
+    document.body.appendChild(ta);
+    ta.select();
+    try { ta.setSelectionRange(0, text.length); } catch (e) { /* nada */ }
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return legacyCopy(text); });
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+
+  function wireCopy(btnId, getText, what) {
+    var btn = $(btnId);
+    btn.addEventListener("click", function () {
+      var text = getText();
+      if (!text) { return; }
+      copyText(text).then(function (ok) {
+        if (ok) {
+          flash(btn, "Copiado");
+          announce(what + " copiado");
+        } else {
+          flash(btn, "No se pudo");
+          announce("No se pudo copiar. Toca el texto para seleccionarlo y cópialo a mano.");
+        }
+      });
+    });
+  }
+
+  /* ---------- contraseña al azar ---------- */
+
+  function randomPassword(n) {
+    var out = "";
+    var len = ALPHABET.length;
+    var limit = 256 - (256 % len);
+    var rng = window.crypto || window.msCrypto;
+    while (out.length < n) {
+      var buf = new Uint8Array(n * 2);
+      if (rng && rng.getRandomValues) {
+        rng.getRandomValues(buf);
+      } else {
+        for (var i = 0; i < buf.length; i++) { buf[i] = Math.floor(Math.random() * 256); }
+      }
+      for (var j = 0; j < buf.length && out.length < n; j++) {
+        if (buf[j] < limit) { out += ALPHABET.charAt(buf[j] % len); }
+      }
+    }
+    return out;
+  }
+
+  /* ---------- sesión ---------- */
+
+  function onSession(account, o) {
+    o = o || {};
+    state.account = account;
+    state.revealed = !!o.revealed;
+    state.notice = o.notice || "";
+    state.loadedAt = Date.now();
+    render({ fresh: true });
+    if (!o.quiet) {
+      toTop();
+      try { $("pass").focus({ preventScroll: true }); } catch (e) { $("pass").focus(); }
+    }
+  }
+
+  function sessionLost(text) {
+    state.account = null;
+    state.revealed = false;
+    state.notice = "";
+    selectTab("login", false);
+    render();
+    showMsg($("msg-login"), text || "Tu sesión terminó. Ingresa otra vez.");
+  }
+
+  function afterChange(account, message) {
+    state.account = account;
+    state.loadedAt = Date.now();
+    paintPass(false);
+    toast(message);
+    announce(message);
+    var r = $("pass").getBoundingClientRect();
+    if (r.top < 0) { toTop(); }
+  }
+
+  function refresh() {
+    api("GET", "/api/me").then(function (res) {
+      if (res.status === 200 && res.data.ok) {
+        state.account = res.data.account;
+        state.loadedAt = Date.now();
+        paintPass(false);
+      } else if (res.status === 401) {
+        sessionLost("Tu sesión terminó. Ingresa otra vez.");
+      }
+    });
+  }
+
+  /* ---------- pestañas ---------- */
+
+  var tabs = [$("tab-create"), $("tab-login")];
+
+  function selectTab(name, focus) {
+    for (var i = 0; i < tabs.length; i++) {
+      var t = tabs[i];
+      var on = t.id === "tab-" + name;
+      t.setAttribute("aria-selected", on ? "true" : "false");
+      t.tabIndex = on ? 0 : -1;
+      $(t.getAttribute("aria-controls")).hidden = !on;
+      if (on && focus) { t.focus(); }
+    }
+  }
+
+  function wireTab(t, i) {
+    t.addEventListener("click", function () { selectTab(t.id.slice(4), false); });
+    t.addEventListener("keydown", function (e) {
+      var k = e.key;
+      var j = -1;
+      if (k === "ArrowRight" || k === "ArrowDown") { j = (i + 1) % tabs.length; }
+      else if (k === "ArrowLeft" || k === "ArrowUp") { j = (i + tabs.length - 1) % tabs.length; }
+      else if (k === "Home") { j = 0; }
+      else if (k === "End") { j = tabs.length - 1; }
+      if (j >= 0) {
+        e.preventDefault();
+        selectTab(tabs[j].id.slice(4), true);
+      }
+    });
+  }
+
+  /* ---------- formularios ---------- */
+
+  function wireCreate() {
+    var form = $("form-create");
+    var btn = $("btn-create");
+    var msg = $("msg-create");
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (state.busy) { return; }
+      showMsg(msg, "");
+      clearInvalid(form);
+      var body = {};
+
+      if (cfg.needs_code) {
+        var code = $("in-code").value.trim();
+        if (!code) { return failLocal(msg, "Escribe el código de acceso.", "in-code"); }
+        body.code = code;
+      }
+      if (multi()) {
+        var sv = selectedServer();
+        if (!sv) { return failLocal(msg, "Elige un servidor.", ""); }
+        body.server = sv;
+      }
+      var user = $("in-user").value.trim();
+      if (user) { body.user = user; }
+      var pw = $("in-pass").value;
+      if (pw) { body.pass = pw; }
+
+      if (cfg.allow_choose) {
+        var d = $("in-days").value.trim();
+        if (d) {
+          var nd = Number(d);
+          if (!isFinite(nd) || nd < 1 || nd > cfg.max_days || Math.floor(nd) !== nd) {
+            return failLocal(msg, "Elige una duración de 1 a " + cfg.max_days + " días.", "in-days");
+          }
+          body.days = nd;
+        }
+        var l = $("in-limit").value.trim();
+        if (l) {
+          var nl = Number(l);
+          if (!isFinite(nl) || nl < 1 || nl > 999 || Math.floor(nl) !== nl) {
+            return failLocal(msg, "Elige de 1 a 999 conexiones.", "in-limit");
+          }
+          body.limit = nl;
+        }
+      }
+
+      busy(btn, true, "Creando…");
+      api("POST", "/api/create", body).then(function (res) {
+        busy(btn, false);
+        if (res.data && res.data.ok) {
+          form.reset();
+          $("opts").open = false;
+          onSession(res.data.account, { revealed: true, notice: NOTICE_NEW });
+          return;
+        }
+        failForm(res, msg, { bad_user: "in-user", exists: "in-user", bad_pass: "in-pass", bad_days: "in-days", bad_limit: "in-limit", code: "in-code" });
+        var err = res.data && res.data.error;
+        if (err === "node_offline" || err === "node_timeout" || err === "bad_server") {
+          if (multi() && err !== "bad_server") { msg.textContent += " Prueba con otro servidor."; }
+          reloadServers();
+        }
+      });
+    });
+  }
+
+  function wireLogin() {
+    var form = $("form-login");
+    var btn = $("btn-login");
+    var msg = $("msg-login");
+    var passIn = $("in-login-pass");
+    var toggle = $("b-login-reveal");
+
+    toggle.addEventListener("click", function () {
+      var hidden = passIn.type === "password";
+      passIn.type = hidden ? "text" : "password";
+      toggle.textContent = hidden ? "Ocultar" : "Ver";
+    });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (state.busy) { return; }
+      showMsg(msg, "");
+      clearInvalid(form);
+      var user = $("in-login-user").value.trim();
+      var pw = passIn.value;
+      if (!user) { return failLocal(msg, "Escribe tu usuario.", "in-login-user"); }
+      if (!pw) { return failLocal(msg, "Escribe tu contraseña.", "in-login-pass"); }
+
+      busy(btn, true, "Ingresando…");
+      api("POST", "/api/login", { user: user, pass: pw }).then(function (res) {
+        busy(btn, false);
+        if (res.data && res.data.ok) {
+          form.reset();
+          passIn.type = "password";
+          toggle.textContent = "Ver";
+          onSession(res.data.account, { revealed: false });
+          return;
+        }
+        showMsg(msg, errorText(res));
+        if (res.data && res.data.error === "bad_login") { markInvalid(passIn); passIn.select(); }
+      });
+    });
+  }
+
+  function wireUserForm() {
+    var form = $("form-user");
+    var btn = $("btn-user");
+    var msg = $("msg-user");
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (state.busy || !state.account) { return; }
+      showMsg(msg, "");
+      clearInvalid(form);
+      var v = $("new-user").value.trim();
+      if (!v) { return failLocal(msg, "Escribe el nuevo usuario.", "new-user"); }
+      if (v.toLowerCase() === state.account.user) { return failLocal(msg, "Ese ya es tu usuario.", "new-user"); }
+
+      busy(btn, true, "Guardando…");
+      api("POST", "/api/username", { new_user: v }).then(function (res) {
+        busy(btn, false);
+        if (res.data && res.data.ok) {
+          form.reset();
+          afterChange(res.data.account, "Usuario cambiado. Actualízalo también en tu app.");
+        } else if (res.status === 401) {
+          sessionLost();
+        } else {
+          failForm(res, msg, { bad_user: "new-user", exists: "new-user", same: "new-user" });
+        }
+      });
+    });
+  }
+
+  function wirePassForm() {
+    var form = $("form-pass");
+    var btn = $("btn-pass");
+    var msg = $("msg-pass");
+    var input = $("new-pass");
+
+    $("btn-gen").addEventListener("click", function () {
+      input.value = randomPassword(10);
+      input.removeAttribute("aria-invalid");
+      showMsg(msg, "");
+      input.focus();
+      announce("Contraseña generada: " + input.value.split("").join(" "));
+    });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (state.busy || !state.account) { return; }
+      showMsg(msg, "");
+      clearInvalid(form);
+      var v = input.value;
+      if (!v) { return failLocal(msg, "Escribe la nueva contraseña o toca Generar.", "new-pass"); }
+
+      busy(btn, true, "Guardando…");
+      api("POST", "/api/password", { new_pass: v }).then(function (res) {
+        busy(btn, false);
+        if (res.data && res.data.ok) {
+          form.reset();
+          afterChange(res.data.account, "Contraseña cambiada. Actualízala también en tu app.");
+        } else if (res.status === 401) {
+          sessionLost();
+        } else {
+          failForm(res, msg, { bad_pass: "new-pass" });
+        }
+      });
+    });
+  }
+
+  function wireLogout() {
+    $("btn-logout").addEventListener("click", function () {
+      api("POST", "/api/logout", {}).then(function (res) {
+        if (!(res.data && res.data.ok)) {
+          toast("No se pudo cerrar la sesión. Inténtalo de nuevo.");
+          return;
+        }
+        state.account = null;
+        state.revealed = false;
+        state.notice = "";
+        selectTab("login", false);
+        render();
+        showMsg($("msg-login"), "");
+        $("tab-login").focus();
+        toast("Sesión cerrada");
+      });
+    });
+  }
+
+  /* ---------- arranque ---------- */
+
+  function boot() {
+    show($("offline"), false);
+    Promise.all([api("GET", "/api/config"), api("GET", "/api/me")]).then(function (r) {
+      var c = r[0];
+      var me = r[1];
+      if (c.status !== 200 || !c.data || !c.data.ok) { return offline(errorText(c)); }
+      applyConfig(c.data);
+      if (me.status === 200 && me.data && me.data.ok) { return onSession(me.data.account, { quiet: true }); }
+      if (me.status === 401) { return render(); }
+      offline(errorText(me));
+    });
+  }
+
+  function init() {
+    buildGauge();
+    for (var i = 0; i < tabs.length; i++) { wireTab(tabs[i], i); }
+
+    var inputs = document.querySelectorAll(".input");
+    for (var k = 0; k < inputs.length; k++) {
+      inputs[k].addEventListener("input", function () { this.removeAttribute("aria-invalid"); });
+    }
+
+    $("b-reveal").addEventListener("click", function () {
+      state.revealed = !state.revealed;
+      paintSecret();
+    });
+    wireCopy("b-copy-user", function () { return state.account && state.account.user; }, "Usuario");
+    wireCopy("b-copy-pass", function () { return state.account && state.account.pass; }, "Contraseña");
+
+    wireCreate();
+    wireLogin();
+    wireUserForm();
+    wirePassForm();
+    wireLogout();
+    $("btn-retry").addEventListener("click", boot);
+
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible" && state.account && Date.now() - state.loadedAt > 60000) { refresh(); }
+    });
+
+    boot();
+  }
+
+  init();
+})();
+__VPSWEB_FILE_APP_JS__
+  web_put "$WEB_OPT/static/favicon.svg" 644 root:root <<'__VPSWEB_FILE_FAVICON__' || return 1
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Cuenta VPN">
+  <rect width="64" height="64" rx="14" fill="#123A5C"/>
+  <path d="M18 12h28a6 6 0 0 1 6 6v28a6 6 0 0 1-6 6H18a6 6 0 0 1-6-6V18a6 6 0 0 1 6-6z" fill="#F4F8FB"/>
+  <path d="M12 38h40v8a6 6 0 0 1-6 6H18a6 6 0 0 1-6-6z" fill="#FF8A1F"/>
+  <circle cx="12" cy="38" r="4.5" fill="#123A5C"/>
+  <circle cx="52" cy="38" r="4.5" fill="#123A5C"/>
+  <rect x="19" y="20" width="18" height="4" rx="2" fill="#123A5C"/>
+  <rect x="19" y="28" width="26" height="4" rx="2" fill="#123A5C" opacity=".35"/>
+</svg>
+__VPSWEB_FILE_FAVICON__
+  web_put "$WEB_OPT/static/fonts/LICENSE-B612.txt" 644 root:root <<'__VPSWEB_FILE_LICENSE__' || return 1
+Copyright 2012 The B612 Project Authors (https://github.com/polarsys/b612) B612-Italic.ttf: Copyright 2012 The B612 Project Authors (https://github.com/polarsys/b612) B612-Bold.ttf: Copyright 2012 The B612 Project Authors (https://github.com/polarsys/b612) B612-BoldItalic.ttf: Copyright 2012 The B612 Project Authors (https://github.com/polarsys/b612)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+__VPSWEB_FILE_LICENSE__
+  web_b64put "$WEB_OPT/static/fonts/b612-400.woff2" 644 root:root <<'__VPSWEB_FILE_FONT1__' || return 1
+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
+i43ggLngHUK4fkIdAA==
+__VPSWEB_FILE_FONT1__
+  web_b64put "$WEB_OPT/static/fonts/b612-700.woff2" 644 root:root <<'__VPSWEB_FILE_FONT2__' || return 1
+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
+NDOrK0tsO/A/ekofM/va+TGkHwA=
+__VPSWEB_FILE_FONT2__
+  web_b64put "$WEB_OPT/static/fonts/b612-mono-400.woff2" 644 root:root <<'__VPSWEB_FILE_FONT3__' || return 1
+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
+O4OB/02E7UEXAA==
+__VPSWEB_FILE_FONT3__
+  web_b64put "$WEB_OPT/static/fonts/b612-mono-700.woff2" 644 root:root <<'__VPSWEB_FILE_FONT4__' || return 1
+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
+AAAA
+__VPSWEB_FILE_FONT4__
+  "$WEB_PY" -I -m py_compile "$WEB_OPT/server.py" 2>/dev/null ||
+    { err "El programa de la pagina no compila con este Python."; return 1; }
+  rm -rf "$WEB_OPT/__pycache__"
+  return 0
+}
+
+web_write_node_files() {
+  web_emit_node_py | web_put "$WEB_OPT/node.py" 755 root:root || return 1
+  sed -i "1s|^#!.*|#!$WEB_PY|" "$WEB_OPT/node.py"
+  web_write_helper || return 1
+  "$WEB_PY" -I -m py_compile "$WEB_OPT/node.py" 2>/dev/null ||
+    { err "El programa de la conexion no compila con este Python."; return 1; }
+  rm -rf "$WEB_OPT/__pycache__"
+  return 0
+}
+
+web_make_cert() {   # certificado propio de la pagina (10 anos): la huella que va en los codigos
+  local host=''
+  [[ -s $WEB_ETC/tls/cert.pem && -s $WEB_ETC/tls/key.pem ]] && return 0
+  { IFS= read -r host < "$DOMAIN_F"; } 2>/dev/null
+  host=${host//[^A-Za-z0-9.-]/}
+  [[ -n $host ]] || host=vpsweb
+  openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 -subj "/CN=$host" \
+    -keyout "$WEB_ETC/tls/key.pem" -out "$WEB_ETC/tls/cert.pem" >/dev/null 2>&1 ||
+    { err "No pude crear el certificado propio con openssl."; return 1; }
+  chown "root:$WEB_USER" "$WEB_ETC/tls/key.pem" "$WEB_ETC/tls/cert.pem"
+  chmod 640 "$WEB_ETC/tls/key.pem"
+  chmod 644 "$WEB_ETC/tls/cert.pem"
+  return 0
+}
+
+web_write_sudoers() {   # la pagina puede ejecutar SOLO el ayudante, sin argumentos y sin contrasena
+  local tmp
+  tmp=$(mktemp) || { err "No pude crear un archivo temporal"; return 1; }
+  cat > "$tmp" <<'__VPSWEB_FILE_SUDOERS__'
+# VPS WEB: la pagina puede ejecutar SOLO el ayudante, sin argumentos y sin contrasena.
+Defaults:vpsweb !requiretty
+vpsweb ALL=(root) NOPASSWD: /usr/local/bin/vps-webctl ""
+__VPSWEB_FILE_SUDOERS__
+  if ! visudo -cf "$tmp" >/dev/null 2>&1; then
+    rm -f "$tmp"; err "El permiso de sudo no paso la revision de visudo; no se instalo."; return 1
+  fi
+  mkdir -p /etc/sudoers.d
+  install -m 440 -o root -g root "$tmp" "$WEB_SUDOERS" || { rm -f "$tmp"; err "No pude instalar $WEB_SUDOERS"; return 1; }
+  rm -f "$tmp"
+  return 0
+}
+
+web_write_unit() {   # central | node
+  local sdv pre=''
+  if [[ $1 == central ]]; then
+    sdv=$(systemctl --version 2>/dev/null | sed -n '1s/^systemd \([0-9][0-9]*\).*/\1/p')
+    if (( ${sdv:-0} >= 231 )); then
+      pre="ExecStartPre=+$WEB_FWTOOL"
+    else
+      pre="PermissionsStartOnly=true
+ExecStartPre=$WEB_FWTOOL"
+    fi
+    # No se usan NoNewPrivileges ni ProtectSystem: impedirian que el ayudante funcione con sudo.
+    web_put "$WEB_UNIT" 644 root:root <<EOF
+[Unit]
+Description=VPS WEB - pagina de cuentas del VPS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$WEB_USER
+Group=$WEB_USER
+$pre
+ExecStart=$WEB_PY $WEB_OPT/server.py
+Restart=always
+RestartSec=3
+UMask=0077
+LimitNOFILE=8192
+PrivateTmp=true
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  else
+    web_put "$WEB_NODE_UNIT" 644 root:root <<EOF
+[Unit]
+Description=VPS WEB - conexion de esta VPS con la pagina de cuentas
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$WEB_USER
+Group=$WEB_USER
+ExecStart=$WEB_PY $WEB_OPT/node.py run
+Restart=always
+RestartSec=5
+UMask=0077
+LimitNOFILE=1024
+PrivateTmp=true
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  fi
+}
+
+web_stamp() {   # role  ->  deja escritos el tipo de instalacion y la version de los archivos
+  printf '%s\n' "$1" | web_put "$WEB_ETC/role" 640 "root:$WEB_USER" || return 1
+  printf '%s\n' "$WEB_V" | web_put "$WEB_ETC/.v" 640 "root:$WEB_USER"
+}
+
+# ---- Pruebas ---------------------------------------------------------------------------------
+web_http_ok() {   # PUERTO  ->  0 si la pagina contesta
+  web_py || return 1
+  "$WEB_PY" - "$1" <<'PYEOF' >/dev/null 2>&1
+import sys, urllib.request
+sys.exit(0 if urllib.request.urlopen("http://127.0.0.1:%s/healthz" % sys.argv[1], timeout=3).read().strip() == b"ok" else 1)
+PYEOF
+}
+
+web_wait_http() {   # PUERTO  ->  espera hasta 20 s a que la pagina conteste
+  local i
+  for i in {1..20}; do
+    web_http_ok "$1" && return 0
+    sleep 1
+  done
+  return 1
+}
+
+web_sudo_test() {   # 0 si el usuario de la pagina puede llamar al ayudante con sudo
+  local out
+  out=$(printf '{"op":"info","user":"zz_instalacion"}' | su -s /bin/sh -c "sudo -n $WEB_HELPER" "$WEB_USER" 2>&1)
+  case $out in *'"error"'*) return 0 ;; esac
+  printf '%s\n' "$out" | head -n 5 >&2
+  return 1
+}
+
+web_chain_test() {   # PUERTO  ->  pide entrar con un usuario que no existe: debe contestar "usuario o contrasena incorrectos"
+  web_py || return 1
+  "$WEB_PY" - "$1" <<'PYEOF'
+import json, sys, urllib.request, urllib.error
+req = urllib.request.Request("http://127.0.0.1:%s/api/login" % sys.argv[1],
+                             data=json.dumps({"user": "zz_instalacion", "pass": "x1234"}).encode(),
+                             headers={"Content-Type": "application/json"})
+try:
+    urllib.request.urlopen(req, timeout=20)
+    sys.exit(2)
+except urllib.error.HTTPError as e:
+    body = e.read().decode("utf-8", "replace")
+    sys.exit(0 if (e.code == 401 and "bad_login" in body) else 1)
+except Exception:
+    sys.exit(1)
+PYEOF
+}
+
+web_port_valid() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1024 && 10#$1 <= 65535 )); }
+
+web_port_busy() {   # 0 si algun programa ya usa ese puerto
+  web_py || return 1
+  "$WEB_PY" - "$1" <<'PYEOF'
+import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("0.0.0.0", int(sys.argv[1])))
+except OSError:
+    sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+
+web_port_check() {   # PUERTO  ->  0 si se puede usar (si no, dice por que)
+  local p=$1 k
+  if [[ $p == "${SSH_PORT:-22}" ]]; then err "El puerto $p es el de SSH."; return 1; fi
+  for k in "${PORT_KEYS[@]}"; do
+    if [[ $(pget "$k") == "$p" ]]; then err "El puerto $p ya esta asignado a un protocolo del panel ($k)."; return 1; fi
+  done
+  if [[ $(web_role) == central && $(web_conf_get PORT) == "$p" ]] && systemctl is-active --quiet vpsweb 2>/dev/null; then
+    return 0                                  # es el puerto de la propia pagina: se reinicia mas abajo
+  fi
+  if web_port_busy "$p"; then err "El puerto $p ya lo usa otro programa. Elige otro."; return 1; fi
+  return 0
+}
+
+web_urls() {   # PUERTO  ->  direcciones para abrir la pagina
+  local port=$1 ip='' dom='' FW=10
+  ip=$(public_ip) || ip=''
+  { IFS= read -r dom < "$DOMAIN_F"; } 2>/dev/null
+  dom=${dom//[^A-Za-z0-9._-]/}
+  echo
+  info "Abre la pagina en cualquiera de estas direcciones:"
+  if [[ -n $ip ]]; then
+    field "HTTP"  "http://$ip:$port"  "$PNK"
+    field "HTTPS" "https://$ip:$port" "$PNK"
+  fi
+  if [[ -n $dom ]]; then field "DOMINIO" "https://$dom:$port" "$PNK"; fi
+  info "Con la IP, HTTPS usa un certificado propio: el navegador avisara; acepta la excepcion."
+  return 0
+}
+
+# ---- Instalar la pagina en esta VPS ----------------------------------------------------------------
+web_setup_central() {   # PUERTO  (corre dentro de "run": todo lo que escribe va al registro)
+  web_make_user && web_make_dirs central && web_write_conf "$1" && web_write_central_files &&
+    web_make_cert && web_write_sudoers && web_write_unit central || return 1
+  systemctl daemon-reload || { err "systemctl daemon-reload fallo."; return 1; }
+  systemctl enable vpsweb >/dev/null 2>&1
+  web_stamp central || return 1
+  if ! systemctl restart vpsweb; then
+    journalctl -u vpsweb -n 20 --no-pager 2>/dev/null >&2
+    err "El servicio no arranco."
+    return 1
+  fi
+  return 0
+}
+
+web_install_central() {
+  local role port cur was=0
+  role=$(web_role)
+  if [[ $role == node ]]; then
+    err "Esta VPS esta conectada a otra pagina. Primero desconectala (opcion 7)."
+    return 1
+  fi
+  [[ $role == central ]] && was=1
+  cur=$(web_conf_get PORT); cur=${cur:-$WEB_PORT_DEF}
+  if (( was )); then info "La pagina ya esta instalada: se actualiza y se conservan sus datos."; fi
+  info "Con Cloudflare (nube naranja) usa 8443, 2053, 2083, 2087 o 2096."
+  menu_end1
+  rd_def0 "PUERTO DE LA PAGINA [$cur]:" port "$cur" || return 3
+  web_port_valid "$port" || { err "Puerto no valido: $port (usa de 1024 a 65535)."; return 1; }
+  port=$(( 10#$port ))
+  web_deps || return 1
+  web_port_check "$port" || return 1
+  { : >> "$LOG"; } 2>/dev/null                  # el registro del panel debe existir antes de usar "run"
+  run "Instalando la pagina" web_setup_central "$port" || return 1
+  if ! spin "Esperando a la pagina" web_wait_http "$port"; then
+    err "El servicio arranco pero no responde en el puerto $port."
+    journalctl -u vpsweb -n 20 --no-pager 2>/dev/null | gray_lines 12
+    return 1
+  fi
+  ok "La pagina responde en el puerto $port"
+  if web_sudo_test; then ok "La pagina puede hablar con el panel (sudo + ayudante)"
+  else warn "El usuario $WEB_USER no puede llamar al ayudante con sudo (revisa /etc/sudoers y /etc/sudoers.d)."; fi
+  if web_chain_test "$port"; then ok "Prueba completa pagina > ayudante > panel: bien"
+  else warn "La prueba completa fallo. Mira: journalctl -u vpsweb -n 30"; fi
+  echo
+  ok "La pagina esta funcionando."
+  web_urls "$port"
+  if [[ -z $(web_conf_get REG_CODE) ]]; then
+    info "Ahora cualquiera con el enlace puede crear cuentas (REG_CODE en la configuracion pide un codigo)."
+  fi
+  info "Para conectar otra VPS: aqui la opcion 3 (codigo) y en la otra VPS la opcion 2."
+  warn "Si tu proveedor tiene firewall propio, abre el puerto $port (TCP)."
+  return 0
+}
+
+# ---- Conectar esta VPS a una pagina -------------------------------------------------------------
+web_setup_node() {   # corre dentro de "run"
+  web_make_user && web_make_dirs node && web_write_node_files && web_write_sudoers && web_write_unit node
+}
+
+web_connect_err() {   # motivo [detalle] [direccion] [puerto]
+  case $1 in
+    formato)  err "El codigo no tiene el formato correcto. Copialo completo (empieza con VW1.)." ;;
+    copia)    err "El codigo se copio mal (faltan o sobran letras). Copialo otra vez, completo." ;;
+    huella)   err "La pagina mostro un certificado distinto al del codigo."
+              info "Genera un codigo nuevo en la VPS de la pagina y vuelve a intentar." ;;
+    red)      err "No pude comunicarme con la pagina (${3:-?}:${4:-?})."
+              if [[ -n ${2:-} ]]; then info "Detalle: $2"; fi
+              info "Revisa que la pagina este encendida y que su puerto este abierto en el firewall del proveedor." ;;
+    codigo_vencido)
+              err "El codigo ya se uso o vencio (sirve una sola vez)."
+              info "Genera uno nuevo en la VPS de la pagina (opcion 3)." ;;
+    limite)   err "Demasiados intentos seguidos. Espera unos minutos y vuelve a intentar." ;;
+    sin_pagina)
+              err "Esa direccion no acepta VPS conectadas (NODES=0) o no es una pagina de este panel." ;;
+    disco)    err "No pude guardar la conexion en esta VPS${2:+: $2}." ;;
+    *)        err "La pagina rechazo la conexion${2:+ ($2)}." ;;
+  esac
+}
+
+web_connect_node() {
+  local role code='' name out='' k v c='' addr='' port='' ecode='' emsg='' nname='' good=0 chk
+  role=$(web_role)
+  if [[ $role == central ]]; then
+    err "En esta VPS esta instalada la pagina: no puede conectarse a otra."
+    info "Para conectarla a otra pagina, primero desinstala esta (opcion 7)."
+    return 1
+  fi
+  if [[ $role == node ]]; then
+    warn "Esta VPS ya esta conectada a una pagina. Si sigues, esa conexion se reemplaza."
+    menu_end1
+    rd0 "CONTINUAR? (s/N):" c || return 3
+    [[ $c == [sS]* ]] || return 3
+    echo
+  fi
+  info "El codigo se genera en la VPS donde esta la pagina:"
+  info "PREPARACION DEL SISTEMA > PAGINA WEB > CODIGO PARA OTRA VPS"
+  menu_end1
+  rd0 "CODIGO DE CONEXION:" code || return 3
+  code=${code//[[:space:]]/}
+  if ! [[ $code =~ ^VW1\.[A-Za-z0-9_-]{20,400}\.[0-9a-f]{4}$ ]]; then
+    err "Eso no parece un codigo de conexion (empieza con VW1. y es largo). Copialo completo."
+    return 1
+  fi
+  web_deps || return 1
+  chk=$(mktemp) || { err "No pude crear un archivo temporal"; return 1; }
+  web_emit_node_py > "$chk"
+  out=$(printf '%s\n' "$code" | "$WEB_PY" -I "$chk" show - 2>/dev/null)    # el codigo va por la entrada estandar: no se ve en "ps"
+  rm -f "$chk"
+  while IFS='=' read -r k v; do
+    case $k in ADDR) addr=$v ;; PORT) port=$v ;; ERR) ecode=$v ;; esac
+  done <<< "$out"
+  if [[ -n $ecode || -z $addr ]]; then web_connect_err "${ecode:-formato}"; return 1; fi
+  name=$(vps_name)
+  [[ -n $name ]] || name=$(hostname 2>/dev/null)
+  { : >> "$LOG"; } 2>/dev/null
+  run "Preparando esta VPS" web_setup_node || return 1
+  info "Conectando con $addr:$port ..."
+  out=$(printf '%s\n' "$code" | "$WEB_PY" -I "$WEB_OPT/node.py" connect - --name "$name" 2>/dev/null)
+  while IFS='=' read -r k v; do
+    case $k in OK) good=1 ;; NAME) nname=$v ;; ERR) ecode=$v ;; MSG) emsg=$v ;; esac
+  done <<< "$out"
+  if (( ! good )); then
+    web_connect_err "${ecode:-rechazado}" "$emsg" "$addr" "$port"
+    [[ $role == node ]] || web_wipe             # una VPS que no estaba conectada queda limpia
+    return 1
+  fi
+  web_stamp node || { err "No pude guardar el estado de la conexion."; return 1; }
+  systemctl daemon-reload
+  systemctl enable vpsweb-node >/dev/null 2>&1
+  if ! systemctl restart vpsweb-node; then
+    journalctl -u vpsweb-node -n 20 --no-pager 2>/dev/null | gray_lines 12
+    err "El servicio de la conexion no arranco."
+    return 1
+  fi
+  sleep 1
+  if ! systemctl is-active --quiet vpsweb-node; then
+    journalctl -u vpsweb-node -n 20 --no-pager 2>/dev/null | gray_lines 12
+    err "El servicio de la conexion se detuvo."
+    return 1
+  fi
+  echo
+  ok "Esta VPS quedo conectada a la pagina ($addr:$port)."
+  info "En la pagina aparece como: ${nname:-$name}"
+  info "Desde ahora la pagina puede crear cuentas en esta VPS."
+  if [[ $role == node ]]; then info "La conexion anterior sigue en la lista de la pagina: quitala alli (opcion 5)."; fi
+  return 0
+}
+
+# ---- Codigo, servidores y estado -------------------------------------------------------------------
+web_need_central() {
+  [[ $(web_role) == central ]] && return 0
+  err "Primero instala la pagina en esta VPS (opcion 1)."
+  return 1
+}
+
+web_new_code() {
+  local addr='' hours='' out k v code='' exp='' port
+  web_need_central || return 1
+  if [[ $(web_conf_get NODES) == 0 ]]; then
+    err "Esta pagina no acepta VPS conectadas (NODES=0 en /etc/vpsweb/vpsweb.conf)."
+    return 1
+  fi
+  web_py || { err "No encuentro python3."; return 1; }
+  addr=$(public_ip) || addr=''
+  info "El codigo sirve una sola vez, para conectar UNA VPS."
+  if [[ -z $addr ]]; then warn "No pude saber la IP de esta VPS: escribela."; fi
+  menu_end1
+  rd_def0 "DIRECCION DE ESTA VPS [$addr]:" addr "$addr" || return 3
+  if ! [[ $addr =~ ^[A-Za-z0-9.:_-]{1,253}$ ]]; then err "Direccion no valida."; return 1; fi
+  rd_def0 "VALIDEZ DEL CODIGO EN HORAS [24]:" hours 24 || return 3
+  if ! [[ $hours =~ ^[0-9]{1,3}$ ]] || (( 10#$hours < 1 || 10#$hours > 720 )); then
+    err "Horas no validas (de 1 a 720)."; return 1
+  fi
+  out=$(web_admin code --addr "$addr" --hours "$(( 10#$hours ))" 2>&1) || { err "No pude crear el codigo: $out"; return 1; }
+  while IFS='=' read -r k v; do
+    case $k in CODE) code=$v ;; EXP) exp=$v ;; esac
+  done <<< "$out"
+  [[ $code == VW1.* ]] || { err "La pagina no devolvio un codigo valido."; return 1; }
+  port=$(web_conf_get PORT); port=${port:-$WEB_PORT_DEF}
+  echo
+  ok "Codigo de conexion (vale una sola vez; vence el $(date -d "@$exp" '+%d/%m/%Y %H:%M' 2>/dev/null)):"
+  echo
+  printf '%s%s%s\n' "$YEL" "$code" "$RST"
+  echo
+  info "En la otra VPS: panel > PREPARACION DEL SISTEMA > PAGINA WEB >"
+  info "CONECTAR ESTA VPS A UNA PAGINA, y pega el codigo."
+  info "Esa VPS debe poder llegar a $addr:$port."
+  if ! systemctl is-active --quiet vpsweb 2>/dev/null; then warn "El servicio de la pagina esta detenido: systemctl start vpsweb"; fi
+  return 0
+}
+
+declare -a WN_IDS=() WN_NAMES=() WN_ON=() WN_SEEN=()
+web_nodes_load() {   # llena WN_* con las VPS conectadas a esta pagina
+  local out id nm on seen _
+  WN_IDS=(); WN_NAMES=(); WN_ON=(); WN_SEEN=()
+  out=$(web_admin nodes 2>/dev/null) || return 1
+  while IFS='|' read -r id nm on seen _; do
+    [[ -n $id ]] || continue
+    WN_IDS+=("$id"); WN_NAMES+=("$nm"); WN_ON+=("$on"); WN_SEEN+=("$seen")
+  done <<< "$out"
+  return 0
+}
+
+web_nodes_table() {   # tabla de servidores (esta VPS y las conectadas); usa WN_*
+  local i st ln
+  ln=$(web_conf_get LOCAL_NAME); ln=${ln:-Servidor 1}
+  cols "1:${GRY}NOMBRE${RST}" "27:${GRY}ESTADO${RST}" "42:${GRY}VISTO${RST}"
+  line_dash
+  if systemctl is-active --quiet vpsweb 2>/dev/null; then st="${GRN}${MK_ON} en linea${RST}"; else st="${RED}${MK_OFF} detenida${RST}"; fi
+  cols "1:${WHT}${ln:0:24}${RST}" "27:$st" "42:${GRY}esta VPS${RST}"
+  for i in "${!WN_IDS[@]}"; do
+    if [[ ${WN_ON[i]} == 1 ]]; then st="${GRN}${MK_ON} en linea${RST}"; else st="${RED}${MK_OFF} sin conexion${RST}"; fi
+    cols "1:${WHT}${WN_NAMES[i]:0:24}${RST}" "27:$st" "42:${GRY}$(web_ago "${WN_SEEN[i]}")${RST}"
+  done
+  return 0
+}
+
+web_list_nodes() {
+  local out k v cnt=0 nxt=0
+  web_need_central || return 1
+  web_nodes_load || { err "No pude leer la lista de servidores."; return 1; }
+  web_nodes_table
+  line_dash
+  if (( ${#WN_IDS[@]} == 0 )); then info "Todavia no hay otras VPS conectadas. Usa la opcion 3 para conectar una."; fi
+  out=$(web_admin codes 2>/dev/null)
+  while IFS='=' read -r k v; do
+    case $k in COUNT) cnt=$v ;; NEXT_EXP) nxt=$v ;; esac
+  done <<< "$out"
+  if [[ $cnt =~ ^[0-9]+$ ]] && (( cnt > 0 )); then
+    info "Codigos sin usar: $cnt (el primero vence el $(date -d "@$nxt" '+%d/%m/%Y %H:%M' 2>/dev/null))."
+  fi
+  return 0
+}
+
+web_remove_node() {
+  local n='' c='' i
+  web_need_central || return 1
+  web_nodes_load || { err "No pude leer la lista de servidores."; return 1; }
+  if (( ${#WN_IDS[@]} == 0 )); then info "No hay VPS conectadas que quitar."; return 0; fi
+  for i in "${!WN_IDS[@]}"; do
+    item $(( i + 1 )) "${WN_NAMES[i]:0:24}  $([[ ${WN_ON[i]} == 1 ]] && echo '(en linea)' || echo '(sin conexion)')"
+  done
+  info "Las cuentas de esa VPS siguen en ella: solo deja de aparecer en la pagina."
+  menu_end1
+  rd0 "NUMERO DE LA VPS A QUITAR:" n || return 3
+  if ! [[ $n =~ ^[0-9]+$ ]] || (( 10#$n < 1 || 10#$n > ${#WN_IDS[@]} )); then err "Numero no valido."; return 1; fi
+  n=$(( 10#$n - 1 ))
+  rd0 "QUITAR \"${WN_NAMES[n]:0:24}\"? (s/N):" c || return 3
+  [[ $c == [sS]* ]] || return 3
+  if web_admin remove "${WN_IDS[n]}" >/dev/null 2>&1; then
+    ok "\"${WN_NAMES[n]:0:24}\" ya no esta en la pagina."
+    info "Para volver a conectarla, genera un codigo nuevo (opcion 3) y usalo en esa VPS."
+    return 0
+  fi
+  err "No pude quitarla (quiza ya no estaba en la lista)."
+  return 1
+}
+
+declare WN_CONF=0 WN_ADDR='' WN_PORT='' WN_NAME='' WN_STATE='' WN_ERR=''
+web_node_info() {   # lee la conexion de esta VPS y deja WN_* (0 si esta conectada a una pagina)
+  local out k v
+  WN_CONF=0; WN_ADDR=''; WN_PORT=''; WN_NAME=''; WN_STATE=''; WN_ERR=''
+  out=$(web_node status 2>/dev/null) || return 1
+  while IFS='=' read -r k v; do
+    case $k in
+      CONFIGURED) WN_CONF=$v ;; ADDR) WN_ADDR=$v ;; PORT) WN_PORT=$v ;;
+      NAME) WN_NAME=$v ;; STATE) WN_STATE=$v ;; ERR) WN_ERR=$v ;;
+    esac
+  done <<< "$out"
+  [[ $WN_CONF == 1 ]]
+}
+
+web_node_state() {   # texto y color del estado de la conexion (deja WN_TXT y WN_COL)
+  WN_TXT='SIN DATOS'; WN_COL=$YEL
+  if ! systemctl is-active --quiet vpsweb-node 2>/dev/null; then
+    WN_TXT='DETENIDA (systemctl start vpsweb-node)'; WN_COL=$RED; return 0
+  fi
+  case $WN_STATE in
+    ok)      WN_TXT='CONECTADA'; WN_COL=$GRN ;;
+    error)   WN_TXT='SIN CONEXION CON LA PAGINA'; WN_COL=$YEL ;;
+    revoked) WN_TXT='LA PAGINA LA QUITO: CONECTA DE NUEVO'; WN_COL=$RED ;;
+    pin)     WN_TXT='CERTIFICADO DISTINTO: CONECTA DE NUEVO'; WN_COL=$RED ;;
+  esac
+  return 0
+}
+
+web_summary() {   # ROLE  ->  estado de la pagina arriba del menu
+  local FW=11 role=$1 port n on=0 i
+  WN_TXT=''; WN_COL=''
+  case $role in
+    central)
+      port=$(web_conf_get PORT); port=${port:-$WEB_PORT_DEF}
+      if systemctl is-active --quiet vpsweb 2>/dev/null; then field "ESTADO" "PAGINA ACTIVA (puerto $port)" "$GRN"
+      else field "ESTADO" "PAGINA DETENIDA (puerto $port)" "$RED"; fi
+      if web_nodes_load; then
+        n=${#WN_IDS[@]}
+        for i in "${!WN_IDS[@]}"; do [[ ${WN_ON[i]} == 1 ]] && on=$(( on + 1 )); done
+        field "OTRAS VPS" "$n conectadas ($on en linea)"
+      fi ;;
+    node)
+      if web_node_info; then
+        web_node_state
+        field "ESTADO" "$WN_TXT" "$WN_COL"
+        field "PAGINA" "$WN_ADDR:$WN_PORT"
+        field "NOMBRE" "$WN_NAME"
+      else
+        field "ESTADO" "SIN CONEXION GUARDADA: CONECTA DE NUEVO" "$RED"
+      fi ;;
+    *)
+      field "ESTADO" "NO INSTALADA EN ESTA VPS" "$GRY" ;;
+  esac
+  return 0
+}
+
+web_status() {   # DIRECCIONES Y ESTADO
+  local role FW=14 port
+  role=$(web_role)
+  case $role in
+    central)
+      port=$(web_conf_get PORT); port=${port:-$WEB_PORT_DEF}
+      if systemctl is-active --quiet vpsweb 2>/dev/null; then field "SERVICIO" "ACTIVO" "$GRN"
+      else field "SERVICIO" "DETENIDO (systemctl start vpsweb)" "$RED"; fi
+      if web_http_ok "$port"; then field "RESPONDE" "SI (puerto $port)" "$GRN"
+      else field "RESPONDE" "NO (127.0.0.1:$port)" "$RED"; fi
+      if web_sudo_test 2>/dev/null; then field "PERMISO SUDO" "SI" "$GRN"; else field "PERMISO SUDO" "NO" "$RED"; fi
+      if [[ -z $(web_conf_get REG_CODE) ]]; then field "REGISTRO" "ABIERTO (cualquiera con el enlace)"
+      else field "REGISTRO" "CON CODIGO DE ACCESO"; fi
+      field "CUENTAS NUEVAS" "$(web_conf_get DEFAULT_DAYS) dias, $(web_conf_get DEFAULT_LIMIT) conexion(es)"
+      web_urls "$port"
+      info "Configuracion: $WEB_ETC/vpsweb.conf (al cambiarla: systemctl restart vpsweb)" ;;
+    node)
+      if web_node_info; then
+        web_node_state
+        field "CONEXION" "$WN_TXT" "$WN_COL"
+        field "PAGINA" "$WN_ADDR:$WN_PORT"
+        field "NOMBRE" "$WN_NAME"
+        if [[ -n $WN_ERR && $WN_STATE != ok ]]; then info "Detalle: $WN_ERR"; fi
+      else
+        err "Esta VPS no tiene una conexion guardada. Usa la opcion 2 con un codigo nuevo."
+      fi ;;
+    *)
+      info "La pagina no esta instalada ni conectada en esta VPS." ;;
+  esac
+  return 0
+}
+
+# ---- Quitar la pagina ---------------------------------------------------------------------------
+web_wipe() {   # quita todo lo de la pagina (servicios, firewall, archivos y usuario); no toca las cuentas
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now vpsweb vpsweb-node >/dev/null 2>&1
+  fi
+  [[ -x $WEB_FWTOOL ]] && "$WEB_FWTOOL" --remove >/dev/null 2>&1
+  rm -f "$WEB_UNIT" "$WEB_NODE_UNIT" "$WEB_SUDOERS" "$WEB_HELPER" "$WEB_FWTOOL"
+  if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload >/dev/null 2>&1; fi
+  rm -rf "$WEB_OPT" "$WEB_ETC" "$WEB_VAR"
+  if id "$WEB_USER" >/dev/null 2>&1; then userdel "$WEB_USER" >/dev/null 2>&1; fi
+  if getent group "$WEB_USER" >/dev/null 2>&1; then groupdel "$WEB_USER" >/dev/null 2>&1; fi
+  return 0
+}
+
+web_uninstall() {
+  local role c=''
+  role=$(web_role)
+  if [[ -z $role ]]; then info "La pagina no esta instalada ni conectada en esta VPS."; return 0; fi
+  if [[ $role == central ]]; then
+    warn "Se quitara la pagina, su servicio y su configuracion."
+    warn "Las cuentas ya creadas se conservan. Las VPS conectadas se quedan sin pagina."
+  else
+    warn "Esta VPS dejara de estar conectada a la pagina."
+    warn "Las cuentas ya creadas se conservan."
+  fi
+  menu_end1
+  rd0 "SEGURO? (s/N):" c || return 3
+  [[ $c == [sS]* ]] || return 3
+  { : >> "$LOG"; } 2>/dev/null
+  run "Quitando la pagina" web_wipe
+  if [[ $role == central ]]; then
+    ok "Pagina quitada. Las cuentas siguen en el panel."
+    info "En cada VPS conectada puedes desconectarla con esta misma opcion."
+  else
+    ok "Esta VPS ya no esta conectada. Las cuentas siguen en el panel."
+    info "En la VPS de la pagina puedes quitarla de la lista (opcion 5)."
+  fi
+  return 0
+}
+
+web_purge() {   # al desinstalar el panel: quita tambien la pagina (las cuentas ya se borraron con el panel)
+  [[ -n $(web_role) || -e $WEB_UNIT || -e $WEB_NODE_UNIT || -d $WEB_OPT || -d $WEB_ETC ]] || return 0
+  web_wipe
+  ok "Pagina web quitada."
+  return 0
+}
+
+# ---- Actualizacion automatica -----------------------------------------------------------------
+web_refresh() {   # al abrir el panel: si trae una version nueva de la pagina, la pone (el servicio se reinicia)
+  local role v=''
+  role=$(web_role)
+  [[ -n $role ]] || return 0
+  { IFS= read -r v < "$WEB_ETC/.v"; } 2>/dev/null
+  [[ $v == "$WEB_V" ]] && return 0
+  web_py || return 0
+  logln "pagina web: actualizando archivos (${v:-sin version} -> $WEB_V)"
+  if [[ $role == central ]]; then
+    if ! { web_setup_central "$(web_conf_get PORT)"; } >>"$LOG" 2>&1; then
+      warn "No pude actualizar la pagina web (detalles en $LOG)."
+    fi
+  else
+    if ! { web_setup_node && web_stamp node && systemctl daemon-reload && systemctl restart vpsweb-node; } >>"$LOG" 2>&1; then
+      warn "No pude actualizar la conexion con la pagina web (detalles en $LOG)."
+    fi
+  fi
+  return 0
+}
+
+# ---- Menu -------------------------------------------------------------------------------------
+menu_web() {   # PREPARACION DEL SISTEMA > PAGINA WEB
+  local o role
+  while :; do
+    role=$(web_role)
+    sub_header "PAGINA WEB DE CUENTAS"
+    web_summary "$role"
+    line_eq
+    item 1 "INSTALAR LA PAGINA EN ESTA VPS"
+    item 2 "CONECTAR ESTA VPS A UNA PAGINA"
+    item 3 "CODIGO PARA CONECTAR OTRA VPS"
+    item 4 "VER SERVIDORES CONECTADOS"
+    item 5 "QUITAR UN SERVIDOR"
+    item 6 "DIRECCIONES Y ESTADO"
+    item 7 "DESINSTALAR / DESCONECTAR"
+    menu_end
+    ask o || return
+    case $o in
+      0) return ;;
+      1) sub_header "INSTALAR LA PAGINA";        web_install_central ;;
+      2) sub_header "CONECTAR A UNA PAGINA";     web_connect_node ;;
+      3) sub_header "CODIGO DE CONEXION";        web_new_code ;;
+      4) sub_header "SERVIDORES CONECTADOS";     web_list_nodes ;;
+      5) sub_header "QUITAR UN SERVIDOR";        web_remove_node ;;
+      6) sub_header "DIRECCIONES Y ESTADO";      web_status ;;
+      7) sub_header "QUITAR LA PAGINA";          web_uninstall ;;
+      *) continue ;;
+    esac
+    [[ $? == 3 ]] && continue                    # 0 = volver dentro de la accion: sin pedir ENTER
+    pause
+  done
 }
 
 if [[ -z ${VPSPANEL_SOURCE_ONLY:-} ]]; then main "$@"; fi
