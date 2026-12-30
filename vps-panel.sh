@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v4.2.0 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v4.3.0 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
 #  BadVPN-UDPGW, UDP Custom, HCR Tunnel, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
@@ -180,6 +180,23 @@
 #    ventana inicial de 24 paquetes en vez de 10: en lineas simuladas, de un 16 a un 32 % mas de velocidad con 4G y fibra, e
 #    igual con 3G. Si algo de esto no funciona en un VPS, HCR sigue sin ello.
 #
+#  4.3.0: USUARIO LEGENDARIO (PREPARACION DEL SISTEMA > 29): un usuario para unas 700 personas a la vez. Lo demas no cambia.
+#  - Sin limite de conexiones y con la fecha de vencimiento que se elija, o SIN LIMITE (no vence nunca). Es una cuenta SSH (sirve
+#    en todos los protocolos) y una de V2Ray con el mismo nombre: se crean, se renuevan, vencen y se eliminan juntas.
+#  - Al eliminarlo o al vencer se desconecta a TODOS los que lo usan, tambien en UDP Custom y V2Ray (antes seguian dentro hasta
+#    que se iban solos). Al cambiar la clave, si se quiere.
+#  - Al crear el primero, el VPS se prepara para 700 conexiones (opcion 8: tambien se quita). Quitar el limite no bastaba. Los
+#    cambios salen de poner 700 moviles simulados con el mismo usuario y buscar donde se atascaban:
+#      SSH directo: de 700 a la vez entraban 534; ahora entran las 700.
+#      V2Ray VMess, con 1000 conexiones nuevas por segundo: a los 2 minutos rechazaba casi todas; ahora falla 1 de cada 3.000, y
+#      con menos de la mitad de RAM.
+#      V2Ray VLESS: nuevo, en otro puerto y con las mismas cuentas. Un tercio menos de CPU que VMess.
+#      WebSocket, SSL y SOCKS: con poca RAM libre las sesiones pasan a Dropbear (0,3 MB por persona en vez de 2,8).
+#      CPU llena: cada servicio tiene su parte. Antes, cientos de sesiones SSH dejaban sin turno a UDP Custom.
+#      UDP Custom y WebSocket ya aguantaban 700 a la vez sin cortes: no se tocan.
+#  - Arreglado: con nombres de mas de 8 letras no se cumplia el limite de conexiones ni salian en el monitor; con AUTO-ELIMINAR
+#    apagado una cuenta vencida seguia entrando por UDP Custom; y al recuperar una copia en un VPS nuevo no volvia V2Ray.
+#
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
 #    VPSPANEL_COLOR=256 vpspanel       terminal sin colores de 24 bits (aproximado)
@@ -193,7 +210,7 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=4.2.0
+VERSION=4.3.0
 PREP_V=3      # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
@@ -233,7 +250,7 @@ BK_KEEP_EV=15              # copias manuales y de antes de actualizar, restaurar
 BK_FORMAT=1                # formato de las copias (MANIFEST: format=1)
 SCRIPT_BK=$BK_DIR/scripts  # versiones anteriores del panel (vps-rollback)
 PANEL_BIN=${VPSPANEL_BIN:-/usr/local/bin/vpspanel}
-HELPERS_V=11               # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
+HELPERS_V=12               # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
 # Enlace RAW del instalador en tu repositorio: en ACTUALIZAR PANEL basta con ENTER. Si alguna vez
 # actualizas desde otro enlace, el panel recuerda ese (/etc/vpspanel/update.url) y lo usa primero.
 UPDATE_URL='https://raw.githubusercontent.com/kevinred09/vps-panel-happyservers/main/vps-panel.sh'
@@ -283,16 +300,17 @@ PORT_OVPNUDP=${PORT_OVPNUDP:-1194}   # OpenVPN UDP (el 1194/udp y el 1194/tcp so
 PORT_WG=${PORT_WG:-51820}            # WireGuard (UDP)
 PORT_PSIPHON=${PORT_PSIPHON:-3001}   # Psiphon: OSSH en este puerto y MEEK en el siguiente
 PORT_HCR=${PORT_HCR:-8888}           # HCR Tunnel (TCP): con y sin TLS en el mismo puerto
+PORT_VLESS=${PORT_VLESS:-2052}       # VLESS por WebSocket en V2Ray (solo con el modo del usuario legendario)
 UDPCUSTOM_URL=${UDPCUSTOM_URL:-}
 
 # Puertos personalizables (Protocolos > Cambiar puerto). PVAR: variable de cada protocolo.
 declare -A PVAR=([dropbear]=PORT_DROPBEAR [ssl]=PORT_SSL [badvpn]=PORT_BADVPN [ws]=PORT_WS
                  [squid]=PORT_SQUID [v2ray]=PORT_V2RAY [udp]=PORT_UDP [slowdns]=PORT_SLOWDNS
                  [socks]=PORT_SOCKS [wsepro]=PORT_WSEPRO [openvpn]=PORT_OVPN [wireguard]=PORT_WG
-                 [psiphon]=PORT_PSIPHON [ovpnudp]=PORT_OVPNUDP [hcr]=PORT_HCR)
+                 [psiphon]=PORT_PSIPHON [ovpnudp]=PORT_OVPNUDP [hcr]=PORT_HCR [vless]=PORT_VLESS)
 declare -A PDEF=([dropbear]=110 [ssl]=443 [badvpn]=7300 [ws]=80
                  [squid]=3128 [v2ray]=8080 [udp]=36712 [slowdns]=5300
-                 [socks]=8880 [wsepro]=2082 [openvpn]=1194 [wireguard]=51820 [psiphon]=3001 [ovpnudp]=1194 [hcr]=8888)
+                 [socks]=8880 [wsepro]=2082 [openvpn]=1194 [wireguard]=51820 [psiphon]=3001 [ovpnudp]=1194 [hcr]=8888 [vless]=2052)
 PORT_KEYS=(dropbear ssl ws squid v2ray badvpn udp slowdns socks wsepro openvpn wireguard psiphon ovpnudp hcr)
 
 # UDP Custom: binario oficial de HTTP Custom (x86_64), descargado automaticamente. La URL apunta a un commit
@@ -351,6 +369,16 @@ MOTOR_OLD=/usr/local/bin/vps-motor           # el de la 3.10.0 (otra ruta: asi v
 V2API=/run/v2ray/api.sock           # V2Ray admite cambios de cuentas en marcha por este socket (solo root y V2Ray)
 SSL_SOCK=/run/vps-sslws/ssl.sock    # proxy interno de SSL (SSH directo o payload dentro de TLS)
 
+# Usuario legendario (ver el bloque "Usuario legendario")
+LEG_N=700                           # personas a la vez, con el mismo usuario, para las que se prepara el VPS
+LEG_USER=legendario                 # nombre que se propone al crearlo
+LEG_DB=$BASE/legendario.db          # sus nombres, uno por linea (clave, fecha y limite estan en users.db, como los demas)
+LEG_ON=$BASE/legendario.on          # existe si el VPS esta preparado para LEG_N personas
+NUNCA=9999-12-31                    # asi se guarda "no vence nunca" en users.db: lo entienden las copias y las versiones anteriores
+LOCKED_F=$BASE/vencidas             # cuentas que se bloquearon al vencer (con AUTO-ELIMINAR apagado): al renovarlas se abren
+V2BIN7=/usr/local/lib/vpspanel/legendario/v2ray      # copia de V2Ray con la lista contra repeticiones ampliada (v2_leg_bin)
+V2DROP=/etc/systemd/system/v2ray.service.d/legendario.conf
+
 declare -A SVC=(
   [ssh]=ssh
   [dropbear]=vps-dropbear
@@ -391,8 +419,8 @@ PROTO_NAMES=("DROPBEAR" "SSL" "BADVPN" "WEBSOCKET" "SQUID"
              "V2RAY" "UDP CUSTOM" "SLOWDNS" "OPENVPN" "WIREGUARD"
              "SOCKS PYTHON" "PSIPHON" "WS-EPRO")
 # La cuadricula del menu PREPARACION DEL SISTEMA numera los primeros MENU_N protocolos (1..13): los numeros 14 a 28
-# ya son de las configuraciones rapidas. Los protocolos que se agregan despues tienen su propio numero fuera de la
-# cuadricula (OPENVPN UDP = 30, HCR TUNNEL = 31) y asi ningun numero del menu cambia de lugar.
+# ya son de las configuraciones rapidas (29: USUARIO LEGENDARIO). Los protocolos que se agregan despues tienen su propio numero
+# fuera de la cuadricula (OPENVPN UDP = 30, HCR TUNNEL = 31) y asi ningun numero del menu cambia de lugar.
 MENU_N=${#PROTO_KEYS[@]}
 PROTO_KEYS+=(ovpnudp hcr)
 PROTO_NAMES+=("OPENVPN UDP" "HCR TUNNEL")
@@ -1034,7 +1062,7 @@ fw_ports_of() {   # clave -> lineas puerto/proto que deben quedar abiertas
     socks)    echo "$PORT_SOCKS/tcp" ;;
     wsepro)   echo "$PORT_WSEPRO/tcp" ;;
     squid)    echo "$PORT_SQUID/tcp" ;;
-    v2ray)    echo "$PORT_V2RAY/tcp" ;;
+    v2ray)    echo "$PORT_V2RAY/tcp"; ! v2_vless_on || echo "$PORT_VLESS/tcp" ;;
     udp)      echo "$PORT_UDP/udp" ;;
     slowdns)  printf '53/udp\n%s/udp\n' "$PORT_SLOWDNS" ;;
     openvpn)  ovpn_port_v; echo "$V/$(ovpn_proto)" ;;
@@ -1095,6 +1123,7 @@ fw_sync() {   # recalcula los puertos abiertos segun lo instalado y los aplica
     proto_installed wireguard && echo "$WG_NET.0/24"
   } > "$BASE/fw.nat"
   udp_reserve
+  ! leg_on || leg_pesos on
   /usr/local/bin/vps-fw apply >> "$LOG" 2>&1
   [[ -L /etc/systemd/system/multi-user.target.wants/vps-firewall.service ]] || systemctl enable vps-firewall >/dev/null 2>&1
   return 0
@@ -1217,7 +1246,7 @@ svc_deps() {   # unidad -> archivos que carga al arrancar
     vps-hcr)               printf '%s\n' "$HCR_BIN" "$HCR_DIR/fullchain.pem" "$HCR_DIR/privkey.pem" ;;
     vps-hcrssh)            printf '%s\n' "$MOTOR" "$MOTOR_LIB" ;;
     squid)                 printf '%s\n' /etc/squid/squid.conf /etc/squid/conf.d/*.conf ;;
-    v2ray)                 printf '%s\n' "$V2CFG" /usr/local/bin/v2ray "$V2TLS_DIR/fullchain.pem" "$V2TLS_DIR/privkey.pem" ;;
+    v2ray)                 printf '%s\n' "$V2CFG" /usr/local/bin/v2ray "$V2BIN7" "$V2TLS_DIR/fullchain.pem" "$V2TLS_DIR/privkey.pem" ;;
     openvpn-server@server) printf '%s\n' "$OVPN_DIR"/{server.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     openvpn-server@server-udp) printf '%s\n' "$OVPN_DIR"/{server-udp.conf,ca.crt,server.crt,server.key} /etc/pam.d/openvpn-vpspanel ;;
     wg-quick@wg0)          echo "$WG_CONF" ;;
@@ -1373,6 +1402,7 @@ set_pass() {   # usuario clave  ->  SHA-512: yescrypt usa 16 MB de RAM por cada 
 
 acct_make() {   # usuario clave fecha [hash]  ->  crea la cuenta del sistema (o ajusta la existente)
   local u=$1 p=$2 e=$3 h=${4:-}
+  [[ $e == "$NUNCA" ]] && e=''                                    # sin vencimiento
   if id "$u" >/dev/null 2>&1; then
     panel_acct "$u" || return 2                                   # existe y no es del panel: no se toca
     usermod -e "$e" "$u" >/dev/null 2>&1
@@ -1466,7 +1496,8 @@ motor_exec() {   # escucha destino respuesta(101|200) [opciones]  ->  orden del 
     a+=" --entrega $PORT_DROPBEAR:$(dropbear_inetd "$db")"
     if [[ $t == "$SSH_PORT" ]]; then     # con poca RAM libre las sesiones nuevas van a Dropbear (gasta mucha menos)
       r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
-      r=$(( r * 15 / 100 )); (( r > 400 )) && r=400
+      if leg_on; then r=$(( r * 45 / 100 )); (( r > 1500 )) && r=1500      # con cientos de personas el cambio llega antes
+      else r=$(( r * 15 / 100 )); (( r > 400 )) && r=400; fi
       a+=" --alterno $PORT_DROPBEAR --ram-min $r"
     else a+=" --alterno $SSH_PORT"; fi
   fi
@@ -6116,7 +6147,7 @@ install_helpers() {
 # Sesiones SSH y Dropbear activas, una por linea: "usuario pid segundos"
 R=/run/vpspanel
 export LC_ALL=C
-P=$(ps -eo user=,pid=,etimes=,comm= 2>/dev/null)
+P=$(ps -eo user:32=,pid=,etimes=,comm= 2>/dev/null)              # :32 = nombre entero (sin eso, "legenda+": no contaba ni se limitaba)
 # OpenSSH: el proceso de cada sesion corre como el usuario.
 awk '($4=="sshd" || $4=="sshd-session") && $1!="root" && $1!="sshd" {print $1, $2, $3}' <<< "$P"
 # Dropbear: las sesiones de solo tunel siguen como root; el usuario sale del journal
@@ -6184,6 +6215,25 @@ mapfile -t K < <(sort -k3,3rn <<< "$S" | awk -v g="$GRACE" -v db="$DB" '
 exit 0
 EOF
 
+  helper_put vps-cortar <<'EOF' || rc=1
+#!/bin/bash
+# vps-cortar USUARIO...   cierra TODAS las conexiones de esos usuarios. Se usa cuando la cuenta ya no existe, esta bloqueada o
+# tiene otra clave. Sus sesiones SSH y Dropbear se cierran una a una. UDP Custom y V2Ray no saben cortar a un solo usuario (y
+# OpenVPN no vuelve a pedir la clave hasta pasada una hora): se reinician, y los demas entran otra vez solos en 1-2 segundos.
+S=$(/usr/local/bin/vps-sessions 2>/dev/null)
+for u in "$@"; do
+  [[ $u =~ ^[a-z_][a-z0-9_-]*$ ]] || continue
+  i=$(id -u "$u" 2>/dev/null) && (( i < 1000 || i >= 60000 )) && continue        # nunca root ni cuentas del sistema
+  awk -v u="$u" '$1 == u {print $2}' <<< "$S" | xargs -r kill -9 2>/dev/null
+  [[ -z $i ]] || pkill -KILL -u "$u" 2>/dev/null
+  for x in server server-udp; do
+    grep -qs "^CLIENT_LIST,$u," "/run/openvpn-server/status-$x.log" && systemctl try-restart "openvpn-server@$x" 2>/dev/null
+  done
+done
+for x in udp-custom v2ray; do systemctl try-restart "$x" 2>/dev/null; done
+exit 0
+EOF
+
   helper_put vps-cleanup <<'EOF' || rc=1
 #!/bin/bash
 # Elimina cuentas SSH y V2Ray vencidas. Una cuenta vence a las 00:00 UTC de su fecha (igual que
@@ -6198,6 +6248,8 @@ DB=$BASE/users.db
 PX=$BASE/users.exp
 V2DB=$BASE/v2ray.db
 V2CFG=/usr/local/etc/v2ray/config.json
+LEG=$BASE/legendario.db                                      # usuarios legendarios: los usan cientos de personas a la vez
+LKD=$BASE/vencidas                                           # cuentas que se bloquearon aqui al vencer
 exec 9>"$BASE/cleanup.lock"
 if [[ ${1:-} == --auto ]]; then flock -n 9 || exit 0; else flock -w 30 9; fi
 today=$(date -u +%F)
@@ -6232,21 +6284,50 @@ v2_iguala() {
   /usr/local/bin/vps-v2user iguala 2>&1 | logger -t vpspanel
   { [[ -d /run/vpspanel ]] || mkdir -m 700 /run/vpspanel; echo "$today" > "$d"; } 2>/dev/null
 }
-[[ ${1:-} == --auto && -f $BASE/autodel.off ]] && { v2_iguala; exit 0; }      # las vencidas quedan bloqueadas, sin borrarse
+es_leg() { grep -qxF -- "$1" "$LEG" 2>/dev/null; }
+S='' legs=()                                                 # legs: legendarios que acaban de vencer (ver vps-cortar)
+cierra() {   # usuario -> corta sus sesiones SSH y Dropbear (Dropbear corre como root)
+  local pids
+  [[ -n $S ]] || S=$(/usr/local/bin/vps-sessions 2>/dev/null)
+  pids=$(awk -v u="$1" '$1==u {print $2}' <<< "$S")
+  [[ -n $pids ]] && kill -9 $pids 2>/dev/null
+  pkill -KILL -u "$1" 2>/dev/null
+}
+echa() { (( ${#legs[@]} )) && /usr/local/bin/vps-cortar "${legs[@]}"; }          # a todos los que usaban un legendario vencido
+if [[ -s $LKD ]]; then                                       # bloqueadas al vencer que ya se renovaron: vuelven a entrar
+  while read -r u; do
+    e=$(awk -F'|' -v u="$u" '$1 == u {print $3; exit}' "$DB" 2>/dev/null)
+    [[ -n $e ]] && vencida "$e" && continue
+    [[ -n $e ]] && normal "$u" && usermod -U "$u" >/dev/null 2>&1
+    rewrite "$LKD" awk -v u="$u" '$0 != u'
+  done < <(cat "$LKD")
+fi
+if [[ ${1:-} == --auto && -f $BASE/autodel.off ]]; then      # las vencidas quedan bloqueadas, sin borrarse
+  while IFS='|' read -r u p e l || [[ -n $u ]]; do
+    [[ $u =~ ^[a-z_][a-z0-9_-]*$ ]] && vencida "$e" && normal "$u" || continue
+    # SSH mira la fecha de la cuenta; UDP Custom solo la clave: sin cerrarla, una cuenta vencida seguia entrando por UDP
+    grep -qs "^$u:[^!*]" /etc/shadow || continue             # ya esta cerrada
+    usermod -L "$u" >/dev/null 2>&1 || continue
+    echo "$u" >> "$LKD"; chmod 600 "$LKD"
+    cierra "$u"
+    es_leg "$u" && legs+=("$u")
+    logger -t vpspanel "cuenta vencida bloqueada: $u (vencia $e)"
+  done < <(cat "$DB" 2>/dev/null)
+  v2_iguala
+  echa
+  exit 0
+fi
 if [[ -s $DB ]]; then
-  S=''
   while IFS='|' read -r u p e l || [[ -n $u ]]; do
     [[ $u =~ ^[a-z_][a-z0-9_-]*$ ]] && vencida "$e" || continue
     if ! normal "$u"; then logger -t vpspanel "no se elimina $u: es una cuenta del sistema"; continue; fi
     usermod -L "$u" >/dev/null 2>&1                           # nadie mas entra con esa cuenta
-    [[ -n $S ]] || S=$(/usr/local/bin/vps-sessions 2>/dev/null)
-    pids=$(awk -v u="$u" '$1==u {print $2}' <<< "$S")        # SSH y Dropbear (Dropbear corre como root)
-    [[ -n $pids ]] && kill -9 $pids 2>/dev/null
-    pkill -KILL -u "$u" 2>/dev/null
+    cierra "$u"
     userdel -f "$u" 2>/dev/null
     if ! id "$u" >/dev/null 2>&1; then                       # si no se pudo, se reintenta al minuto
       rewrite "$DB" awk -F'|' -v u="$u" '$1 != u'
       [[ -s $PX ]] && rewrite "$PX" awk -F'|' -v u="$u" '$1 != u'
+      es_leg "$u" && { legs+=("$u"); rewrite "$LEG" awk -v u="$u" '$0 != u'; }
       logger -t vpspanel "cuenta SSH vencida eliminada: $u (vencia $e)"
     fi
   done < "$DB"
@@ -6261,6 +6342,7 @@ if [[ -s $V2DB ]] && awk -F'|' -v h="$today" '$3 ~ /^[0-9][0-9][0-9][0-9]-[0-9][
   done < <(cat "$V2DB")
 fi
 v2_iguala
+echa                                                         # al final: cuando ya nadie puede volver a entrar con ella
 exit 0
 EOF
 
@@ -6292,6 +6374,7 @@ CFG = os.environ.get("VPS_V2CFG", "/usr/local/etc/v2ray/config.json")
 MARK = os.environ.get("VPSPANEL_RUN", "/run/vpspanel") + "/v2.sync"
 SOCK = "/run/v2ray/api.sock"
 CMD = "v2ray.core.app.proxyman.command."
+GEMELA = "vless-legendario"             # segunda entrada (modo del usuario legendario): siempre con las mismas cuentas que VMess
 FECHA = re.compile(r"\d{4}-\d\d-\d\d$")
 
 
@@ -6310,11 +6393,11 @@ def tipo(nombre, dato):
     return campo(1, "types.v2fly.org/" + nombre) + campo(2, dato)
 
 
-def en_marcha(op):
+def en_marcha(op, entrada):
     import subprocess
     if not os.path.exists(SOCK):
         return False
-    m = campo(1, "vmess") + campo(2, op)
+    m = campo(1, entrada) + campo(2, op)
     r = subprocess.run(["curl", "-sS", "-m", "5", "--unix-socket", SOCK, "--http2-prior-knowledge", "-D", "-", "-o", "/dev/null",
                         "-H", "content-type: application/grpc", "-H", "te: trailers", "--data-binary", "@-",
                         "http://localhost/" + CMD + "HandlerService/AlterInbound"],
@@ -6322,13 +6405,13 @@ def en_marcha(op):
     return b"grpc-status: 0" in r.stdout
 
 
-def alta(nombre, uuid):
-    cuenta = tipo("v2ray.core.proxy.vmess.Account", campo(1, uuid))
-    return en_marcha(tipo(CMD + "AddUserOperation", campo(1, campo(2, nombre) + campo(3, cuenta))))
+def alta(nombre, uuid, entrada="vmess"):
+    cuenta = tipo("v2ray.core.proxy.%s.Account" % entrada[:5], campo(1, uuid))            # vmess o vless
+    return en_marcha(tipo(CMD + "AddUserOperation", campo(1, campo(2, nombre) + campo(3, cuenta))), entrada)
 
 
-def baja(nombre):
-    return en_marcha(tipo(CMD + "RemoveUserOperation", campo(1, nombre)))
+def baja(nombre, entrada="vmess"):
+    return en_marcha(tipo(CMD + "RemoveUserOperation", campo(1, nombre)), entrada)
 
 
 # ---- Las dos listas ----
@@ -6460,8 +6543,15 @@ def iguala(crea=None, borra=None, renueva=None):
                 altas.append((n, u))
                 print("alta en V2Ray: " + n)
         texto = "".join(l + "\n" for l in lineas if l is not None)
-        if os.path.exists(CFG) and quedan != ajustes.get("clients"):
-            ajustes["clients"] = quedan
+        cambia, sobran, faltan = quedan != ajustes.get("clients"), [], []
+        ajustes["clients"] = quedan
+        for i in cfg.get("inbounds") or []:
+            if i.get("tag") == GEMELA:
+                quiere = [{k: c[k] for k in ("id", "email") if c.get(k)} for c in quedan]
+                tiene = i.setdefault("settings", {}).get("clients") or []
+                sobran, faltan = [c for c in tiene if c not in quiere], [c for c in quiere if c not in tiene]
+                cambia, i["settings"]["clients"] = cambia or quiere != tiene, quiere
+        if os.path.exists(CFG) and cambia:
             escribir(CFG, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
         try:
             with open(DB, encoding="utf-8", errors="surrogateescape", newline="") as f:
@@ -6470,7 +6560,9 @@ def iguala(crea=None, borra=None, renueva=None):
             igual = False
         if not igual:                            # la base al final: si algo fallo antes, la proxima vez se vuelve a igualar
             escribir(DB, texto, 0o600)
-        if reinicia or not all([alta(n, u) for n, u in altas]):
+        hecho = [alta(n, u) for n, u in altas] + [bool(correo(c)) and baja(correo(c), GEMELA) for c in sobran]
+        hecho += [bool(correo(c)) and alta(correo(c), c["id"], GEMELA) for c in faltan]
+        if reinicia or not all(hecho):
             os.system("systemctl try-restart v2ray")
         marcar(inicio)
     return 0
@@ -6557,6 +6649,10 @@ for f in "${L[@]}"; do
   if [[ -s $T ]]; then                                       # la actual tambien se guarda (para volver a ella)
     v=$(ver "$T"); c=$D/vpspanel-${v:-x}-$(sha256sum "$T" | cut -c1-12).sh
     if [[ -f $c ]]; then touch "$c"; else cp "$T" "$c.tmp" && chmod 600 "$c.tmp" && mv -f "$c.tmp" "$c"; fi
+  fi
+  if [[ -s /etc/vpspanel/legendario.on ]] && ! grep -q '^leg_desactivar()' "$f"; then
+    echo " Esa version no conoce la preparacion para el usuario legendario: se quita antes..."
+    bash -c 'VPSPANEL_SOURCE_ONLY=1 source "$1"; init_fs; load_ports; init_ui; init_env; leg_desactivar' _ "$T" >/dev/null 2>&1 </dev/null
   fi
   if install -m 755 "$f" "$T.rollback" && mv -f "$T.rollback" "$T"; then
     touch "$f"
@@ -6665,6 +6761,7 @@ v2ray_tune() {
     sed -i 's/^NoNewPrivileges=true$/&\nRuntimeDirectory=v2ray\nRuntimeDirectoryMode=0700/' "$u" && systemctl daemon-reload && rc=0
   fi
   go_tune "$u" 35 && rc=0
+  v2_leg_unit && rc=0
   return $rc
 }
 ovpn_tune() {   # archivo red opciones...  ->  sin bloqueos al autenticar, mas clientes y colas mas largas
@@ -6708,6 +6805,7 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
   local k usa='' v='' m
   { read -r v < "$BASE/.helpers"; } 2>/dev/null
   RAM_NEW=''; ram_new && RAM_NEW=1
+  leg_check
   # al dia; salvo que el VPS tenga ahora otra RAM, o que el sistema haya subido de version (otro OpenSSL) y el motor ya
   # no arranque: entonces se compila de nuevo
   [[ $v == "$HELPERS_V" && -z $RAM_NEW ]] && { [[ ! -x $MOTOR || -f $BASE/motor.off ]] || motor_ok; } && return 0
@@ -6720,7 +6818,7 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
     [[ $v == 8 ]] && rm -f "$BASE/motor.off"      # la 3.10.0 la ponia sola si su motor fallaba: se prueba el nuevo
     m=$(stat -c %Y "$MOTOR" 2>/dev/null)
     if install_motor; then
-      if [[ ! $v =~ ^(9|10)$ || -n $RAM_NEW || $m != "$(stat -c %Y "$MOTOR")" ]]; then     # desde la 4.0.0 los proxies no cambian: ni se reinician
+      if [[ ! $v =~ ^(9|10|11)$ || -n $RAM_NEW || $m != "$(stat -c %Y "$MOTOR")" ]]; then     # desde la 4.0.0 los proxies no cambian: ni se reinician
         info "Aplicando el motor nuevo a los proxies (se reconectan una vez)..."
         for k in $usa; do
           if [[ $k == veil ]]; then ( veil_fw_tool; veil_unit; veil_check || { touch "$BASE/motor.off.veil"; veil_unit; } ) >/dev/null 2>&1
@@ -6733,8 +6831,9 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
       apt_busy && rm -f "$BASE/.helpers"          # apt ocupado: se intenta la proxima vez
     fi
   fi
+  [[ -n $RAM_NEW ]] && leg_on && netopt_on && { leg_red_off; netopt_apply quiet; }      # la memoria TCP va con la RAM
   svc_upgrade
-  if proto_installed udp && [[ $v != 10 || -n $RAM_NEW ]]; then          # desde la 4.1.0 no cambia nada: ni se reinicia
+  if proto_installed udp && [[ ! $v =~ ^1[01]$ || -n $RAM_NEW ]]; then          # desde la 4.1.0 no cambia nada: ni se reinicia
     [[ $v == "$HELPERS_V" ]] || info "Aplicando las mejoras de UDP Custom (se reconecta una vez)..."
     apply_proto udp >/dev/null 2>&1
     [[ -s $UDP_ACEL ]] || ! apt_busy || rm -f "$BASE/.helpers"      # sin compilador y apt ocupado: la proxima vez
@@ -6813,6 +6912,9 @@ ssh_pam() {
   return 0
 }
 
+ssh_startups() {   # entradas a la vez antes de que sshd empiece a rechazar (medido: con 300, de 700 a la vez se quedaban fuera 166)
+  if leg_on; then echo "$(( LEG_N * 3 / 2 )):30:$(( LEG_N * 2 ))"; else echo 300:30:1000; fi
+}
 cfg_ssh() {
   local f=/etc/ssh/sshd_config.d/00-vpspanel.conf out hk lg
   rm -f "$RUN_DIR/ssh_ok"
@@ -6832,7 +6934,7 @@ cfg_ssh() {
     echo "ClientAliveInterval 30"
     echo "ClientAliveCountMax 3"
     echo "MaxSessions 100"
-    echo "MaxStartups 300:30:1000"
+    echo "MaxStartups $(ssh_startups)"
     echo "LoginGraceTime 60"
     echo "Compression no"
     echo "IPQoS none"                                  # OpenSSH marcaba como "trafico de fondo" las sesiones con terminal o comando
@@ -7187,6 +7289,7 @@ v2_tls_active() { v2_tls_on && [[ -s $V2TLS_DIR/fullchain.pem && -s $V2TLS_DIR/p
 v2_buf() {   # KB que V2Ray guarda por conexion y sentido. Por defecto 512: medido, 833 KB por cada movil lento que
              # descarga; con 64 son 350 y la velocidad es la misma (1,4 Gbps con 100 ms de latencia)
   local r; r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
+  leg_on && r=$(( r / 2 ))                        # con cientos de personas en lineas lentas: medido, un tercio menos de RAM
   if (( r < 900 )); then echo 32; elif (( r < 3500 )); then echo 64; elif (( r < 8000 )); then echo 128; else echo 256; fi
 }
 
@@ -7223,6 +7326,8 @@ v2_write_config() {   # config con las cuentas de v2ray.db (asi una reinstalacio
 }
 EOF
   chmod 644 "$V2CFG"
+  v2_leg
+  return 0
 }
 
 v2_unit() {
@@ -7254,6 +7359,8 @@ WantedBy=multi-user.target
 EOF
   rm -f /etc/systemd/system/v2ray.service.d/10-donot_touch_single_conf.conf
   systemctl daemon-reload
+  v2_leg_unit
+  return 0
 }
 
 v2_test() {   # valida la configuracion antes de reiniciar; muestra el error de V2Ray si lo hay
@@ -7266,6 +7373,291 @@ v2_test() {   # valida la configuracion antes de reiniciar; muestra el error de 
     printf '%s\n' "$out" | gray_lines 8
     return 1
   fi
+}
+
+# ---- V2Ray con cientos de personas (modo del usuario legendario) ---------------------
+# Lo que frenaba a V2Ray, medido con 700 moviles que usan la misma cuenta:
+#  - VMess apunta cada conexion en una lista para rechazar las repetidas. En el programa oficial caben 131.072 y se vacia cada
+#    2-4 minutos: con 600 conexiones nuevas por segundo, 3 de cada 100 se quedaban colgadas hasta un minuto; con 1000 por
+#    segundo se llena y rechaza casi todas. No hay ninguna opcion para cambiarla, asi que se usa una copia del programa
+#    oficial (ya verificado) en la que solo cambia ese numero. El archivo oficial no se toca. La copia se prueba con 600
+#    conexiones VMess reales antes de usarla y, si algo falla, sigue el oficial.
+#  - VLESS no lleva esa lista ni cifra otra vez lo que ya va cifrado: cerca de un tercio menos de CPU y una quinta parte menos
+#    de RAM. Se ofrece en otro puerto con las mismas cuentas; los enlaces VMess de siempre siguen sirviendo.
+#  - Con VMess, V2Ray guardaba cada conexion 10 segundos despues de que la app la cerrara. Con 600 nuevas por segundo eran 766 MB
+#    de RAM; esperando 2-3 segundos son menos de la mitad.
+#  - Cada conexion dejaba una linea en el registro del sistema, y una que no llegaba a entrar ocupaba su sitio un minuto.
+v2_vless_on() { leg_on && grep -qs '"tag": *"vless-legendario"' "$V2CFG"; }
+
+v2_vless_libre() {   # deja en PORT_VLESS un puerto que no use otro programa (todos menos los ultimos pasan por Cloudflare)
+  local n o
+  for n in "$PORT_VLESS" "${PDEF[vless]}" 2086 2095 2053 2083 8081 8082 8083 8084; do
+    port_check vless "$n" || continue
+    o=$(port_owner "$n")
+    [[ -z $o || $o == v2ray* ]] && { PORT_VLESS=$PCHK; return 0; }
+  done
+  return 1
+}
+
+v2_leg() {   # pone en config.json lo del modo, o lo quita si se desactivo. 0 = cambio algo (y V2Ray lo acepta)
+  local t on=false rc=1 p=$PORT_VLESS
+  [[ -s $V2CFG ]] && command -v jq >/dev/null 2>&1 || return 1
+  if leg_on; then
+    on=true
+    if ! v2_vless_on; then                         # la primera vez: un puerto libre (si no lo hay, sin VLESS)
+      if v2_vless_libre; then [[ $PORT_VLESS == "$p" ]] || save_ports; p=$PORT_VLESS; else p=0; fi
+    fi
+  elif ! grep -q '"tag": *"vless-legendario"' "$V2CFG"; then return 1; fi
+  t=$(mktemp --suffix=.json) || return 1
+  if jq --argjson on "$on" --argjson b "$(v2_buf)" --argjson p "$p" '
+          [.inbounds[]? | select(.protocol == "vmess")][0] as $m
+          | .inbounds |= map(select(.tag != "vless-legendario"))
+          | .policy.levels["0"].bufferSize = $b
+          | if $on then .log.loglevel = "error" | .policy.levels["0"].handshake //= 10
+              | .policy.levels["0"] |= (if .uplinkOnly == 5 and .downlinkOnly == 10 then .uplinkOnly = 2 | .downlinkOnly = 3 else . end)
+              | if $m and $p > 0 then .inbounds += [{ tag: "vless-legendario", port: $p, listen: ($m.listen // "0.0.0.0"),
+                  protocol: "vless", streamSettings: $m.streamSettings, settings: { decryption: "none",
+                    clients: [$m.settings.clients[]? | { id } + (if .email then { email } else {} end)] } }] else . end
+            else .log.loglevel = "warning"
+              | .policy.levels["0"] |= ((if .handshake == 10 then del(.handshake) else . end)
+                  | if .uplinkOnly == 2 and .downlinkOnly == 3 then .uplinkOnly = 5 | .downlinkOnly = 10 else . end)
+            end' "$V2CFG" > "$t" 2>> "$LOG" && [[ -s $t ]] &&
+     ! jq -e --slurpfile n "$t" '. == $n[0]' "$V2CFG" >/dev/null 2>&1 && V2CFG=$t v2_test >/dev/null 2>&1; then
+    cat "$t" > "$V2CFG" && rc=0                    # cat: conserva permisos
+  fi
+  rm -f "$t"
+  return $rc
+}
+
+v2_filtro_src() { cat <<'PYEOF'
+"""Copia de V2Ray con la lista contra repeticiones de VMess mas grande (ver "V2Ray con cientos de personas" en el panel).
+  v2filtro.py haz ORIGEN DESTINO CUBOS     v2filtro.py prueba PROGRAMA"""
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+FUNCION = b"common/antireplay.(*ReplayFilter).Check"
+CUBOS = 0x8000                          # los que calcula el programa oficial para sus 100.000 entradas
+
+
+def localiza(d):                        # inicio y fin de esa funcion dentro del archivo (tabla de funciones de Go, x86_64)
+    if d[:5] != b"\x7fELF\x02" or struct.unpack_from("<H", d, 18)[0] != 62:
+        raise ValueError("no es un programa de x86_64")
+    tabla, = struct.unpack_from("<Q", d, 40)
+    ancho, n, nombres = struct.unpack_from("<HHH", d, 58)
+    sec = [struct.unpack_from("<IIQQQQ", d, tabla + i * ancho) for i in range(n)]
+    base = sec[nombres][4]
+    por = {bytes(d[base + s[0]:d.index(b"\0", base + s[0])]): s for s in sec}
+    texto, f = por[b".text"], por[b".gopclntab"][4]
+    if struct.unpack_from("<I", d, f)[0] not in (0xfffffff0, 0xfffffff1):
+        raise ValueError("version de Go desconocida")
+    n, _, inicio, nombres, _, _, _, funcs = struct.unpack_from("<8Q", d, f + 8)
+    inicio, funcs = (inicio or texto[3]) - texto[3] + texto[4], f + funcs
+    x = d.index(FUNCION + b"\0", f + nombres)
+    x = d.rindex(b"\0", 0, x) + 1 - f - nombres
+    for k in range(n):
+        a, dato, z = struct.unpack_from("<III", d, funcs + 8 * k)
+        if struct.unpack_from("<i", d, funcs + dato + 4)[0] == x:
+            return inicio + a, inicio + z
+    raise ValueError("no se encuentra la funcion")
+
+
+def haz(origen, destino, cubos):
+    with open(origen, "rb") as f:
+        d = bytearray(f.read())
+    a, z = localiza(d)
+    viejo, nuevo, codigo = struct.pack("<I", CUBOS), struct.pack("<I", cubos), bytes(d[a:z])
+    # solo se cambia si todas las veces que aparece el numero es para cargarlo en un registro o en memoria (MOV)
+    mov = re.compile(rb"((?:\x41?[\xb8-\xbf]|[\x48\x49]\xc7(?:[\xc0-\xc7]|[\x40-\x47].|\x44\x24.)))" + re.escape(viejo), re.S)
+    n = codigo.count(viejo)
+    if not 2 <= n <= 12 or len(mov.findall(codigo)) != n:
+        raise ValueError("el codigo no es el esperado (%d)" % n)
+    d[a:z] = mov.sub(lambda m: m.group(1) + nuevo, codigo)
+    with open(destino, "wb") as f:
+        f.write(d)
+    os.chmod(destino, 0o755)
+    print("lista contra repeticiones: %d -> %d entradas (%d constantes)" % (CUBOS * 4, cubos * 4, n))
+
+
+def prueba(programa, total=600, a_la_vez=60):
+    """Servidor y cliente VMess en un mismo proceso: cada conexion entra en claro, sale por VMess hacia si mismo y vuelve."""
+    eco = socket.socket()
+    eco.bind(("127.0.0.1", 0))
+    eco.listen(256)
+
+    def atiende(c):
+        with c:
+            while True:
+                b = c.recv(4096)
+                if not b:
+                    return
+                c.sendall(b)
+
+    def acepta():
+        while True:
+            threading.Thread(target=atiende, args=(eco.accept()[0],), daemon=True).start()
+    threading.Thread(target=acepta, daemon=True).start()
+    libres = [socket.socket() for _ in range(2)]
+    for s in libres:
+        s.bind(("127.0.0.1", 0))
+    entra, vmess = [s.getsockname()[1] for s in libres]
+    for s in libres:
+        s.close()
+    uid, red = "b831381d-6324-4d53-ad4f-8cda48b30811", {"network": "ws", "wsSettings": {"path": "/prueba"}}
+    cfg = {"log": {"loglevel": "warning", "access": "none"},
+           "inbounds": [{"tag": "entra", "listen": "127.0.0.1", "port": entra, "protocol": "dokodemo-door",
+                         "settings": {"address": "127.0.0.1", "port": eco.getsockname()[1], "network": "tcp"}},
+                        {"tag": "vmess", "listen": "127.0.0.1", "port": vmess, "protocol": "vmess",
+                         "settings": {"clients": [{"id": uid, "alterId": 0}]}, "streamSettings": red}],
+           "outbounds": [{"tag": "sale", "protocol": "freedom"},
+                         {"tag": "tunel", "protocol": "vmess", "streamSettings": red, "settings": {"vnext": [
+                             {"address": "127.0.0.1", "port": vmess, "users": [{"id": uid, "alterId": 0, "security": "auto"}]}]}}],
+           "routing": {"rules": [{"type": "field", "inboundTag": ["entra"], "outboundTag": "tunel"},
+                                 {"type": "field", "inboundTag": ["vmess"], "outboundTag": "sale"}]}}
+    with tempfile.TemporaryDirectory() as dir_:
+        ruta = dir_ + "/c.json"
+        with open(ruta, "w") as f:
+            json.dump(cfg, f)
+        v4 = b"V2Ray 4." in subprocess.run([programa, "-version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout[:40]
+        p = subprocess.Popen([programa] + ([] if v4 else ["run"]) + ["-config", ruta], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            fin = time.time() + 15
+            while True:
+                try:
+                    socket.create_connection(("127.0.0.1", entra), 1).close()
+                    break
+                except OSError:
+                    if p.poll() is not None or time.time() > fin:
+                        raise ValueError("no arranca: " + (p.stdout.read(600).decode("latin1") if p.poll() is not None else ""))
+                    time.sleep(0.1)
+            bien, pendientes = [], iter(range(total))
+
+            def moviles():
+                for _ in pendientes_de():
+                    try:
+                        with socket.create_connection(("127.0.0.1", entra), 10) as s:
+                            s.settimeout(10)
+                            m = os.urandom(24)
+                            s.sendall(m)
+                            r = b""
+                            while len(r) < 24:
+                                b = s.recv(24 - len(r))
+                                if not b:
+                                    break
+                                r += b
+                            if r == m:
+                                bien.append(1)
+                    except OSError:
+                        pass
+            llave = threading.Lock()
+
+            def pendientes_de():
+                while True:
+                    with llave:
+                        x = next(pendientes, None)
+                    if x is None:
+                        return
+                    yield x
+            h = [threading.Thread(target=moviles) for _ in range(a_la_vez)]
+            t = time.time()
+            for x in h:
+                x.start()
+            for x in h:
+                x.join()
+            print("prueba: %d de %d conexiones VMess en %.1f s" % (len(bien), total, time.time() - t))
+            if len(bien) < total - 1:
+                raise ValueError("fallan conexiones")
+        finally:
+            p.kill()
+            p.wait()
+
+
+try:
+    if sys.argv[1:2] == ["haz"] and len(sys.argv) == 5:
+        haz(sys.argv[2], sys.argv[3], int(sys.argv[4], 0))
+    elif sys.argv[1:2] == ["prueba"] and len(sys.argv) == 3:
+        prueba(sys.argv[2])
+    else:
+        sys.exit(__doc__)
+except (OSError, ValueError, KeyError, IndexError, struct.error) as e:
+    sys.exit("%s: %s" % (type(e).__name__, e))
+PYEOF
+}
+
+v2_leg_build() (   # entradas/4  ->  hace la copia aparte, la prueba y recien entonces la pone en su sitio
+  install -d -m 755 "${V2BIN7%/*/*}" "${V2BIN7%/*}" && t=$(mktemp -d "${V2BIN7%/*}/.b-XXXXXX") || exit 1      # no en /tmp: puede ser noexec
+  trap 'rm -rf "$t"' EXIT
+  v2_filtro_src > "$t/v2filtro.py"
+  python3 "$t/v2filtro.py" haz /usr/local/bin/v2ray "$t/v2ray" "$1" && python3 "$t/v2filtro.py" prueba "$t/v2ray" || exit 1
+  mv -f "$t/v2ray" "$V2BIN7"
+)
+
+v2_leg_bin() {   # 0: la copia esta lista para el V2Ray instalado (si V2Ray cambia de version se hace otra)
+  local r c=0x400000
+  [[ -n ${FORCE:-} ]] && rm -f "$BASE/motor.off.v2ray"                 # REPARAR: se vuelve a probar
+  [[ $(uname -m) =~ ^(x86_64|amd64)$ && -x /usr/local/bin/v2ray && ! -f $BASE/motor.off && ! -f $BASE/motor.off.v2ray ]] || return 1
+  [[ $V2BIN7 -nt /usr/local/bin/v2ray ]] && return 0
+  r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] && (( r < 1500 )) && c=0x100000    # 16 millones de conexiones (32 MB); con poca RAM, 4
+  RUN_QUIET=1 run "Preparando V2Ray para $LEG_N personas" v2_leg_build "$c" && return 0
+  logln "v2ray: la copia ampliada no sirve en este VPS o con esta version: sigue el programa oficial"
+  touch "$BASE/motor.off.v2ray"; rm -f "$V2BIN7"
+  return 1
+}
+
+v2_leg_unit() {   # programa y memoria de V2Ray con el modo activado (aparte de su unidad). 0 = cambio algo
+  local txt='' r p=40 g=200
+  if leg_on && [[ -f /etc/systemd/system/v2ray.service ]]; then
+    r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
+    # medido con 6.300 conexiones: si el tope queda por debajo de lo que necesita, gasta cuatro veces mas CPU limpiando memoria
+    (( r < 3500 )) && p=50 g=100
+    txt="[Service]"$'\n'"Environment=GOGC=$g GOMEMLIMIT=$(( r * p / 100 ))MiB"
+    v2_leg_bin && txt+=$'\nExecStart=\n'"ExecStart=$V2BIN7 $(v2_cmd) $V2CFG"
+  fi
+  if [[ -z $txt ]]; then
+    [[ -f $V2DROP ]] || return 1
+    rm -f "$V2DROP"; rmdir "${V2DROP%/*}" 2>/dev/null
+  else
+    [[ -f $V2DROP && $(< "$V2DROP") == "$txt" ]] && return 1
+    mkdir -p "${V2DROP%/*}" && printf '%s\n' "$txt" > "$V2DROP"
+  fi
+  systemctl daemon-reload
+  return 0
+}
+
+v2_verify() {   # verifica V2Ray; si la copia ampliada falla en este VPS, vuelve al programa oficial
+  verify v2ray V2Ray && return 0
+  grep -qs "^ExecStart=$V2BIN7 " "$V2DROP" || return 1
+  warn "La copia ampliada de V2Ray no funciona aqui: se usa el programa oficial."
+  touch "$BASE/motor.off.v2ray"; rm -f "${V2BIN7:?}"
+  v2_leg_unit
+  svc_restart v2ray
+  verify v2ray V2Ray
+}
+
+v2_vless_port() {
+  local n=''
+  rd0 "Nuevo puerto para VLESS [$PORT_VLESS]: " n || return 3
+  [[ -z $n ]] && { info "Sin cambios"; return 0; }
+  port_check vless "$n" || { err "$MSG"; return 1; }
+  [[ $PCHK == "$PORT_VLESS" ]] && { info "Sin cambios"; return 0; }
+  port_set vless "$PCHK"
+  ok "Puerto de VLESS: $PCHK"
+  apply_proto v2ray
+  info "Copia otra vez los enlaces VLESS (USUARIO LEGENDARIO > 2)."
+}
+
+v2_vless_link() {   # nombre uuid
+  local h x; h=$(get_host)
+  x="encryption=none&type=ws&path=$(jq -rn --arg w "$V2PATH" '$w | @uri')"
+  if v2_tls_active; then x+="&security=tls&sni=$h&host=$h"; else x+="&security=none"; fi
+  printf 'vless://%s@%s:%s?%s#%s-VLESS\n' "$2" "$h" "$PORT_VLESS" "$x" "$1"
 }
 
 inst_v2ray() {
@@ -7282,7 +7674,9 @@ inst_v2ray() {
   v2_test || return 1
   svc_restart v2ray
   fw_sync
-  verify v2ray V2Ray
+  v2_verify || return 1
+  leg_v2_altas                                   # los usuarios legendarios tambien entran por V2Ray
+  return 0
 }
 
 # ------------------------------ SlowDNS -------------------------------
@@ -8924,6 +9318,7 @@ ssh_create() {
   useradd -M -s /bin/false -e "$exp" "$u" || { err "No se pudo crear el usuario"; return 1; }
   set_pass "$u" "$p"
   px_del "$u"                                     # una cuenta normal no tiene hora exacta de vencimiento
+  leg_has "$u" && leg_forget "$u"                 # ni es legendaria, aunque lo fuera otra con su nombre borrada por fuera del panel
   if ! db_add "$USERDB" "$u|$p|$exp|$l"; then
     userdel -f "$u" 2>/dev/null
     err "No se pudo guardar $u en la base del panel; no se creo."; return 1
@@ -9036,10 +9431,11 @@ fdate() {   # AAAA-MM-DD -> FD="May10/27" (mes en ingles, como la referencia)
 # Tabla de cuentas: N, nombre, clave, fecha, dias que faltan, limite y estado (ULK = sin
 # bloquear, LOK = bloqueada). Deja los nombres en ACCT[].
 # El archivo puede ser users.db (SSH: con clave y limite) o v2ray.db (V2Ray).
-acct_table() {   # archivo
-  local db=$1 kind=v2 n p e l d c now sta num t r
-  local -A LK=() PXT=()
+acct_table() {   # archivo [ssh]
+  local db=$1 kind=${2:-v2} n p e l d c now sta num t r
+  local -A LK=() PXT=() LG=()
   [[ $db == "$USERDB" ]] && kind=ssh
+  if [[ -s $LEG_DB ]]; then while IFS= read -r n; do [[ -n $n ]] && LG[$n]=1; done < "$LEG_DB"; fi
   ACCT=()
   printf -v now '%(%s)T' -1
   num=$'N\xc2\xb0'
@@ -9067,7 +9463,9 @@ acct_table() {   # archivo
       days_left "$e" "$now"; d=$DL; fdate "$e"
       if (( d < 0 )); then c=$RED; else c=$GRN; fi
       [[ $e == *[0-9]* ]] || d='-'               # cuenta sin vencimiento conocido (creada fuera del panel)
+      [[ $e == "$NUNCA" || ( $e == - && -n ${LG[$n]:-} ) ]] && FD=NUNCA d='-' c=$GRN      # SIN LIMITE
     fi
+    [[ $kind == ssh && $l == 0 ]] && l=S/L       # sin limite de conexiones
     if [[ $kind == ssh ]]; then
       if [[ -n ${LK[$n]:-} ]]; then sta="${RED}LOK"; else sta="${GRN}ULK"; fi
       printf '%s%3d)%s-%s%-14.14s%-14.14s%s%-9s%s%-4s%s%-4s%s%s\n' \
@@ -9082,10 +9480,14 @@ acct_table() {   # archivo
 # Muestra la tabla y deja la cuenta elegida en PICK (por numero o por nombre).
 # Devuelve 3 si se cancela (el menu no pide ENTER en ese caso).
 pick_account() {   # archivo
-  local db=$1 sel n
   PICK=
-  grep -q '^[^|]' "$db" 2>/dev/null || { warn "No hay cuentas creadas"; return 1; }
-  acct_table "$db"
+  grep -q '^[^|]' "$1" 2>/dev/null || { warn "No hay cuentas creadas"; return 1; }
+  acct_table "$1"
+  pick_ask
+}
+pick_ask() {   # pregunta cual de las cuentas de la tabla que se acaba de mostrar (ACCT)
+  local sel n
+  PICK=
   menu_end VOLVER "$BTN_REDW"
   rd "NUMERO O NOMBRE: " sel || return 3
   sel=${sel//[[:space:]]/}
@@ -9171,7 +9573,8 @@ ssh_confirm_delete() {   # all|sel  nombres...
 # borrar, queda en la lista para poder reintentarlo.
 ssh_remove() {   # nombres...
   local u list ses
-  local -a gone=() failed=()
+  local -a gone=() failed=() legs=()
+  for u in "$@"; do leg_has "$u" && usermod -L "$u" >/dev/null 2>&1; done      # cientos de moviles vuelven a entrar al instante: antes se cierra
   ses=$(/usr/local/bin/vps-sessions 2>/dev/null)             # las sesiones de Dropbear corren como root: pkill no las ve
   (( $# > 20 )) && info "Eliminando $# cuentas..."
   for u in "$@"; do
@@ -9191,6 +9594,12 @@ ssh_remove() {   # nombres...
       || err "No se pudo actualizar la lista del panel."
     [[ -s $PX_DB ]] && db_filter "$PX_DB" awk -F'|' -v list="|$list|" 'index(list, "|" $1 "|") == 0'
   fi
+  for u in "${gone[@]}"; do                                  # legendarios: tambien su cuenta V2Ray y todos los que lo usaban
+    leg_has "$u" || continue
+    legs+=("$u"); leg_forget "$u"
+    [[ -z $(leg_v2_id "$u") ]] || /usr/local/bin/vps-v2user borra "$u" >> "$LOG" 2>&1
+  done
+  (( ${#legs[@]} )) && spin "Desconectando a los que lo usaban" leg_cut "${legs[@]}"
   if (( ${#gone[@]} == 1 )); then ok "Usuario ${gone[0]} eliminado"
   elif (( ${#gone[@]} > 1 )); then ok "${#gone[@]} usuarios eliminados"; fi
   if (( ${#failed[@]} )); then err "No se pudo eliminar: ${failed[*]}"; return 1; fi
@@ -9244,6 +9653,19 @@ ssh_delete_all() {
   ssh_remove "${all[@]}"
 }
 
+acct_renew() {   # usuario fecha (AAAA-MM-DD o NUNCA)  ->  cambia su vencimiento en todas partes
+  local e=$2
+  [[ $e == "$NUNCA" ]] && e=''
+  # al renovar, una cuenta de prueba pasa a ser normal (vence por fecha, ya no a una hora exacta)
+  usermod -e "$e" "$1" && db_set "$1" 3 "$2" && px_del "$1" || return 1
+  if grep -qsxF -- "$1" "$LOCKED_F"; then         # vps-cleanup la bloqueo al vencer: vuelve a entrar
+    usermod -U "$1" >/dev/null 2>&1
+    db_filter "$LOCKED_F" awk -v u="$1" '$0 != u'
+  fi
+  leg_has "$1" && leg_v2_fecha "$1" "$2"
+  return 0
+}
+
 ssh_renew() {
   local u d exp
   pick_account "$USERDB" || return $?
@@ -9252,8 +9674,7 @@ ssh_renew() {
   rd_def0 "DIAS DESDE HOY PARA $u [30]:" d 30 || return 3
   [[ $d =~ ^[0-9]+$ ]] || { err "Dias invalidos"; return 1; }
   exp=$(date -d "+$d days" +%F)
-  # al renovar, una cuenta de prueba pasa a ser normal (vence por fecha, ya no a una hora exacta)
-  usermod -e "$exp" "$u" && db_set "$u" 3 "$exp" && px_del "$u" && ok "$u vence el $exp"
+  acct_renew "$u" "$exp" && ok "$u vence el $exp"
 }
 
 ssh_passwd() {
@@ -9337,7 +9758,7 @@ v2_tls_apply() {   # reescribe la config segun el estado de TLS y reinicia V2Ray
   v2_test || return 1
   svc_restart v2ray
   fw_sync
-  verify v2ray V2Ray
+  v2_verify
 }
 
 v2_tls_enable() {
@@ -9416,6 +9837,10 @@ v2_delete() {
   # base, configuracion y V2Ray en marcha en un solo paso (con el candado de las cuentas): ninguna queda a medias
   /usr/local/bin/vps-v2user borra "$n" >> "$LOG" 2>&1 || { err "No se pudo actualizar v2ray.db"; return 1; }
   ok "Cuenta $n eliminada"
+  if leg_has "$n"; then                            # la usan cientos de personas: tambien se corta a los que ya estan dentro
+    systemctl try-restart v2ray >> "$LOG" 2>&1
+    info "El usuario legendario $n sigue en los demas protocolos."
+  fi
 }
 
 v2_renew() {
@@ -9428,6 +9853,7 @@ v2_renew() {
   [[ $d =~ ^[0-9]+$ ]] || { err "Dias invalidos"; return 1; }
   exp=$(date -d "+$d days" +%F)
   /usr/local/bin/vps-v2user renueva "$n" "$exp" >> "$LOG" 2>&1 || { err "No se pudo actualizar v2ray.db"; return 1; }
+  leg_has "$n" && acct_renew "$n" "$exp"           # un usuario legendario vence el mismo dia en todas partes
   ok "$n vence el $exp"
 }
 
@@ -9483,6 +9909,7 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
     squid)     run "Quitando squid" apt-get purge -y squid
                rm -f /etc/systemd/system/squid.service.d/vpspanel.conf ;;
     v2ray)     rm -f /usr/local/bin/v2ray "$V2CFG" /etc/systemd/system/v2ray.service       # las cuentas quedan en v2ray.db
+               rm -f "${V2BIN7:?}" "${BASE:?}/motor.off.v2ray"
                rm -rf "$V2TLS_DIR"; rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
                rm -rf /usr/local/share/v2ray /etc/systemd/system/v2ray.service.d ;;
     udp)       /usr/local/bin/vps-fw udpclean "$PORT_UDP"; rm -rf /etc/udp-custom
@@ -9673,17 +10100,20 @@ dropbear_win() {   # ventana de recepcion por conexion de Dropbear (limita la su
 }
 
 netopt_list() {   # clave|valor|modo   max: solo sube  min: solo baja  set: fija  top: sube el maximo (3 numeros)
-                  # puertos: amplia el rango de salida si es el de fabrica
-  local ct r d=1048576
+                  # puertos: amplia el rango de salida si es el de fabrica  tres: sube los tres numeros
+  local ct r d=1048576 cola=4096 syn=8192 cm=65536
   r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
   (( r < 900 )) && d=524288                        # buffer inicial de los sockets UDP (rafagas sin perdidas)
+  leg_on && cola=32768 syn=32768 cm=262144          # cientos de personas que vuelven a entrar a la vez, con varias conexiones cada una
   printf '%s\n' \
     'net.core.rmem_max|16777216|max' 'net.core.wmem_max|16777216|max' \
     "net.core.rmem_default|$d|max" "net.core.wmem_default|$d|max" \
     'net.ipv4.udp_rmem_min|16384|max' 'net.ipv4.udp_wmem_min|16384|max' \
-    'net.core.netdev_budget|600|max' 'net.ipv4.tcp_max_syn_backlog|8192|max' \
+    'net.core.netdev_budget|600|max' \
+    "net.ipv4.tcp_max_syn_backlog|$syn|max" \
     'net.ipv4.tcp_fin_timeout|30|min' \
-    'net.core.netdev_max_backlog|16384|max' 'net.core.somaxconn|4096|max' \
+    'net.core.netdev_max_backlog|16384|max' \
+    "net.core.somaxconn|$cola|max" \
     'net.core.default_qdisc|fq|set' \
     'net.ipv4.tcp_rmem|16777216|top' 'net.ipv4.tcp_wmem|16777216|top' \
     'net.ipv4.tcp_mtu_probing|1|set' 'net.ipv4.tcp_slow_start_after_idle|0|set' \
@@ -9691,11 +10121,12 @@ netopt_list() {   # clave|valor|modo   max: solo sube  min: solo baja  set: fija
     'net.ipv4.tcp_keepalive_time|300|min' 'net.ipv4.tcp_keepalive_intvl|30|min' \
     'net.ipv4.tcp_keepalive_probes|5|min' 'net.ipv4.tcp_retries2|8|min' \
     'net.ipv4.ip_local_port_range|16384 65000|puertos'
+  leg_on && leg_tcp_mem
   modprobe tcp_bbr 2>/dev/null
   grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null &&
     echo 'net.ipv4.tcp_congestion_control|bbr|set'
   if [[ -e /proc/sys/net/netfilter/nf_conntrack_max ]]; then   # solo si hay NAT (UDP Custom, OpenVPN...)
-    ct=$(( r * 128 )); (( ct < 65536 )) && ct=65536; (( ct > 1048576 )) && ct=1048576
+    ct=$(( r * 128 )); (( ct < cm )) && ct=$cm; (( ct > 1048576 )) && ct=1048576
     printf '%s\n' "net.netfilter.nf_conntrack_max|$ct|max" \
       'net.netfilter.nf_conntrack_tcp_timeout_established|7440|min' \
       'net.netfilter.nf_conntrack_tcp_timeout_time_wait|30|min' \
@@ -9714,6 +10145,8 @@ netopt_target() {   # actual valor modo  ->  valor final (nunca empeora lo que y
          [[ $c =~ ^[0-9]+$ ]] && (( c >= val )) && { echo "$cur"; return; }
          echo "${a:-4096} ${b:-131072} $val"; return ;;
     puertos) [[ $cur == '32768 60999' ]] || { echo "$cur"; return; } ;;   # solo si es el de fabrica
+    tres) read -r a b c <<< "$cur"                                        # los tres numeros a la vez
+         [[ $c =~ ^[0-9]+$ ]] && (( c >= ${val##* } )) && { echo "$cur"; return; } ;;
   esac
   echo "$val"
 }
@@ -10070,7 +10503,7 @@ net_speed() {   # velocidad del propio VPS: el maximo que puede repartir entre t
   echo
   spin "Midiendo la bajada" _speed_get down "$f"; d=$(cat "$f" 2>/dev/null)
   spin "Midiendo la subida" _speed_get up "$f"; u=$(cat "$f" 2>/dev/null)
-  rm -f "$f"
+  rm -f "$f"; NET_DOWN=${d:-0}
   field "BAJADA:" "$(awk -v b="${d:-0}" 'BEGIN { if (b + 0 > 0) printf "%.0f Mbps", b * 8 / 1000000; else print "no disponible" }')"
   field "SUBIDA:" "$(awk -v b="${u:-0}" 'BEGIN { if (b + 0 > 0) printf "%.0f Mbps", b * 8 / 1000000; else print "no disponible" }')"
   echo
@@ -10101,6 +10534,7 @@ menu_netopt() {   # PREPARACION DEL SISTEMA > OPTIMIZAR RED
       2) sub_header "VELOCIDAD DEL VPS"; net_speed ;;
       3) netopt_on || continue
          sub_header "VALORES ORIGINALES"
+         leg_on && warn "Con el usuario legendario ($LEG_N personas) hace falta."
          menu_end1
          rd "QUITAR LA OPTIMIZACION Y VOLVER A LOS VALORES DEL SISTEMA? (s/N): " c
          [[ $c == [sS]* ]] || continue
@@ -10314,6 +10748,7 @@ uninstall_all() {
   menu_end
   rd0 "CONSERVAR LAS COPIAS DE SEGURIDAD? (S/n): " keep || return 3
   NO_AUTOBK=1                                    # desde aqui no se crean mas copias automaticas
+  rm -f "${LEG_ON:?}"; leg_pesos off; v2_leg; v2_leg_unit      # V2Ray queda instalado: con su programa y su configuracion normales
   netopt_on && netopt_revert >/dev/null 2>&1     # el kernel y la red vuelven a los valores que tenian
   while IFS='|' read -r u p _ || [[ -n $u ]]; do
     [[ -n $u ]] || continue
@@ -10344,7 +10779,7 @@ uninstall_all() {
   [[ -x /usr/local/bin/vps-fw ]] && { /usr/local/bin/vps-fw udpclean "$PORT_UDP"; /usr/local/bin/vps-fw clear; }
   systemctl daemon-reload
   rm -rf /etc/udp-custom
-  rm -f /usr/local/bin/{vps-ws.py,vps-proxy.py,vps-probe,vps-fw,vps-sessions,vps-limiter,vps-cleanup,vps-rollback,vps-netopt,badvpn-udpgw,dnstt-server,psiphond,wireguard-go}
+  rm -f /usr/local/bin/{vps-ws.py,vps-proxy.py,vps-probe,vps-fw,vps-sessions,vps-limiter,vps-cleanup,vps-cortar,vps-rollback,vps-netopt,badvpn-udpgw,dnstt-server,psiphond,wireguard-go}
   rm -f /etc/systemd/system/vps-netopt.service "$NETOPT_CONF" "$NETOPT_MODS" "$NETOPT_HASH" "$UDP_RESERVA"
   rm -f /etc/systemd/system/squid.service.d/vpspanel.conf
   rm -f /etc/cron.d/vpspanel /etc/sysctl.d/99-vpspanel.conf /etc/sysctl.d/99-vpspanel-forward.conf
@@ -10396,7 +10831,7 @@ self_install() {
 # Restaurar UNE las cuentas (las de la copia + las actuales que no estan en ella): no borra ninguna.
 # Lo que nunca se copia ni se restaura (temporales, candados y marcas propias de este servidor):
 BK_SKIP='^(\.prep|\.helpers|\.ram|\.netopt(\.base)?|netopt\.(orig|99)|[^/]*\.lock|fw\.(ports|nat)|health\.list|motor\.off.*|.*\.tmp|(.*/)?\.tmp-.*)$'
-BK_DBS='^(users\.db|v2ray\.db|users\.exp|quick\.seq|test\.seq)$'   # se unen aparte al restaurar
+BK_DBS='^(users\.db|v2ray\.db|users\.exp|legendario\.db|vencidas|quick\.seq|test\.seq)$'   # se unen aparte al restaurar
 
 bk_files() { ls -1 "$BK_DIR"/vpspanel-*.tar.gz 2>/dev/null | LC_ALL=C sort -r; }   # la mas reciente primero
 
@@ -10578,7 +11013,7 @@ bk_show() {   # MANIFEST  ->  resumen de la copia
   field "VPS:" "$(mf_get name "$m")  $(mf_get ip "$m")"
   field "VERSION:" "$(mf_get panel_version "$m")"
   field "CUENTAS:" "SSH $(mf_get ssh_users "$m")   V2RAY $(mf_get v2_users "$m")"
-  for k in $(sed -n 's/^protocols=//p' "$m" | head -1 | tr -cd 'a-z '); do
+  for k in $(sed -n 's/^protocols=//p' "$m" | head -1 | tr -cd 'a-z0-9 '); do
     [[ -n ${INST[$k]:-} ]] && pl+="$(proto_label "$k") "
   done
   [[ -n $pl ]] || pl='ninguno'
@@ -10603,10 +11038,10 @@ bk_cfg_fp() {   # huella de la configuracion (sin las bases de cuentas): si camb
 # que faltan, con su contrasena, vencimiento y limite) + las actuales que no estan en ella. Nunca
 # toca cuentas del sistema ni root. Luego aplica puertos, llaves y cuentas a lo que este instalado.
 bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD (no restauradas)
-  local w=$1 s=$1/vpspanel-backup f u p e l h a b k fp0 fp1 ban0 ban1 vw=''
+  local w=$1 s=$1/vpspanel-backup f u p e l h a b k fp0 fp1 ban0 ban1 vw='' leg0
   local -A BH=()
   RST_N=0; RST_BAD=0
-  fp0=$(bk_cfg_fp); ban0=$(cat "$BANNER" 2>/dev/null | sha256sum)
+  fp0=$(bk_cfg_fp); ban0=$(cat "$BANNER" 2>/dev/null | sha256sum); leg0=$(leg_on && echo si)
   if veil_installed; then                        # la copia trae otra ventana VEIL: se cierra la de ahora
     vw=$(veil_win); a=$(sed -n 's/^PORTS=//p' "$s/base/veil/veil.conf" 2>/dev/null | head -n1)
     if [[ -n $a && $a != "$vw" ]]; then /usr/local/bin/vps-veil-fw down; veil_fw_close "$vw"; fi
@@ -10647,6 +11082,11 @@ bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD
     "$s/base/v2ray.db" > "$w/acc.v2"
   db_filter "$V2DB" awk -F'|' 'FILENAME == ARGV[1] { a[$1]; print; next } !($1 in a)' "$w/acc.v2" - \
     || { err "No se pudo escribir v2ray.db"; return 1; }
+  for f in legendario.db vencidas; do           # nombres sueltos: los de la copia + los de ahora, si la cuenta existe
+    cat "$s/base/$f" "$BASE/$f" 2>/dev/null |
+      awk -F'|' 'FILENAME == ARGV[1] { a[$1]; next } ($0 in a) && !v[$0]++' "$USERDB" - > "$w/nombres"
+    if [[ -s $w/nombres ]]; then install -m 600 "$w/nombres" "$BASE/$f"; fi
+  done
   for f in quick.seq test.seq; do               # las secuencias nunca retroceden (no se repiten nombres)
     a=$(cat "$BASE/$f" 2>/dev/null); b=$(cat "$s/base/$f" 2>/dev/null)
     [[ $a =~ ^[0-9]+$ ]] || a=0; [[ $b =~ ^[0-9]+$ ]] || b=0
@@ -10676,6 +11116,7 @@ bk_apply() {   # carpeta_extraida  ->  RST_N (cuentas SSH restauradas) y RST_BAD
     if [[ $fp0 != "$fp1" ]]; then
       info "Aplicando la configuracion a los servicios..."
       [[ $ban0 != "$ban1" ]] && cfg_ssh
+      if [[ -z $leg0 ]] && leg_on; then netopt_apply quiet; cfg_ssh; fi      # la copia trae el VPS preparado para el usuario legendario
       for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon hcr; do apply_proto "$k"; done
       if veil_installed; then                    # el disfraz VEIL toma la clave y la ventana de la copia
         [[ $(veil_win) == "$vw" ]] || veil_fw_open "$(veil_win)"
@@ -10933,8 +11374,9 @@ data_startup() {   # al abrir el panel: recuperacion tras reinstalar o revision 
       echo " limite), los puertos, el nombre, las llaves y los clientes."
       echo
       bk_show "$REC_MAN"
-      for k in $(sed -n 's/^protocols=//p' "$REC_MAN" | head -1 | tr -cd 'a-z '); do
-        [[ -n ${INST[$k]:-} ]] && ! proto_installed "$k" && pl+="$k "
+      for k in $(sed -n 's/^protocols=//p' "$REC_MAN" | head -1 | tr -cd 'a-z0-9 '); do
+        [[ -n ${INST[$k]:-} ]] || continue
+        { proto_installed "$k" && is_on "$k"; } || pl+="$k "       # V2Ray y Squid: al desinstalar el panel quedan, pero detenidos
       done
       line_eq
       if [[ -n $pl ]]; then
@@ -11707,7 +12149,7 @@ udp_reserve() {   # aparta los puertos del panel ahora y en cada arranque (conse
   local f=/proc/sys/net/ipv4/ip_local_reserved_ports cur new k p w='' V
   [[ -r $f ]] || return 0
   cur=$(< "$f"); new=$cur
-  for k in "${PORT_KEYS[@]}"; do
+  for k in "${PORT_KEYS[@]}" $(v2_vless_on && echo vless); do
     svc_port_v "$k"; p=$V
     [[ $p =~ ^[0-9]+$ ]] && (( p >= 1024 )) || continue
     puerto_en_lista "$p" "$new" || new=${new:+$new,}$p
@@ -11956,7 +12398,9 @@ v2_list() {
     e=${e%$'\r'}
     days_left "$e" "$now"; d=$DL
     if (( d < 0 )); then col=$RED; else col=$GRN; fi
-    if [[ $e == *[0-9]* ]]; then d="${e:8:2}/${e:5:2}/${e:0:4}"; else d='--/--/----'; fi
+    if [[ $e == *[0-9]* ]]; then d="${e:8:2}/${e:5:2}/${e:0:4}"
+    elif leg_has "$n"; then d=NUNCA
+    else d='--/--/----'; fi
     printf ' %s%s%s   %sEXPIRA%s %s%s%s\n' "$WHT" "$n" "$RST" "$BLU" "$RST" "$col" "$d" "$RST"
     IFS= read -r d <&"$l"; printf ' %s\n\n' "$d"
     c=$(( c + 1 ))
@@ -11992,6 +12436,449 @@ menu_v2() {
   done
 }
 
+# ------------------------- Usuario legendario -------------------------
+# Un usuario para compartir con cientos de personas a la vez (LEG_N), con fecha de vencimiento o sin ella. Por dentro son dos
+# cuentas con el mismo nombre: una SSH con limite 0 (sirve en todos los protocolos y vps-limiter no la cuenta) y una de V2Ray.
+# Se crean, se renuevan, vencen y se eliminan juntas; LEG_DB solo dice que nombres son legendarios.
+# Quitar el limite no basta para que entren y naveguen bien 700 personas: el "modo" prepara el VPS. Cada cambio sale de poner
+# 700 moviles con el mismo usuario y buscar donde se atascaban (en V2Ray, ver tambien "V2Ray con cientos de personas"):
+#  1. SSH directo (puerto 22): sshd empezaba a rechazar con 300 entradas a la vez; de 700, 166 se quedaban fuera.
+#  2. RAM: con lineas lentas una sesion de OpenSSH ocupa 2,8 MB y una de Dropbear 0,24. Las sesiones de WebSocket, SSL, SOCKS
+#     y HCR usan OpenSSH (gasta menos CPU por MB) mientras sobre RAM y pasan solas a Dropbear bastante antes de que falte.
+#  3. CPU: con todos los nucleos ocupados, cientos de procesos de SSH dejaban sin turno a UDP Custom (un solo proceso): su
+#     latencia llegaba a 350 ms. systemd reparte ahora la CPU entre los servicios y ninguno puede dejar sin turno a otro.
+#  4. Red: colas de entrada para que todos vuelvan a la vez (reinicio del VPS, corte de red), conntrack, y memoria TCP: la que
+#     calcula el kernel es para pocas conexiones y, al llenarse, frena a todos a la vez.
+leg_on()     { [[ -s $LEG_ON ]]; }
+leg_has()    { grep -qxF -- "$1" "$LEG_DB" 2>/dev/null; }
+leg_lines()  {   # sus lineas de users.db
+  [[ ! -s $LEG_DB ]] || awk -F'|' 'FILENAME == ARGV[1] { if ($1 != "") a[$1]; next } $1 in a' "$LEG_DB" "$USERDB"
+}
+leg_forget() { [[ ! -s $LEG_DB ]] || db_filter "$LEG_DB" awk -v u="$1" '$0 != u'; }
+leg_cut()    { /usr/local/bin/vps-cortar "$@" >> "$LOG" 2>&1; }     # cierra todas sus conexiones (tambien UDP Custom y V2Ray)
+
+leg_tcp_mem() {   # memoria total de los sockets TCP, en paginas de 4 KB: hasta un 15-20 % de la RAM (de fabrica, un 9 %)
+  local r; r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=1024
+  if (( r < 1500 )); then echo "net.ipv4.tcp_mem|$(( r * 20 )) $(( r * 28 )) $(( r * 38 ))|tres"
+  else echo "net.ipv4.tcp_mem|$(( r * 28 )) $(( r * 38 )) $(( r * 51 ))|tres"; fi
+}
+leg_red_off() {   # lo que subio el modo vuelve al valor que tenia el sistema; netopt_apply pone despues los suyos
+  local k v
+  for k in net.core.somaxconn net.ipv4.tcp_max_syn_backlog net.ipv4.tcp_mem net.netfilter.nf_conntrack_max; do
+    v=$(sed -n "s/^${k//./\\.}=//p" "$NETOPT_ORIG" 2>/dev/null | head -1)
+    [[ -z $v ]] || sysctl -qw "$k=$v" >> "$LOG" 2>&1
+  done
+}
+
+# Parte de CPU de cada servicio cuando no alcanza para todos (por defecto 100). Con CPU libre no cambia nada. Se cambia en
+# marcha, sin reiniciar. set-property lo guarda en /etc/systemd/system.control: no toca las unidades.
+LEG_CPU=(udp-custom:400 v2ray:400 vps-ws:400 vps-badvpn:400 vps-stunnel:200 vps-sslws:200 vps-wsepro:200 vps-socks:200
+         vps-dropbear:200 vps-hcr:200 vps-hcrssh:200 ssh:200)
+leg_pesos() {   # on | off
+  local x u w n=0 d=/etc/systemd/system.control
+  for x in "${LEG_CPU[@]}"; do
+    u=${x%:*}; w=${x#*:}
+    if [[ $1 == on ]]; then
+      unit_file "$u" && ! grep -qsx "CPUWeight=$w" "$d/$u.service.d/50-CPUWeight.conf" || continue
+      systemctl set-property "$u.service" "CPUWeight=$w" >> "$LOG" 2>&1
+    elif [[ -e $d/$u.service.d/50-CPUWeight.conf ]]; then
+      rm -f "${d:?}/${u:?}.service.d/50-CPUWeight.conf"; rmdir "${d:?}/${u:?}.service.d" 2>/dev/null; n=1
+    fi
+  done
+  (( n )) && systemctl daemon-reload
+  return 0
+}
+
+leg_activar() {   # prepara el VPS para LEG_N personas. Se puede repetir: solo cambia (y reinicia) lo que falte
+  local k
+  panel_lock
+  echo "$LEG_N" > "$LEG_ON"; chmod 600 "$LEG_ON"
+  rm -f "${BASE:?}/motor.off.v2ray"
+  info "Preparando el VPS para $LEG_N personas a la vez..."
+  netopt_apply quiet
+  log_use legendario "Preparar el VPS para $LEG_N personas"
+  ok "Red: colas, conntrack y memoria TCP ampliadas"
+  cfg_ssh && ok "SSH: admite $(( LEG_N * 3 / 2 )) entradas a la vez"
+  for k in ws socks wsepro ssl hcr; do apply_proto "$k" >/dev/null 2>&1; done
+  if proto_installed dropbear; then ok "WebSocket y SSL: con poca RAM pasan a Dropbear"
+  else warn "Sin Dropbear cada persona gasta mucha mas RAM: instalalo."; fi
+  if proto_installed v2ray; then
+    apply_proto v2ray
+    grep -qs "^ExecStart=$V2BIN7 " "$V2DROP" && ok "V2Ray: filtro contra repeticiones ampliado"
+    if v2_vless_on; then ok "V2Ray: VLESS en el puerto $PORT_VLESS (mas ligero)"; else warn "No hay un puerto libre para VLESS."; fi
+  fi
+  leg_pesos on
+  ok "CPU: UDP Custom, V2Ray y WebSocket no se frenan entre si"
+  fw_sync
+  panel_unlock
+  for k in udp v2ray ws; do proto_installed "$k" || info "Falta instalar $(proto_label "$k") (PREPARACION DEL SISTEMA)."; done
+  return 0
+}
+
+leg_desactivar() {   # todo vuelve a quedar como lo deja el panel sin el modo. Los usuarios no cambian
+  local k
+  panel_lock
+  rm -f "${LEG_ON:?}"
+  log_use legendario "Quitar la preparacion para $LEG_N personas"
+  leg_red_off
+  netopt_on && netopt_apply quiet
+  log_use legendario "Quitar la preparacion (servicios)"
+  cfg_ssh
+  for k in ws socks wsepro ssl hcr v2ray; do apply_proto "$k" >/dev/null 2>&1; done
+  leg_pesos off
+  rm -f "${V2BIN7:?}" "${BASE:?}/motor.off.v2ray"
+  save_ports
+  fw_sync
+  panel_unlock
+  return 0
+}
+
+leg_check() {   # V2Ray se actualizo por fuera del panel: su copia ampliada se hace de nuevo (si no, seguiria con la version vieja)
+  leg_on && [[ -s $V2BIN7 && /usr/local/bin/v2ray -nt $V2BIN7 ]] || return 0
+  apply_proto v2ray >/dev/null 2>&1
+}
+
+leg_v2_id() { awk -F'|' -v u="$1" '$1 == u { print $2; exit }' "$V2DB" 2>/dev/null; }   # usuario -> uuid de su cuenta V2Ray
+leg_v2_alta() {   # usuario fecha  ->  crea su cuenta V2Ray si no la tiene (sin V2Ray instalado no hace nada)
+  local f=$2
+  [[ -f $V2CFG && -z $(leg_v2_id "$1") ]] || return 0
+  [[ $f == "$NUNCA" ]] && f=-
+  /usr/local/bin/vps-v2user crea "$1" "$(< /proc/sys/kernel/random/uuid)" "$f" >> "$LOG" 2>&1 ||
+    { err "No se pudo crear su cuenta de V2Ray"; return 1; }
+}
+leg_v2_altas() {   # al instalar V2Ray: los usuarios legendarios que ya habia tambien entran por V2Ray
+  local u e
+  while IFS='|' read -r u _ e _; do leg_v2_alta "$u" "$e"; done < <(leg_lines)
+  return 0
+}
+leg_v2_fecha() {   # usuario fecha  ->  su cuenta V2Ray vence el mismo dia
+  local f=$2
+  [[ $f == "$NUNCA" ]] && f=-
+  [[ -z $(leg_v2_id "$1") ]] || /usr/local/bin/vps-v2user renueva "$1" "$f" >> "$LOG" 2>&1
+}
+
+fecha_ok() {   # texto  ->  FECHA=AAAA-MM-DD si es una fecha real y futura (31/12/2027, 31-12-27 o 2027-12-31); si no, MSG
+  local d m a
+  MSG=''
+  if [[ $1 =~ ^([0-9]{1,2})[/.-]([0-9]{1,2})[/.-]([0-9]{2}|[0-9]{4})$ ]]; then
+    d=${BASH_REMATCH[1]}; m=${BASH_REMATCH[2]}; a=${BASH_REMATCH[3]}; (( ${#a} == 2 )) && a=20$a
+  elif [[ $1 =~ ^([0-9]{4})[/.-]([0-9]{1,2})[/.-]([0-9]{1,2})$ ]]; then
+    a=${BASH_REMATCH[1]}; m=${BASH_REMATCH[2]}; d=${BASH_REMATCH[3]}
+  else MSG="Escribe la fecha asi: 31/12/2027 (dia/mes/ano)"; return 1; fi
+  printf -v FECHA '%04d-%02d-%02d' "$(( 10#$a ))" "$(( 10#$m ))" "$(( 10#$d ))"
+  [[ $(date -u -d "$FECHA" +%F 2>/dev/null) == "$FECHA" ]] || { MSG="Esa fecha no existe: $1"; return 1; }
+  [[ $FECHA > $(date -u +%F) ]] || { MSG="La fecha tiene que ser posterior a hoy"; return 1; }
+  [[ $FECHA < 2100-01-01 ]] || { MSG="Es muy lejana: para eso elige SIN LIMITE"; return 1; }
+  return 0
+}
+fecha_txt() {   # AAAA-MM-DD -> "31/12/2027 (365 dias)" o "NUNCA (SIN LIMITE)"
+  local now DL
+  [[ $1 == "$NUNCA" ]] && { echo "NUNCA (SIN LIMITE)"; return; }
+  printf -v now '%(%s)T' -1; days_left "$1" "$now"
+  if (( DL < 0 )); then echo "VENCIDO EL ${1:8:2}/${1:5:2}/${1:0:4}"
+  else echo "${1:8:2}/${1:5:2}/${1:0:4} ($DL dias)"; fi
+}
+
+leg_pide_fecha() {   # pregunta el vencimiento y lo deja en FECHA (AAAA-MM-DD o NUNCA); 3 = volver
+  local o='' x=''
+  section "VENCIMIENTO"
+  item 1 "SIN LIMITE (NO VENCE NUNCA)" "$GRN"
+  item 2 "ELEGIR UNA FECHA (DIA/MES/ANO)"
+  item 3 "POR DIAS DESDE HOY"
+  menu_end VOLVER "$BTN_REDW"
+  while :; do
+    ask o u || return 3
+    case $o in
+      0) return 3 ;;
+      1) FECHA=$NUNCA; return 0 ;;
+      2) rd0 "FECHA DE VENCIMIENTO (EJ: 31/12/2027): " x || return 3
+         fecha_ok "${x//[[:space:]]/}" && return 0
+         err "$MSG" ;;
+      3) rd_def0 "DIAS DE VALIDEZ [30]:" x 30 || return 3
+         if [[ $x =~ ^[0-9]{1,5}$ ]] && (( 10#$x > 0 )) && fecha_ok "$(date -d "+$(( 10#$x )) days" +%F)"; then return 0; fi
+         err "${MSG:-Dias invalidos}" ;;
+    esac
+  done
+}
+
+leg_ofrece() {   # tras crear el primero: preparar el VPS
+  local c=''
+  leg_on && return 0
+  section "PREPARAR EL VPS PARA $LEG_N PERSONAS"
+  echo " Sin esto el usuario funciona, pero con cientos de"
+  echo " personas a la vez iria lento y muchas no entrarian."
+  echo " V2Ray se reinicia una vez (UDP Custom, solo si hace"
+  echo " falta): los conectados vuelven a entrar solos."
+  [[ ! -f $BASE/netopt.off ]] || info "Se activa tambien OPTIMIZAR RED (17)."
+  menu_end "AHORA NO" "$BTN_REDW"
+  rd "PREPARARLO AHORA? (S/n): " c
+  [[ $c == [nN0]* ]] && { warn "Se puede hacer despues con la opcion 8."; return 0; }
+  if ! proto_installed dropbear; then
+    warn "Dropbear no esta instalado: por WebSocket cada"
+    warn "persona gastaria hasta 10 veces mas RAM."
+    rd "INSTALAR DROPBEAR? (S/n): " c
+    [[ $c == [nN0]* ]] || inst_dropbear
+  fi
+  leg_activar
+}
+
+leg_clave_ok() {   # UDP Custom se escribe en la app como ip:puertos@usuario:clave: esos signos la partirian
+  [[ $1 =~ ^[^[:space:]\|:@]+$ ]] || { err "Sin espacios ni los signos | : @"; return 1; }
+}
+clave_azar() { head -c 512 /dev/urandom | LC_ALL=C tr -dc 'a-km-zA-HJ-NP-Z2-9' | cut -c1-10; }   # sin l, I, O, 0 ni 1: se confunden al copiarla
+
+leg_crear() {
+  local u='' cl='' def=$LEG_USER gen n=2
+  v2_sync
+  while id "$def" >/dev/null 2>&1 || grep -qs "^$def|" "$USERDB" "$V2DB"; do def=$LEG_USER$n; n=$(( n + 1 )); done
+  menu_end1 VOLVER "$BTN_REDW"
+  rd_def0 "NOMBRE DE USUARIO [$def]:" u "$def" || return 3
+  valid_name "$u" || { err "Usuario invalido (3-31 caracteres: a-z 0-9 _ -)"; return 1; }
+  if id "$u" >/dev/null 2>&1 || grep -q "^$u|" "$USERDB"; then err "El usuario ya existe"; return 1; fi
+  if grep -q "^$u|" "$V2DB"; then err "Ya hay una cuenta V2Ray con ese nombre"; return 1; fi
+  gen=$(clave_azar)
+  rd_def0 "CONTRASENA [$gen]:" cl "$gen" || return 3
+  leg_clave_ok "$cl" || return 1
+  leg_pide_fecha || return 3
+  log_use legendario "Crear $u"
+  acct_make "$u" "$cl" "$FECHA" || { err "No se pudo crear el usuario"; userdel -f "$u" 2>/dev/null; return 1; }
+  px_del "$u"
+  if ! db_add "$USERDB" "$u|$cl|$FECHA|0" || ! db_add "$LEG_DB" "$u"; then
+    userdel -f "$u" 2>/dev/null; db_filter "$USERDB" awk -F'|' -v u="$u" '$1 != u'
+    err "No se pudo guardar $u en la base del panel; no se creo."; return 1
+  fi
+  chmod 600 "$LEG_DB"
+  leg_v2_alta "$u" "$FECHA"
+  if ! leg_on; then
+    ok "Usuario $u creado"
+    leg_ofrece
+    [[ -t 1 ]] && pause
+  fi
+  leg_ver "$u" "USUARIO LEGENDARIO CREADO!"
+}
+
+leg_pick() {   # deja en PICK el usuario legendario elegido (si solo hay uno, ese); 3 = volver
+  local l; l=$(leg_lines)
+  PICK=''
+  [[ -n $l ]] || { warn "Todavia no hay ningun usuario legendario."; return 1; }
+  [[ $l == *$'\n'* ]] || { PICK=${l%%|*}; return 0; }
+  acct_table <(printf '%s\n' "$l") ssh
+  pick_ask
+}
+
+leg_ver() {   # usuario [titulo]  ->  todos sus datos, listos para copiar en la app
+  local u=$1 cl='' e='' id h c=''
+  IFS='|' read -r _ cl e _ < <(grep -m1 "^$u|" "$USERDB")
+  [[ -n $e ]] || { err "Usuario no encontrado"; return 1; }
+  if [[ -f $V2CFG && -z $(leg_v2_id "$u") ]]; then         # se borro desde el menu de V2Ray, o V2Ray se instalo por fuera
+    rd "$u NO TIENE CUENTA V2RAY. CREARLA? (S/n): " c
+    [[ $c == [nN0]* ]] || leg_v2_alta "$u" "$e"
+  fi
+  id=$(leg_v2_id "$u"); h=$(get_host)
+  show_ssh_info "$u" "$cl" "$e" "SIN LIMITE" "$(fecha_txt "$e")" "${2:-USUARIO LEGENDARIO}"
+  if proto_installed udp; then
+    printf ' %sUDP CUSTOM:%s\n %s%s:1-65535@%s:%s%s\n' "$BLU" "$RST" "$GRN" "$h" "$u" "$cl" "$RST"
+  fi
+  [[ -f $V2CFG ]] || { info "V2Ray no esta instalado: al instalarlo tambien entrara por ahi."; return 0; }
+  [[ -n $id ]] || return 0
+  section "V2RAY"
+  v2_vless_on && printf ' %sVLESS (MAS LIGERO; PARA APPS QUE LO TENGAN):%s\n %s\n\n' "$BLU" "$RST" "$(v2_vless_link "$u" "$id")"
+  printf ' %sVMESS (SIRVE EN TODAS LAS APPS):%s\n %s\n' "$BLU" "$RST" "$(v2_link "$u" "$id")"
+}
+
+leg_vence() {
+  local u e
+  leg_pick || return $?
+  u=$PICK; e=$(awk -F'|' -v u="$u" '$1 == u { print $3; exit }' "$USERDB")
+  field "USUARIO:" "$u"
+  field "VENCE:" "$(fecha_txt "$e")"
+  leg_pide_fecha || return 3
+  log_use legendario "Vencimiento de $u: $FECHA"
+  acct_renew "$u" "$FECHA" || { err "No se pudo cambiar el vencimiento"; return 1; }
+  if [[ $FECHA == "$NUNCA" ]]; then ok "$u ya no vence nunca"
+  else ok "$u vence el $(fecha_txt "$FECHA")"; info "Deja de funcionar ese dia a las 00:00 UTC."; fi
+}
+
+leg_clave() {
+  local u cl='' c='' gen e id
+  leg_pick || return $?
+  u=$PICK
+  field "USUARIO:" "$u"
+  menu_end VOLVER "$BTN_REDW"
+  gen=$(clave_azar)
+  rd_def0 "NUEVA CONTRASENA [$gen]:" cl "$gen" || return 3
+  leg_clave_ok "$cl" || return 1
+  id=$(leg_v2_id "$u")
+  if [[ -n $id ]]; then
+    rd "CAMBIAR TAMBIEN SU ENLACE DE V2RAY? (s/N): " c
+    [[ $c == 0 ]] && return 3
+    [[ $c == [sS]* ]] || id=''
+  fi
+  rd "DESCONECTAR A LOS QUE USAN LA ANTERIOR? (S/n): " c
+  [[ $c == 0 ]] && return 3
+  log_use legendario "Clave de $u"
+  set_pass "$u" "$cl" && db_set "$u" 2 "$cl" || { err "No se pudo cambiar la contrasena"; return 1; }
+  if [[ -n $id ]]; then
+    e=$(awk -F'|' -v u="$u" '$1 == u { print $3; exit }' "$USERDB")
+    /usr/local/bin/vps-v2user borra "$u" >> "$LOG" 2>&1 && leg_v2_alta "$u" "$e"
+  fi
+  ok "Nueva contrasena de $u: $cl"
+  if [[ $c != [nN]* ]]; then spin "Desconectando" leg_cut "$u"; ok "Todos tienen que entrar con la nueva"; fi
+  [[ -z $id ]] || info "Reparte tambien el enlace nuevo (opcion 2)."
+  return 0
+}
+
+leg_borrar() {
+  local c=''
+  leg_pick || return $?
+  field "USUARIO:" "$PICK"
+  warn "Se borra tambien su cuenta de V2Ray y se desconecta"
+  warn "a todos los que lo usan. UDP Custom y V2Ray se"
+  warn "reinician: los demas usuarios vuelven a entrar solos."
+  menu_end VOLVER "$BTN_REDW"
+  rd "ELIMINAR $PICK? (s/N): " c
+  [[ $c == [sS]* ]] || return 3
+  ssh_remove "$PICK"
+}
+
+udp_users() {   # usuario -> moviles suyos conectados ahora por UDP Custom (segun su registro desde que arranco)
+  local i; i=$(systemctl show -p InvocationID --value udp-custom 2>/dev/null)
+  is_on udp && [[ -n $i ]] || { echo 0; return; }
+  journalctl -q "_SYSTEMD_INVOCATION_ID=$i" -n 500000 -o cat --no-pager 2>/dev/null | awk -v u="[user:$1]" '
+    match($0, /\[src:[^]]+\]/) { s = substr($0, RSTART, RLENGTH)
+      if (/Client connected/) { if (index($0, u)) on[s] = 1 } else if (/Client disconnected/) delete on[s] }
+    END { n = 0; for (s in on) n++; print n }'
+}
+
+leg_conectados() {
+  local u n=0 o=0 d=0 x nv ni p FW=22
+  leg_pick || return $?
+  u=$PICK
+  info "Contando..."
+  n=$(/usr/local/bin/vps-sessions 2>/dev/null | awk -v u="$u" '$1 == u { n++ } END { print n + 0 }')
+  d=$(udp_users "$u")
+  for x in server server-udp; do nv=$(grep -cs "^CLIENT_LIST,$u," "/run/openvpn-server/status-$x.log"); o=$(( o + ${nv:-0} )); done
+  p="sport = :$PORT_V2RAY"; v2_vless_on && p+=" or sport = :$PORT_VLESS"
+  read -r nv ni < <(ss -Htn state established "( $p )" 2>/dev/null |
+    awk '{ a = $4; sub(/:[0-9]+$/, "", a); if (!(a in v)) { v[a]; k++ } } END { print NR + 0, k + 0 }')
+  sub_header "CONECTADOS AHORA: ${u^^}"
+  field "SSH, WEBSOCKET Y SSL:" "$n" "$GRN"
+  field "UDP CUSTOM:" "$d" "$GRN"
+  (( o )) && field "OPENVPN:" "$o" "$GRN"
+  field "TOTAL:" "$(( n + d + o )) personas" "$LYE"
+  if is_on v2ray; then
+    line_dash
+    field "V2RAY (TODOS):" "$nv conexiones, $ni IP" "$GRN"
+    echo " V2Ray no dice de quien es cada conexion, y una app"
+    echo " abre varias por persona."
+  fi
+  line_eq
+  sys_stats
+  field "CPU EN USO:" "$CPU_P%"
+  field "RAM LIBRE:" "$RAM_F de $RAM_T"
+}
+
+leg_capacidad() {   # que tiene este VPS para LEG_N personas y que le falta
+  local r n sw a x y c='' st
+  r=$(ram_mb); [[ $r =~ ^[0-9]+$ ]] || r=0
+  n=$(nproc 2>/dev/null || echo 1)
+  read -r _ a sw < <(mem_line)
+  section "PARA $LEG_N PERSONAS A LA VEZ"
+  if (( r < 1500 )); then st=bad; elif (( r < 3000 )); then st=warn; else st=ok; fi
+  nline "RAM:" "$(fmt_mb "$r") (ideal 4Gi)" "$st"
+  if (( n < 2 )); then st=warn; else st=ok; fi    # medido con 770 Mbps: entre 0,2 (WebSocket) y 0,6 nucleos (UDP Custom, Dropbear)
+  nline "CPU:" "$n nucleos (minimo 2)" "$st"
+  if (( sw > 0 )); then nline "SWAP:" "$(fmt_mb "$sw")" ok
+  elif (( r < 3000 )); then nline "SWAP:" "sin swap (activa el 18)" warn
+  else nline "SWAP:" "no hace falta" ok; fi
+  if leg_on; then nline "MODO $LEG_N:" "activado" ok; else nline "MODO $LEG_N:" "apagado (opcion 8)" bad; fi
+  x=$(sshd -T 2>/dev/null | awk '$1 == "maxstartups" { split($2, a, ":"); print a[1]; exit }')
+  if (( ${x:-0} >= LEG_N )); then st=ok; else st=bad; fi
+  nline "SSH DIRECTO:" "${x:-?} entradas a la vez" "$st"
+  x=$(sysv net.core.somaxconn); if (( ${x:-0} >= LEG_N * 10 )); then st=ok; else st=warn; fi
+  nline "COLAS DE RED:" "${x:-?} por servicio" "$st"
+  x=$(sysv net.netfilter.nf_conntrack_max); y=$(sysv net.netfilter.nf_conntrack_count)
+  if [[ $x =~ ^[0-9]+$ ]]; then
+    if (( x < LEG_N * 200 )); then st=warn; else st=ok; fi
+    nline "CONNTRACK:" "${y:-?} de $x" "$st"
+  fi
+  if proto_installed dropbear; then nline "DROPBEAR:" "instalado (ahorra RAM)" ok; else nline "DROPBEAR:" "no instalado" warn; fi
+  if proto_installed v2ray; then
+    if grep -qs "^ExecStart=$V2BIN7 " "$V2DROP"; then nline "V2RAY VMESS:" "filtro ampliado" ok
+    else nline "V2RAY VMESS:" "filtro de fabrica" warn; fi
+    if v2_vless_on; then nline "V2RAY VLESS:" "puerto $PORT_VLESS" ok; else nline "V2RAY VLESS:" "apagado" warn; fi
+  fi
+  section "RAM PARA $LEG_N PERSONAS (APROX.)"       # MB por persona medidos con lineas lentas, que son las que mas gastan
+  prow "UDP CUSTOM" "$(fmt_mb "$(( LEG_N * 7 / 10 ))")" "WEBSOCKET" "$(fmt_mb "$(( LEG_N / 2 ))")"
+  ! proto_installed v2ray || prow "V2RAY VLESS" "$(fmt_mb "$(( LEG_N * 11 / 10 ))")" "V2RAY VMESS" "$(fmt_mb "$(( LEG_N * 14 / 10 ))")"
+  prow "LIBRE AHORA" "$(fmt_mb "${a:-0}")"
+  line_eq
+  echo " Lo demas lo pone la linea del VPS: se reparte entre"
+  echo " todos los que descargan en ese momento."
+  menu_end VOLVER "$BTN_REDW"
+  rd "MEDIR LA LINEA AHORA (USA ~35 MB)? (s/N): " c
+  [[ $c == [sS]* ]] || return 3
+  net_speed
+  [[ ${NET_DOWN%%.*} =~ ^[1-9][0-9]*$ ]] || return 0
+  field "POR PERSONA:" "$(awk -v b="$NET_DOWN" -v n="$LEG_N" 'BEGIN { printf "%.1f Mbps si las %d descargan a la vez", b * 8 / 1000000 / n, n }')"
+}
+
+leg_modo() {
+  local c=''
+  if leg_on; then
+    field "MODO $LEG_N:" "ACTIVADO" "$GRN"
+    echo " Si lo quitas, los usuarios legendarios siguen, pero"
+    echo " el VPS deja de estar preparado para tanta gente."
+    echo " V2Ray se reinicia una vez y sus enlaces VLESS dejan"
+    echo " de servir (los VMESS siguen)."
+    menu_end "VOLVER" "$BTN_REDW"
+    rd "QUITARLO? (s/N): " c
+    [[ $c == [sS]* ]] || return 3
+    spin "Quitando la preparacion" leg_desactivar
+    ok "Modo de $LEG_N personas DESACTIVADO"
+  else
+    field "MODO $LEG_N:" "APAGADO" "$RED"
+    leg_ofrece
+  fi
+}
+
+menu_legend() {   # PREPARACION DEL SISTEMA > USUARIO LEGENDARIO
+  local o l ON_W=33
+  while :; do
+    sub_header "USUARIO LEGENDARIO" "$LYE"
+    l=$(leg_lines)
+    if [[ -n $l ]]; then acct_table <(printf '%s\n' "$l") ssh
+    else echo " Un usuario sin limite de conexiones, para que lo usen"
+         echo " unas $LEG_N personas a la vez, con fecha de"
+         echo " vencimiento o sin ella."; fi
+    line_eq
+    item 1 "CREAR USUARIO LEGENDARIO" "$GRN"
+    item 2 "VER SUS DATOS Y ENLACES"
+    item 3 "CAMBIAR VENCIMIENTO (FECHA O SIN LIMITE)"
+    item 4 "CAMBIAR CONTRASENA"
+    item 5 "ELIMINAR USUARIO LEGENDARIO" "$RED"
+    line_dash
+    item 6 "CONECTADOS AHORA"
+    item 7 "CAPACIDAD DE ESTE VPS"
+    item_on 8 "VPS PREPARADO PARA $LEG_N A LA VEZ" leg_on
+    menu_end VOLVER "$BTN_REDW"
+    ask o u || return
+    case $o in
+      1) sub_header "CREAR USUARIO LEGENDARIO";     leg_crear;      [[ $? == 3 ]] && continue ;;
+      2) sub_header "DATOS DEL USUARIO LEGENDARIO"; leg_pick && leg_ver "$PICK"; [[ $? == 3 ]] && continue ;;
+      3) sub_header "CAMBIAR VENCIMIENTO";          leg_vence;      [[ $? == 3 ]] && continue ;;
+      4) sub_header "CAMBIAR CONTRASENA";           leg_clave;      [[ $? == 3 ]] && continue ;;
+      5) sub_header "ELIMINAR USUARIO LEGENDARIO";  leg_borrar;     [[ $? == 3 ]] && continue ;;
+      6) sub_header "CONECTADOS AHORA";             leg_conectados; [[ $? == 3 ]] && continue ;;
+      7) sub_header "CAPACIDAD DE ESTE VPS";        leg_capacidad;  [[ $? == 3 ]] && continue ;;
+      8) sub_header "VPS PREPARADO PARA $LEG_N PERSONAS"; leg_modo;  [[ $? == 3 ]] && continue ;;
+      0) return ;;
+      *) continue ;;
+    esac
+    pause
+  done
+}
+
 # ------------------------------ Protocolos ----------------------------
 pget() { local v=${PVAR[$1]}; printf '%s' "${!v}"; }
 
@@ -12009,6 +12896,7 @@ save_ports() {
   {
     for k in "${PORT_KEYS[@]}"; do echo "${PVAR[$k]}=$(pget "$k")"; done
     echo "V2PATH=$V2PATH"
+    ! leg_on || echo "PORT_VLESS=$PORT_VLESS"
   } > "$BASE/ports.conf"
 }
 
@@ -12019,7 +12907,7 @@ load_ports() {   # lee /etc/vpspanel/ports.conf validando cada linea
       k=${l%%=*}; v=${l#*=}
       case $k in
         PORT_DROPBEAR|PORT_SSL|PORT_BADVPN|PORT_WS|PORT_SQUID|PORT_V2RAY|PORT_UDP|PORT_SLOWDNS|\
-        PORT_SOCKS|PORT_WSEPRO|PORT_OVPN|PORT_OVPNUDP|PORT_WG|PORT_PSIPHON|PORT_HCR)
+        PORT_SOCKS|PORT_WSEPRO|PORT_OVPN|PORT_OVPNUDP|PORT_WG|PORT_PSIPHON|PORT_HCR|PORT_VLESS)
           if [[ $v =~ ^[0-9]{1,5}$ ]] && (( 10#$v >= 1 && 10#$v <= 65535 )); then
             [[ $k == PORT_HCR ]] && h=1
             printf -v "$k" '%s' "$(( 10#$v ))"
@@ -12054,7 +12942,7 @@ port_check() {   # clave puerto -> 0 si sirve (deja el numero en PCHK); si no, e
   if ! [[ $p =~ ^[0-9]{1,5}$ ]] || (( 10#$p < 1 || 10#$p > 65535 )); then MSG="Puerto invalido (1-65535)."; return 1; fi
   p=$(( 10#$p ))
   [[ $k == psiphon ]] && (( p == 65535 )) && { MSG="Psiphon usa este puerto y el siguiente."; return 1; }
-  for o in "${PORT_KEYS[@]}"; do
+  for o in "${PORT_KEYS[@]}" $(v2_vless_on && echo vless); do
     [[ $o == "$k" ]] && continue
     if { is_udp_key "$o" && is_udp_key "$k"; } || { ! is_udp_key "$o" && ! is_udp_key "$k"; }; then
       for x in $(key_ports "$o"); do
@@ -12087,6 +12975,7 @@ port_set() { printf -v "${PVAR[$1]}" '%s' "$2"; save_ports; }
 v2_tune() {
   local t rc=1
   [[ -f $V2CFG ]] && command -v jq >/dev/null 2>&1 || return 1
+  v2_leg && rc=0
   if [[ -n ${RAM_NEW:-} ]] && ! jq -e --argjson b "$(v2_buf)" '.policy.levels["0"].bufferSize == $b' "$V2CFG" >/dev/null 2>&1; then
     v2_edit --argjson b "$(v2_buf)" '.policy.levels["0"].bufferSize = $b' && rc=0
   fi
@@ -12113,9 +13002,10 @@ v2_apply() {   # puerto y path de V2Ray en su config (sin tocar las cuentas)
   rm -f "$t"
   v2_test || return 1
   v2_tune
+  v2_leg_unit
   svc_restart v2ray
   fw_sync
-  verify v2ray V2Ray
+  v2_verify
 }
 
 apply_proto() {   # clave -> reescribe su configuracion con los puertos actuales (solo si esta instalado)
@@ -12208,6 +13098,7 @@ ports_reset() {
   [[ $c == [sS] ]] || return 3
   for k in "${PORT_KEYS[@]}"; do printf -v "${PVAR[$k]}" '%s' "${PDEF[$k]}"; done
   V2PATH=/v2ray
+  if v2_vless_on; then PORT_VLESS=${PDEF[vless]}; v2_vless_libre; fi
   save_ports
   ok "Puertos restaurados"
   for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon hcr; do apply_proto "$k"; done
@@ -12249,7 +13140,7 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
     sub="PUERTO: $(svc_port "$k")"
     [[ $k == ws ]]       && sub+=" >> $SSH_PORT"
     [[ $k == wsepro ]]   && sub+=" >> $(wsepro_target)"
-    [[ $k == v2ray ]]    && sub+="   PATH: $V2PATH"
+    [[ $k == v2ray ]]    && sub+="   PATH: $V2PATH" && v2_vless_on && sub+="   VLESS: $PORT_VLESS"
     [[ $k == slowdns ]]  && sub+="   NS: $(cat "$BASE/slowdns/ns" 2>/dev/null || echo -)"
     [[ $k == psiphon ]]  && sub+=" (OSSH)  $(( PORT_PSIPHON + 1 )) (MEEK)"
     [[ $k == openvpn ]]  && sub+="/$(ovpn_proto)"
@@ -12268,6 +13159,7 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
     line_dash
     pm_add "CAMBIAR PUERTO" port
     [[ $k == v2ray ]]   && pm_add "CAMBIAR PATH" path
+    [[ $k == v2ray ]] && v2_vless_on && pm_add "CAMBIAR PUERTO DE VLESS" vless
     [[ $k == slowdns ]] && pm_add "CAMBIAR NAMESERVER" ns
     if (( inst )); then
       case $k in
@@ -12298,6 +13190,7 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
       toggle|install) proto_action "$k" ;;
       port)      proto_port "$k" ;;
       path)      v2_path_set ;;
+      vless)     v2_vless_port ;;
       ns)        slowdns_ns ;;
       ovpnfile)  if [[ $k == ovpnudp ]]; then ovpnudp_show; else ovpn_show; fi ;;
       veilon)    inst_veil ;;
@@ -12381,6 +13274,8 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
     qcell a 17 'OPTIMIZAR RED' netopt_on;  qcell b 22 'CLAVE Y ACCESO ROOT';                     qrow "$a" "$b"
     qcell a 18 'MEMORIA SWAP' swap_on;     qcell b 23 'REINICIAR SERVICIOS';                     qrow "$a" "$b"
     line_eq
+    item 29 "USUARIO LEGENDARIO ($LEG_N A LA VEZ)" "$LYE"
+    line_eq
     item 24 "NOMBRE DEL VPS"  "$DBL"
     item 25 "VISTA DEL PANEL" "$BLU"
     line_eq
@@ -12414,6 +13309,7 @@ menu_system() {   # PREPARACION DEL SISTEMA: puertos activos, protocolos y confi
       26) toggle_autostart ;;
       27) toggle_autodel ;;
       28) toggle_watchdog ;;
+      29) menu_legend; continue ;;
       30) proto_menu ovpnudp "OPENVPN UDP"; continue ;;
       31) proto_menu hcr "HCR TUNNEL"; continue ;;
       *)  if [[ $o =~ ^[0-9]+$ ]] && (( o >= 1 && o <= MENU_N )); then
