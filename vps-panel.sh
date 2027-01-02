@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v4.3.1 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v4.3.2 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
 #  BadVPN-UDPGW, UDP Custom, HCR Tunnel, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
@@ -207,6 +207,16 @@
 #    los demas servicios, y si no lo reinicia (sin cortar a quien ya esta conectado).
 #  - Se aplica solo al abrir el panel actualizado. Solo se reinicia SSH, y las sesiones abiertas siguen.
 #
+#  4.3.2: VMESS SIN SORPRESAS AL CAMBIAR DE PUERTO.
+#  - VLESS viene apagado y el usuario legendario sale solo con VMess. Antes se encendia al preparar el VPS, en un puerto aparte
+#    que muchos proveedores tienen cerrado, y su enlace salia el primero: parecia que el usuario no funcionaba. Al actualizar se
+#    apaga donde estaba, sin cortar a los de VMess. Para encenderlo: PREPARACION DEL SISTEMA > V2RAY.
+#  - Oracle, AWS y otros tienen un firewall propio, fuera del VPS, y el panel no avisaba: el cambio de puerto se hacia bien pero
+#    no entraba nadie. Ahora, antes de cambiar un puerto y al instalar, comprueba si llega desde Internet y, si no, lo dice.
+#  - Al crear una cuenta de V2Ray o ver los datos de un usuario legendario, el panel entra con ella por VMess y dice si funciona.
+#  - Con dos sesiones del panel abiertas, la otra seguia con los puertos de antes: los daba en los enlaces y podia volver a
+#    ponerlos. Ahora cada sesion toma los puertos nuevos antes de hacer nada.
+#
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
 #    VPSPANEL_COLOR=256 vpspanel       terminal sin colores de 24 bits (aproximado)
@@ -220,7 +230,7 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=4.3.1
+VERSION=4.3.2
 PREP_V=3      # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
@@ -260,7 +270,7 @@ BK_KEEP_EV=15              # copias manuales y de antes de actualizar, restaurar
 BK_FORMAT=1                # formato de las copias (MANIFEST: format=1)
 SCRIPT_BK=$BK_DIR/scripts  # versiones anteriores del panel (vps-rollback)
 PANEL_BIN=${VPSPANEL_BIN:-/usr/local/bin/vpspanel}
-HELPERS_V=13               # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
+HELPERS_V=14               # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
 # Enlace RAW del instalador en tu repositorio: en ACTUALIZAR PANEL basta con ENTER. Si alguna vez
 # actualizas desde otro enlace, el panel recuerda ese (/etc/vpspanel/update.url) y lo usa primero.
 UPDATE_URL='https://raw.githubusercontent.com/kevinred09/vps-panel-happyservers/main/vps-panel.sh'
@@ -310,7 +320,7 @@ PORT_OVPNUDP=${PORT_OVPNUDP:-1194}   # OpenVPN UDP (el 1194/udp y el 1194/tcp so
 PORT_WG=${PORT_WG:-51820}            # WireGuard (UDP)
 PORT_PSIPHON=${PORT_PSIPHON:-3001}   # Psiphon: OSSH en este puerto y MEEK en el siguiente
 PORT_HCR=${PORT_HCR:-8888}           # HCR Tunnel (TCP): con y sin TLS en el mismo puerto
-PORT_VLESS=${PORT_VLESS:-2052}       # VLESS por WebSocket en V2Ray (solo con el modo del usuario legendario)
+PORT_VLESS=${PORT_VLESS:-2052}       # VLESS por WebSocket en V2Ray (viene apagado; solo con el modo del usuario legendario)
 UDPCUSTOM_URL=${UDPCUSTOM_URL:-}
 
 # Puertos personalizables (Protocolos > Cambiar puerto). PVAR: variable de cada protocolo.
@@ -384,6 +394,7 @@ LEG_N=700                           # personas a la vez, con el mismo usuario, p
 LEG_USER=legendario                 # nombre que se propone al crearlo
 LEG_DB=$BASE/legendario.db          # sus nombres, uno por linea (clave, fecha y limite estan en users.db, como los demas)
 LEG_ON=$BASE/legendario.on          # existe si el VPS esta preparado para LEG_N personas
+V2VLESS=$BASE/vless.on              # existe si se encendio VLESS (viene apagado: con VMess basta)
 NUNCA=9999-12-31                    # asi se guarda "no vence nunca" en users.db: lo entienden las copias y las versiones anteriores
 LOCKED_F=$BASE/vencidas             # cuentas que se bloquearon al vencer (con AUTO-ELIMINAR apagado): al renovarlas se abren
 V2BIN7=/usr/local/lib/vpspanel/legendario/v2ray      # copia de V2Ray con la lista contra repeticiones ampliada (v2_leg_bin)
@@ -656,6 +667,7 @@ ask() {   # variable [estilo]  ->  pide la opcion del menu (los numeros se norma
   esac
   printf ' %s%s%s ' "$col" "$txt" "$RST"
   read -r r || return 1
+  ports_fresh
   [[ $r =~ ^[0-9]+$ ]] && r=$(( 10#$r ))
   printf -v "$1" '%s' "$r"
 }
@@ -1143,6 +1155,33 @@ fw_rule() {   # puerto proto -> 0 si iptables tiene la regla del panel que lo ab
   iptables -w -S INPUT 2>/dev/null | grep -q -- "-p $2 -m $2 --dport $1 .*--comment vpspanel"
 }
 
+# Oracle, AWS, Google y otros filtran tambien por fuera del VPS (Security List, Security Group...): ahi el panel no puede abrir
+# nada, pero si saber que un puerto no llega. Solo cuando la IP publica la pone el proveedor (no esta en la tarjeta de red).
+port_fuera() { [[ -z ${IP:-} ]] || probe llega "$1" "$IP" "${2:-tcp}" "$SSH_PORT"; }      # puerto [tcp|udp] -> abierto, cerrado o nada
+port_cerrado() {   # puerto tcp|udp  ->  lo que hay que hacer cuando el proveedor lo tiene cerrado
+  warn "El puerto $1/$2 esta CERRADO en el"
+  warn "firewall de tu proveedor: no entra nadie."
+  warn "Abrelo en su pagina (en Oracle: Security"
+  warn "List) o usa otro puerto."
+}
+port_entra() {   # clave puerto  ->  1 si el proveedor lo tiene cerrado, y lo dice
+  local pr=tcp r
+  [[ ${PORT_YA:-} != "$1 $2" ]] || return 0                 # ya se miro en esta misma accion
+  case $1 in badvpn|slowdns) return 0 ;; openvpn) pr=$(ovpn_proto) ;; esac      # BadVPN es interno y SlowDNS entra por el 53
+  ! is_udp_key "$1" || pr=udp
+  r=$(port_fuera "$2" "$pr"); FUERA_NO=
+  [[ -n $r ]] || FUERA_NO=1                                 # desde este VPS no se puede saber: verify no vuelve a esperar
+  [[ $r == cerrado ]] || return 0
+  port_cerrado "$2" "$pr"
+  return 1
+}
+port_igual() {   # clave puerto  ->  0 si se puede poner; si el proveedor lo tiene cerrado, lo dice y pregunta
+  local c=''
+  port_entra "$1" "$2" && return 0
+  rd "PONERLO DE TODAS FORMAS? (s/N): " c
+  [[ $c == [sS]* ]]
+}
+
 # ------------------------------ Verificacion --------------------------
 probe() { python3 /usr/local/bin/vps-probe "$@" 2>&1; }
 
@@ -1218,6 +1257,7 @@ verify() { # clave nombre  ->  espera a que quede activo, escuchando y respondie
         if why=$(check_proto "$k"); then
           ok "$nm activo y respondiendo ($why)"
           logln "verificado: $nm -> $why"
+          [[ ! -t 1 || -n ${FUERA_NO:-} ]] || port_entra "$k" "$(svc_port "$k")"
           return 0
         fi ;;
       failed) why="el servicio fallo al iniciar"; break ;;
@@ -5350,6 +5390,9 @@ PYEOF
   vps-probe wg      PUERTO [IFAZ]     la interfaz de WireGuard existe
   vps-probe hcr     PUERTO [MODO]     HCR: crea una sesion, baja el banner SSH y la cierra (auto: sin TLS y con TLS)
   vps-probe hcrping PUERTO [MODO]     HCR: responde a una peticion, sin entrar a SSH
+  vps-probe vmess   PUERTO UUID PATH [SNI]   V2Ray: entra con esa cuenta por VMess y lo que manda vuelve
+  vps-probe llega   PUERTO IP tcp|udp SSH    el firewall del proveedor deja entrar a ese puerto (abierto, cerrado o nada si
+                                      no se puede saber desde aqui)
   vps-probe watch [LISTA ESTADO REGISTRO]
                                       vigilante (cada minuto desde cron): levanta los servicios
                                       caidos y reinicia los que dejan de responder
@@ -5734,7 +5777,124 @@ def p_hcr(port, modo="auto"):
     return "HCR%s -> %s" % ({"plain": "", "tls": " con TLS"}.get(modo, " sin TLS y con TLS"), b.decode("latin1", "replace") or "responde")
 
 
-MODES = {"banner": p_banner, "ws": p_ws, "tls": p_tls, "connect": p_connect, "socks5": p_socks5,
+def p_vmess(port, uid, path, sni="-"):
+    """como lo haria una app: un V2Ray aparte hace de movil, entra con la cuenta y manda unos bytes que tienen que volver"""
+    import json
+    import subprocess
+    import tempfile
+    import threading
+    prog = "/usr/local/bin/v2ray"
+    eco = socket.socket()
+    eco.bind(("127.0.0.1", 0))
+    eco.listen(8)
+
+    def vuelve():
+        while True:
+            c = eco.accept()[0]
+            b = c.recv(64)
+            if b:
+                c.sendall(b)
+            c.close()
+    threading.Thread(target=vuelve, daemon=True).start()
+    libre = socket.socket()
+    libre.bind(("127.0.0.1", 0))
+    entra = libre.getsockname()[1]
+    libre.close()
+    red = {"network": "ws", "wsSettings": {"path": path}}
+    if sni != "-":
+        red.update(security="tls", tlsSettings={"serverName": sni, "allowInsecure": True, "alpn": ["http/1.1"]})
+    cfg = {"log": {"loglevel": "warning", "access": "none"},
+           "inbounds": [{"listen": "127.0.0.1", "port": entra, "protocol": "dokodemo-door",
+                         "settings": {"address": "127.0.0.1", "port": eco.getsockname()[1], "network": "tcp"}}],
+           "outbounds": [{"protocol": "vmess", "streamSettings": red, "settings": {"vnext": [
+               {"address": HOST, "port": port, "users": [{"id": uid, "alterId": 0, "security": "auto"}]}]}}]}
+    with tempfile.TemporaryDirectory() as d:                 # solo root lo puede leer: lleva la cuenta
+        with open(d + "/c.json", "w") as f:
+            json.dump(cfg, f)
+        v4 = b"V2Ray 4." in subprocess.run([prog, "-version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout[:40]
+        p = subprocess.Popen([prog] + ([] if v4 else ["run"]) + ["-config", d + "/c.json"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            fin = time.time() + 12
+            while True:
+                try:
+                    s = socket.create_connection(("127.0.0.1", entra), 2)
+                    break
+                except OSError:
+                    if p.poll() is not None or time.time() > fin:
+                        raise Fail("no se pudo hacer la prueba (V2Ray no arranca como cliente)")
+                    time.sleep(0.05)
+            m, v, ini = os.urandom(24), b"", time.time()
+            s.settimeout(6)                                  # a una cuenta que no conoce, V2Ray la deja esperando
+            try:
+                s.sendall(m)
+                while len(v) < len(m):
+                    b = s.recv(64)
+                    if not b:
+                        break
+                    v += b
+            except OSError:
+                pass
+            if v != m:
+                raise Fail("V2Ray no acepta la cuenta")
+            return "la cuenta entra (%d ms)" % ((time.time() - ini) * 1000)
+        finally:
+            p.kill()
+            p.wait()
+
+
+def p_llega(port, ip, proto="tcp", sshd="22"):
+    """Se llama a la IP publica desde el propio VPS. Si la pone el proveedor por fuera (Oracle, AWS...), el paquete sale, pasa
+    por su firewall y vuelve a entrar: aqui se ve llegar, antes de que lo toque el firewall del sistema. El puerto SSH, por el
+    que se administra, sirve de control: si tampoco vuelve, no se puede saber."""
+    import ctypes
+    s = socket.socket()
+    try:
+        s.bind((ip, 0))
+        return ""                                            # la IP es de este equipo: lo que se le manda no sale de aqui
+    except OSError:
+        pass
+    finally:
+        s.close()
+    dir_ip = socket.inet_aton(ip)
+    oye = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x0800))
+    # solo lo que viene de esa misma IP: con cientos de personas navegando no se pierde nada
+    filtro = b"".join(struct.pack("=HBBI", *x) for x in (
+        (0x20, 0, 0, 12), (0x15, 0, 1, struct.unpack(">I", dir_ip)[0]), (6, 0, 0, 128), (6, 0, 0, 0)))
+    mem = ctypes.create_string_buffer(filtro)
+    oye.setsockopt(socket.SOL_SOCKET, 26, struct.pack("@HP", 4, ctypes.addressof(mem)))      # SO_ATTACH_FILTER
+    oye.settimeout(0.1)
+    quiere, control = (port, proto), (int(sshd), "tcp")
+    visto, abiertos, ini, n = set(), [], time.time(), 0
+    while quiere not in visto:
+        t = time.time() - ini
+        if t > 3:
+            return "cerrado" if control in visto else ""
+        if t >= n * 0.9:                                     # se repite: un paquete se puede perder
+            n += 1
+            for p, pr in {quiere, control} - visto:
+                c = socket.socket(socket.AF_INET, socket.SOCK_STREAM if pr == "tcp" else socket.SOCK_DGRAM)
+                c.setblocking(False)
+                abiertos.append(c)
+                try:
+                    c.connect((ip, p))
+                    if pr == "udp":
+                        c.send(b"vpspanel")
+                except OSError:
+                    pass                                     # TCP: la conexion sigue en marcha
+        try:
+            d, de = oye.recvfrom(128)
+        except socket.timeout:
+            continue
+        h = (d[0] & 15) * 4
+        if de[2] != 0 or d[12:16] != dir_ip or len(d) < h + 14:       # 0: paquete que entra
+            continue
+        if d[9] == 17 or d[9] == 6 and d[h + 13] & 0x12 == 2:
+            visto.add((struct.unpack_from(">H", d, h + 2)[0], "udp" if d[9] == 17 else "tcp"))
+    return "abierto"
+
+
+MODES = {"vmess": p_vmess, "llega": p_llega, "banner": p_banner, "ws": p_ws, "tls": p_tls, "connect": p_connect, "socks5": p_socks5,
          "v2ws": p_v2ws, "v2wss": p_v2wss, "udpgw": p_udpgw, "dns": p_dns, "ovpn": p_ovpn, "http": p_http, "tcp": p_tcp,
          "hello": p_hello, "tlshello": p_tlshello, "udp": p_udp, "wg": p_wg, "hcr": p_hcr, "hcrping": p_hcrping}
 
@@ -6367,6 +6527,7 @@ desconecta) y con el mismo candado que el panel y vps-cleanup.
   vps-v2user renueva NOMBRE FECHA        cambia su vencimiento (y V2Ray la vuelve a aceptar si estaba vencida)
   vps-v2user clientes                    las cuentas vigentes, en JSON (para escribir config.json de nuevo)
   vps-v2user alta NOMBRE UUID | baja NOMBRE     solo en el V2Ray en marcha (0 si V2Ray lo confirmo)
+  vps-v2user quita ENTRADA               igual, con una entrada entera (un puerto): las demas ni se enteran
 
 Las lineas de v2ray.db que no se entienden se conservan tal cual."""
 import fcntl
@@ -6404,13 +6565,16 @@ def tipo(nombre, dato):
 
 
 def en_marcha(op, entrada):
+    return llama("AlterInbound", campo(1, entrada) + campo(2, op))
+
+
+def llama(metodo, m):
     import subprocess
     if not os.path.exists(SOCK):
         return False
-    m = campo(1, entrada) + campo(2, op)
     r = subprocess.run(["curl", "-sS", "-m", "5", "--unix-socket", SOCK, "--http2-prior-knowledge", "-D", "-", "-o", "/dev/null",
                         "-H", "content-type: application/grpc", "-H", "te: trailers", "--data-binary", "@-",
-                        "http://localhost/" + CMD + "HandlerService/AlterInbound"],
+                        "http://localhost/" + CMD + "HandlerService/" + metodo],
                        input=b"\0" + len(m).to_bytes(4, "big") + m, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     return b"grpc-status: 0" in r.stdout
 
@@ -6611,6 +6775,8 @@ def main(a):
         return 0 if alta(a[1], a[2]) else 1
     if len(a) == 2 and a[0] == "baja":
         return 0 if baja(a[1]) else 1
+    if len(a) == 2 and a[0] == "quita":
+        return 0 if llama("RemoveInbound", campo(1, a[1])) else 1
     print(__doc__)
     return 2
 
@@ -6829,7 +6995,7 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
     [[ $v == 8 ]] && rm -f "$BASE/motor.off"      # la 3.10.0 la ponia sola si su motor fallaba: se prueba el nuevo
     m=$(stat -c %Y "$MOTOR" 2>/dev/null)
     if install_motor; then
-      if [[ ! $v =~ ^(9|1[0-2])$ || -n $RAM_NEW || $m != "$(stat -c %Y "$MOTOR")" ]]; then     # desde la 4.0.0 los proxies no cambian: ni se reinician
+      if [[ ! $v =~ ^(9|1[0-3])$ || -n $RAM_NEW || $m != "$(stat -c %Y "$MOTOR")" ]]; then     # desde la 4.0.0 los proxies no cambian: ni se reinician
         info "Aplicando el motor nuevo a los proxies (se reconectan una vez)..."
         for k in $usa; do
           if [[ $k == veil ]]; then ( veil_fw_tool; veil_unit; veil_check || { touch "$BASE/motor.off.veil"; veil_unit; } ) >/dev/null 2>&1
@@ -6843,8 +7009,9 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
     fi
   fi
   [[ -n $RAM_NEW ]] && leg_on && netopt_on && { leg_red_off; netopt_apply quiet; }      # la memoria TCP va con la RAM
+  [[ -f $V2VLESS ]] || v2_vless_fuera              # hasta la 4.3.1 se encendia solo
   svc_upgrade
-  if proto_installed udp && [[ ! $v =~ ^1[0-2]$ || -n $RAM_NEW ]]; then          # desde la 4.1.0 no cambia nada: ni se reinicia
+  if proto_installed udp && [[ ! $v =~ ^1[0-3]$ || -n $RAM_NEW ]]; then          # desde la 4.1.0 no cambia nada: ni se reinicia
     [[ $v == "$HELPERS_V" ]] || info "Aplicando las mejoras de UDP Custom (se reconecta una vez)..."
     apply_proto udp >/dev/null 2>&1
     [[ -s $UDP_ACEL ]] || ! apt_busy || rm -f "$BASE/.helpers"      # sin compilador y apt ocupado: la proxima vez
@@ -7429,7 +7596,7 @@ v2_test() {   # valida la configuracion antes de reiniciar; muestra el error de 
 #    oficial (ya verificado) en la que solo cambia ese numero. El archivo oficial no se toca. La copia se prueba con 600
 #    conexiones VMess reales antes de usarla y, si algo falla, sigue el oficial.
 #  - VLESS no lleva esa lista ni cifra otra vez lo que ya va cifrado: cerca de un tercio menos de CPU y una quinta parte menos
-#    de RAM. Se ofrece en otro puerto con las mismas cuentas; los enlaces VMess de siempre siguen sirviendo.
+#    de RAM. Viene apagado (necesita otro puerto, abierto tambien en el proveedor); si se enciende, usa las mismas cuentas.
 #  - Con VMess, V2Ray guardaba cada conexion 10 segundos despues de que la app la cerrara. Con 600 nuevas por segundo eran 766 MB
 #    de RAM; esperando 2-3 segundos son menos de la mitad.
 #  - Cada conexion dejaba una linea en el registro del sistema, y una que no llegaba a entrar ocupaba su sitio un minuto.
@@ -7450,10 +7617,11 @@ v2_leg() {   # pone en config.json lo del modo, o lo quita si se desactivo. 0 = 
   [[ -s $V2CFG ]] && command -v jq >/dev/null 2>&1 || return 1
   if leg_on; then
     on=true
-    if ! v2_vless_on; then                         # la primera vez: un puerto libre (si no lo hay, sin VLESS)
+    if [[ ! -f $V2VLESS ]]; then p=0
+    elif ! v2_vless_on; then                       # la primera vez: un puerto libre (si no lo hay, sin VLESS)
       if v2_vless_libre; then [[ $PORT_VLESS == "$p" ]] || save_ports; p=$PORT_VLESS; else p=0; fi
     fi
-  elif ! grep -q '"tag": *"vless-legendario"' "$V2CFG"; then return 1; fi
+  elif ! grep -qE '"tag": *"vless-legendario"|"loglevel": *"error"' "$V2CFG"; then return 1; fi      # sin nada del modo
   t=$(mktemp --suffix=.json) || return 1
   if jq --argjson on "$on" --argjson b "$(v2_buf)" --argjson p "$p" '
           [.inbounds[]? | select(.protocol == "vmess")][0] as $m
@@ -7693,10 +7861,83 @@ v2_vless_port() {
   [[ -z $n ]] && { info "Sin cambios"; return 0; }
   port_check vless "$n" || { err "$MSG"; return 1; }
   [[ $PCHK == "$PORT_VLESS" ]] && { info "Sin cambios"; return 0; }
+  port_igual vless "$PCHK" || { info "Sin cambios: sigue en el $PORT_VLESS"; return 0; }
   port_set vless "$PCHK"
   ok "Puerto de VLESS: $PCHK"
   apply_proto v2ray
   info "Copia otra vez los enlaces VLESS (USUARIO LEGENDARIO > 2)."
+}
+
+v2_vless_fuera() {   # apaga VLESS sin reiniciar V2Ray: a los que estan por VMess no se les corta
+  rm -f "${V2VLESS:?}"
+  v2_vless_on || return 0
+  v2_leg || return 1
+  if is_on v2ray; then
+    if /usr/local/bin/vps-v2user quita vless-legendario >> "$LOG" 2>&1; then run_dir && svc_stamp v2ray > "$RUN_DIR/stamp.v2ray" 2>/dev/null
+    else svc_restart v2ray; fi
+  fi
+  fw_sync
+  logln "VLESS apagado"
+  return 0
+}
+
+v2_vless_modo() {   # enciende o apaga VLESS
+  local c=''
+  if v2_vless_on; then
+    echo " Los enlaces VLESS dejan de servir; los VMESS, no."
+    rd "APAGAR VLESS? (s/N): " c
+    [[ $c == [sS]* ]] || return 3
+    v2_vless_fuera || { err "No se pudo apagar VLESS"; return 1; }
+    ok "VLESS apagado"
+    return 0
+  fi
+  echo " VLESS va por otro puerto, con las mismas cuentas."
+  echo " V2Ray se reinicia una vez. Con VMess ya basta."
+  rd "ENCENDER VLESS? (s/N): " c
+  [[ $c == [sS]* ]] || return 3
+  : > "$V2VLESS"
+  apply_proto v2ray
+  if ! v2_vless_on; then rm -f "${V2VLESS:?}"; warn "No hay un puerto libre para VLESS."; return 1; fi
+  ok "VLESS encendido en el puerto $PORT_VLESS"
+  port_entra vless "$PORT_VLESS"
+  info "Sus enlaces: USUARIO LEGENDARIO > 2."
+}
+
+v2_hora() {   # VMess rechaza a todos si la hora del VPS se aparta 2 minutos de la de los moviles  ->  1 si va mal, y lo dice
+  local d i
+  [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == no ]] || return 0
+  timedatectl set-ntp true >> "$LOG" 2>&1
+  for i in 1 2; do
+    d=$(curl -4sI --max-time 4 https://www.cloudflare.com 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: *//p')
+    [[ -n $d ]] && d=$(date -d "$d" +%s 2>/dev/null) || return 0          # no se puede comparar
+    d=$(( $(date +%s) - d )); d=${d#-}
+    (( d > 60 )) || return 0
+    (( i == 2 )) || sleep 6                                               # recien puesta en automatico: se le da tiempo
+  done
+  warn "La hora del VPS va mal ($(( (d + 30) / 60 )) minutos): asi"
+  warn "VMess no deja entrar a nadie. Ponla en"
+  warn "automatico: timedatectl set-ntp true"
+  return 1
+}
+
+v2_prueba() {   # uuid  ->  entra con esa cuenta por VMess, como un movil, y dice si funciona
+  local out='' s=- t
+  is_on v2ray || { warn "V2Ray esta detenido: nadie puede entrar."; return 1; }
+  ! v2_tls_active || s=$(get_host)
+  if ! out=$(probe vmess "$PORT_V2RAY" "$1" "$V2PATH" "$s"); then
+    logln "prueba de VMess en el $PORT_V2RAY: $out"
+    t=$SECONDS
+    out=$(check_proto v2ray) || { err "V2Ray no funciona: $out"; info "Prueba REPARAR / REINSTALAR en V2RAY."; return 1; }
+    # a los demas les contesta enseguida y a esta cuenta no: el V2Ray en marcha no la conoce. Al reiniciarlo lee su configuracion
+    (( SECONDS - t > 2 )) || { FORCE_RESTART=1 svc_restart v2ray; verify v2ray V2Ray >/dev/null 2>&1; }
+    out=$(probe vmess "$PORT_V2RAY" "$1" "$V2PATH" "$s") || { err "No entra por VMess: $out"; return 1; }
+  fi
+  v2_hora || return 1
+  case $(port_fuera "$PORT_V2RAY") in
+    cerrado) port_cerrado "$PORT_V2RAY" tcp; return 1 ;;
+    abierto) ok "Probado: entra por VMess en el puerto $PORT_V2RAY" ;;
+    *)       ok "Probado: V2Ray acepta la cuenta (puerto $PORT_V2RAY)" ;;
+  esac
 }
 
 v2_vless_link() {   # nombre uuid
@@ -9955,7 +10196,7 @@ proto_uninstall() {   # clave -> quita el servicio, el programa y su puerto del 
     squid)     run "Quitando squid" apt-get purge -y squid
                rm -f /etc/systemd/system/squid.service.d/vpspanel.conf ;;
     v2ray)     rm -f /usr/local/bin/v2ray "$V2CFG" /etc/systemd/system/v2ray.service       # las cuentas quedan en v2ray.db
-               rm -f "${V2BIN7:?}" "${BASE:?}/motor.off.v2ray"
+               rm -f "${V2BIN7:?}" "${BASE:?}/motor.off.v2ray" "${V2VLESS:?}"
                rm -rf "$V2TLS_DIR"; rm -f "$V2TLS_ON" /etc/letsencrypt/renewal-hooks/deploy/vpspanel-v2ray.sh
                rm -rf /usr/local/share/v2ray /etc/systemd/system/v2ray.service.d ;;
     udp)       /usr/local/bin/vps-fw udpclean "$PORT_UDP"; rm -rf /etc/udp-custom
@@ -12422,6 +12663,7 @@ v2_create() {
   exp=$(date -d "+$d days" +%F)
   /usr/local/bin/vps-v2user crea "$n" "$id" "$exp" >> "$LOG" 2>&1 || { err "No se pudo guardar la cuenta en v2ray.db"; return 1; }
   cls
+  ports_fresh
   title "CUENTA V2RAY CREADA CON EXITO!" "$GRN"
   field "CUENTA:" "$n"
   field "EXPIRA EN:" "${exp:8:2}/${exp:5:2}/${exp:0:4}"
@@ -12431,7 +12673,9 @@ v2_create() {
   field "PATH:" "$V2PATH"
   line_eq
   printf ' %sUUID%s\n %s\n\n' "$BLU" "$RST" "$id"
-  printf ' %sENLACE%s\n %s\n' "$BLU" "$RST" "$(v2_link "$n" "$id")"
+  printf ' %sENLACE%s\n %s\n\n' "$BLU" "$RST" "$(v2_link "$n" "$id")"
+  v2_prueba "$id"
+  return 0
 }
 
 v2_list() {
@@ -12552,7 +12796,7 @@ leg_activar() {   # prepara el VPS para LEG_N personas. Se puede repetir: solo c
   if proto_installed v2ray; then
     apply_proto v2ray
     grep -qs "^ExecStart=$V2BIN7 " "$V2DROP" && ok "V2Ray: filtro contra repeticiones ampliado"
-    if v2_vless_on; then ok "V2Ray: VLESS en el puerto $PORT_VLESS (mas ligero)"; else warn "No hay un puerto libre para VLESS."; fi
+    ! v2_vless_on || ok "V2Ray: VLESS en el puerto $PORT_VLESS"
   fi
   leg_pesos on
   ok "CPU: UDP Custom, V2Ray y WebSocket no se frenan entre si"
@@ -12714,7 +12958,8 @@ leg_pick() {   # deja en PICK el usuario legendario elegido (si solo hay uno, es
 }
 
 leg_ver() {   # usuario [titulo]  ->  todos sus datos, listos para copiar en la app
-  local u=$1 cl='' e='' id h c=''
+  local u=$1 cl='' e='' id h c='' FW=24
+  ports_fresh
   IFS='|' read -r _ cl e _ < <(grep -m1 "^$u|" "$USERDB")
   [[ -n $e ]] || { err "Usuario no encontrado"; return 1; }
   if [[ -f $V2CFG && -z $(leg_v2_id "$u") ]]; then         # se borro desde el menu de V2Ray, o V2Ray se instalo por fuera
@@ -12728,9 +12973,21 @@ leg_ver() {   # usuario [titulo]  ->  todos sus datos, listos para copiar en la 
   fi
   [[ -f $V2CFG ]] || { info "V2Ray no esta instalado: al instalarlo tambien entrara por ahi."; return 0; }
   [[ -n $id ]] || return 0
-  section "V2RAY"
-  v2_vless_on && printf ' %sVLESS (MAS LIGERO; PARA APPS QUE LO TENGAN):%s\n %s\n\n' "$BLU" "$RST" "$(v2_vless_link "$u" "$id")"
-  printf ' %sVMESS (SIRVE EN TODAS LAS APPS):%s\n %s\n' "$BLU" "$RST" "$(v2_link "$u" "$id")"
+  grep -qsF "$id" "$V2CFG" || leg_v2_fecha "$u" "$e"           # alguien la quito de V2Ray por fuera del panel: vuelve a entrar
+  section "V2RAY (VMESS)"
+  field "PUERTO:" "$PORT_V2RAY"
+  field "RED:" "ws"
+  v2_tls_active && field "TLS:" "SI (SNI: $h)"
+  field "PATH:" "$V2PATH"
+  printf ' %sUUID:%s\n %s\n' "$BLU" "$RST" "$id"
+  printf ' %sENLACE:%s\n %s\n\n' "$BLU" "$RST" "$(v2_link "$u" "$id")"
+  v2_prueba "$id"
+  if v2_vless_on; then
+    section "V2RAY (VLESS)"
+    printf ' %s\n\n' "$(v2_vless_link "$u" "$id")"
+    port_entra vless "$PORT_VLESS"
+  fi
+  return 0
 }
 
 leg_vence() {
@@ -12853,11 +13110,11 @@ leg_capacidad() {   # que tiene este VPS para LEG_N personas y que le falta
   if proto_installed v2ray; then
     if grep -qs "^ExecStart=$V2BIN7 " "$V2DROP"; then nline "V2RAY VMESS:" "filtro ampliado" ok
     else nline "V2RAY VMESS:" "filtro de fabrica" warn; fi
-    if v2_vless_on; then nline "V2RAY VLESS:" "puerto $PORT_VLESS" ok; else nline "V2RAY VLESS:" "apagado" warn; fi
+    ! v2_vless_on || nline "V2RAY VLESS:" "puerto $PORT_VLESS" ok
   fi
   section "RAM PARA $LEG_N PERSONAS (APROX.)"       # MB por persona medidos con lineas lentas, que son las que mas gastan
   prow "UDP CUSTOM" "$(fmt_mb "$(( LEG_N * 7 / 10 ))")" "WEBSOCKET" "$(fmt_mb "$(( LEG_N / 2 ))")"
-  ! proto_installed v2ray || prow "V2RAY VLESS" "$(fmt_mb "$(( LEG_N * 11 / 10 ))")" "V2RAY VMESS" "$(fmt_mb "$(( LEG_N * 14 / 10 ))")"
+  ! proto_installed v2ray || prow "V2RAY VMESS" "$(fmt_mb "$(( LEG_N * 14 / 10 ))")"
   prow "LIBRE AHORA" "$(fmt_mb "${a:-0}")"
   line_eq
   echo " Lo demas lo pone la linea del VPS: se reparte entre"
@@ -12876,8 +13133,8 @@ leg_modo() {
     field "MODO $LEG_N:" "ACTIVADO" "$GRN"
     echo " Si lo quitas, los usuarios legendarios siguen, pero"
     echo " el VPS deja de estar preparado para tanta gente."
-    echo " V2Ray se reinicia una vez y sus enlaces VLESS dejan"
-    echo " de servir (los VMESS siguen)."
+    echo " V2Ray se reinicia una vez. Los enlaces VMESS siguen"
+    if v2_vless_on; then echo " sirviendo; los VLESS, no."; else echo " sirviendo."; fi
     menu_end "VOLVER" "$BTN_REDW"
     rd "QUITARLO? (s/N): " c
     [[ $c == [sS]* ]] || return 3
@@ -12945,10 +13202,19 @@ save_ports() {
     echo "V2PATH=$V2PATH"
     ! leg_on || echo "PORT_VLESS=$PORT_VLESS"
   } > "$BASE/ports.conf"
+  ports_seen
+}
+
+ports_seen() { PORTS_TXT=''; [[ ! -f $BASE/ports.conf ]] || IFS= read -rd '' PORTS_TXT < "$BASE/ports.conf"; return 0; }
+ports_fresh() {   # otra sesion del panel cambio los puertos: esta toma los nuevos (si no, daria enlaces viejos o los pondria otra vez)
+  local antes=${PORTS_TXT:-}
+  ports_seen
+  [[ $PORTS_TXT == "$antes" ]] || load_ports
 }
 
 load_ports() {   # lee /etc/vpspanel/ports.conf validando cada linea
   local l k v h=''
+  ports_seen
   if [[ -f $BASE/ports.conf ]]; then
     while IFS= read -r l; do
       k=${l%%=*}; v=${l#*=}
@@ -12994,7 +13260,7 @@ port_check() {   # clave puerto -> 0 si sirve (deja el numero en PCHK); si no, e
     if { is_udp_key "$o" && is_udp_key "$k"; } || { ! is_udp_key "$o" && ! is_udp_key "$k"; }; then
       for x in $(key_ports "$o"); do
         for q in $p $( [[ $k == psiphon ]] && echo $(( p + 1 )) ); do
-          if (( x == q )); then MSG="Ya lo usa ${o^^} en este panel."; return 1; fi
+          if (( x == q )); then MSG="Ya lo usa ${o^^}: cambia antes el suyo."; return 1; fi
         done
       done
     fi
@@ -13100,14 +13366,24 @@ apply_chain() {   # clave -> la aplica y tambien a los que dependen de su puerto
 }
 
 proto_port() {   # clave
-  local k=$1 v cur; cur=$(pget "$k")
+  local k=$1 v cur PORT_YA=''; cur=$(pget "$k")
   rd0 "Nuevo puerto para ${k^^} [$cur]: " v || return 3
   [[ -z $v ]] && { info "Sin cambios"; return 0; }
   port_check "$k" "$v" || { err "$MSG"; return 1; }
   [[ $PCHK == "$cur" ]] && { info "Sin cambios"; return 0; }
+  port_igual "$k" "$PCHK" || { info "Sin cambios: sigue en el $cur"; return 0; }
+  PORT_YA="$k $PCHK"
   port_set "$k" "$PCHK"
   ok "Puerto de ${k^^}: $PCHK"
   if proto_installed "$k"; then info "Aplicando (se reinician los servicios afectados)..."; apply_chain "$k"; fi
+  [[ $k != v2ray ]] || v2_otro_puerto "$cur"
+  return 0
+}
+
+v2_otro_puerto() {   # puerto de antes
+  [[ -s $V2DB && -n $1 && $1 != "$PORT_V2RAY" ]] || return 0
+  info "Copia otra vez los enlaces de V2Ray: los"
+  info "de antes son del puerto $1 y no sirven."
 }
 
 ports_wizard() {   # pregunta el puerto de cada protocolo; ENTER conserva el actual; 0 vuelve sin guardar (3)
@@ -13127,7 +13403,9 @@ ports_wizard() {   # pregunta el puerto de cada protocolo; ENTER conserva el act
       fi
       [[ -z $v ]] && break
       if port_check "$k" "$v"; then
-        [[ $PCHK != "$cur" ]] && { was[$k]=$cur; port_set "$k" "$PCHK"; cur=$PCHK; ch+=("$k"); }
+        [[ $PCHK == "$cur" ]] && break
+        port_igual "$k" "$PCHK" || continue
+        was[$k]=$cur; port_set "$k" "$PCHK"; cur=$PCHK; ch+=("$k")
         break
       fi
       warn "$MSG"
@@ -13135,11 +13413,12 @@ ports_wizard() {   # pregunta el puerto de cada protocolo; ENTER conserva el act
   done
   ok "Puertos guardados"
   for k in "${ch[@]}"; do apply_chain "$k"; done
+  v2_otro_puerto "${was[v2ray]:-}"
   return 0
 }
 
 ports_reset() {
-  local k c
+  local k c v2=$PORT_V2RAY
   menu_end1
   rd "Restaurar los puertos por defecto? (s/N): " c
   [[ $c == [sS] ]] || return 3
@@ -13150,6 +13429,7 @@ ports_reset() {
   ok "Puertos restaurados"
   for k in dropbear ws socks wsepro squid ssl v2ray badvpn openvpn ovpnudp wireguard slowdns udp psiphon hcr; do apply_proto "$k"; done
   fw_sync
+  v2_otro_puerto "$v2"
 }
 
 v2_path_set() {
@@ -13207,6 +13487,7 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
     pm_add "CAMBIAR PUERTO" port
     [[ $k == v2ray ]]   && pm_add "CAMBIAR PATH" path
     [[ $k == v2ray ]] && v2_vless_on && pm_add "CAMBIAR PUERTO DE VLESS" vless
+    if [[ $k == v2ray ]] && (( inst )) && leg_on; then act+=(vlessmodo); item_on "${#act[@]}" "VLESS (OTRO PUERTO)" v2_vless_on; fi
     [[ $k == slowdns ]] && pm_add "CAMBIAR NAMESERVER" ns
     if (( inst )); then
       case $k in
@@ -13238,6 +13519,7 @@ proto_menu() {   # clave nombre   (administrador de un protocolo)
       port)      proto_port "$k" ;;
       path)      v2_path_set ;;
       vless)     v2_vless_port ;;
+      vlessmodo) v2_vless_modo ;;
       ns)        slowdns_ns ;;
       ovpnfile)  if [[ $k == ovpnudp ]]; then ovpnudp_show; else ovpn_show; fi ;;
       veilon)    inst_veil ;;
@@ -13558,6 +13840,7 @@ main() {
   autostart_default
   banner_migrate
   helpers_update
+  [[ -f $V2VLESS ]] || v2_vless_fuera              # una sesion de la version anterior, aun abierta, lo enciende al tocar V2Ray
   panel_unlock
   case "${1:-}" in
     --install-all) data_recover; default_name; INSTALL_AUTO=1; netopt_update quiet; install_all; exit 0 ;;
