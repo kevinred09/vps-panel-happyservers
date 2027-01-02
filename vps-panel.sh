@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ======================================================================
-#  VPS PANEL v4.3.0 - instalador y administrador de protocolos para tuneles
+#  VPS PANEL v4.3.1 - instalador y administrador de protocolos para tuneles
 #  Compatible con HTTP Custom y apps similares.
 #  SSH, Dropbear, SSL, WebSocket, SOCKS Python, WS-ePro, Squid, V2Ray,
 #  BadVPN-UDPGW, UDP Custom, HCR Tunnel, SlowDNS, OpenVPN (TCP y UDP), WireGuard y Psiphon
@@ -197,6 +197,16 @@
 #  - Arreglado: con nombres de mas de 8 letras no se cumplia el limite de conexiones ni salian en el monitor; con AUTO-ELIMINAR
 #    apagado una cuenta vencida seguia entrando por UDP Custom; y al recuperar una copia en un VPS nuevo no volvia V2Ray.
 #
+#  4.3.1: SSH YA NO SATURA EL PROCESADOR CON EL USUARIO LEGENDARIO. La interfaz no cambia.
+#  - El modo de 700 personas subia las entradas de SSH a 1400, pero no su limite de archivos abiertos (1024 de fabrica). sshd
+#    vigila un sitio por cada entrada posible: con mas sitios que archivos, el sistema rechaza la espera ("ppoll: Invalid
+#    argument") y se quedaba dando vueltas sin parar: un nucleo al 100 % sin nadie conectado y el puerto 22 sin responder.
+#    Ahora el limite sube a la vez y, si el VPS no deja subirlo, las entradas se ajustan a lo que cabe.
+#    Medido con 2 nucleos y 700 entrando a la vez por SSH directo: entran las 700 en 17 s y, ya dentro, 0 % de CPU en reposo.
+#  - El vigilante solo miraba si SSH estaba caido, y colgado seguia saliendo como activo: ahora prueba que responda, como con
+#    los demas servicios, y si no lo reinicia (sin cortar a quien ya esta conectado).
+#  - Se aplica solo al abrir el panel actualizado. Solo se reinicia SSH, y las sesiones abiertas siguen.
+#
 #  Interfaz: replica el panel de referencia (colores RGB exactos, lineas de 53
 #  columnas). Todo el aspecto visual esta en el bloque "Interfaz".
 #    VPSPANEL_COLOR=256 vpspanel       terminal sin colores de 24 bits (aproximado)
@@ -210,7 +220,7 @@ export VPSPANEL_ACTIVE=1
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}
 
 # ------------------------------ Configuracion -------------------------
-VERSION=4.3.0
+VERSION=4.3.1
 PREP_V=3      # version de la preparacion del sistema (se repite si cambia)
 NAME_MAX=24        # largo maximo del nombre del VPS (se muestra en el titulo)
 DEF_PASS=xxxx      # contrasena por defecto de las cuentas SSH (ENTER en el campo la escribe sola)
@@ -250,7 +260,7 @@ BK_KEEP_EV=15              # copias manuales y de antes de actualizar, restaurar
 BK_FORMAT=1                # formato de las copias (MANIFEST: format=1)
 SCRIPT_BK=$BK_DIR/scripts  # versiones anteriores del panel (vps-rollback)
 PANEL_BIN=${VPSPANEL_BIN:-/usr/local/bin/vpspanel}
-HELPERS_V=12               # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
+HELPERS_V=13               # version de los ayudantes (vps-proxy.py, cron...) y ajustes de servicios: si cambia, se aplican solos
 # Enlace RAW del instalador en tu repositorio: en ACTUALIZAR PANEL basta con ENTER. Si alguna vez
 # actualizas desde otro enlace, el panel recuerda ese (/etc/vpspanel/update.url) y lo usa primero.
 UPDATE_URL='https://raw.githubusercontent.com/kevinred09/vps-panel-happyservers/main/vps-panel.sh'
@@ -1080,7 +1090,7 @@ health_sync() {
   [[ -d $BASE ]] || return 0
   tmp=$(mktemp "$BASE/.tmp-XXXXXX") || return 0   # nombre propio: otra sesion puede estar escribiendo
   {
-    if unit_file ssh; then echo 'ssh|failed|0|'; else echo 'sshd|failed|0|'; fi
+    if unit_file ssh; then echo "ssh|banner|$SSH_PORT|"; else echo "sshd|banner|$SSH_PORT|"; fi    # colgado, systemd lo da por activo
     for k in "${PROTO_KEYS[@]}"; do
       proto_installed "$k" || continue
       x=''
@@ -6811,14 +6821,15 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
   [[ $v == "$HELPERS_V" && -z $RAM_NEW ]] && { [[ ! -x $MOTOR || -f $BASE/motor.off ]] || motor_ok; } && return 0
   [[ -n ${IP:-} ]] || init_env
   install_helpers >/dev/null 2>&1
-  grep -q '^IPQoS none' /etc/ssh/sshd_config.d/00-vpspanel.conf 2>/dev/null || cfg_ssh >/dev/null 2>&1
+  grep -qs '^IPQoS none' /etc/ssh/sshd_config.d/00-vpspanel.conf && grep -qsx "LimitNOFILE=$SSH_NOFILE" "$SSH_DROP" ||
+    cfg_ssh >/dev/null 2>&1
   for k in dropbear ws socks wsepro ssl badvpn hcr; do proto_installed "$k" && usa+=" $k"; done
   veil_installed && usa+=" veil"
   if [[ -n $usa ]]; then
     [[ $v == 8 ]] && rm -f "$BASE/motor.off"      # la 3.10.0 la ponia sola si su motor fallaba: se prueba el nuevo
     m=$(stat -c %Y "$MOTOR" 2>/dev/null)
     if install_motor; then
-      if [[ ! $v =~ ^(9|10|11)$ || -n $RAM_NEW || $m != "$(stat -c %Y "$MOTOR")" ]]; then     # desde la 4.0.0 los proxies no cambian: ni se reinician
+      if [[ ! $v =~ ^(9|1[0-2])$ || -n $RAM_NEW || $m != "$(stat -c %Y "$MOTOR")" ]]; then     # desde la 4.0.0 los proxies no cambian: ni se reinician
         info "Aplicando el motor nuevo a los proxies (se reconectan una vez)..."
         for k in $usa; do
           if [[ $k == veil ]]; then ( veil_fw_tool; veil_unit; veil_check || { touch "$BASE/motor.off.veil"; veil_unit; } ) >/dev/null 2>&1
@@ -6833,7 +6844,7 @@ helpers_update() {   # instalaciones anteriores o actualizadas: vps-cleanup, vps
   fi
   [[ -n $RAM_NEW ]] && leg_on && netopt_on && { leg_red_off; netopt_apply quiet; }      # la memoria TCP va con la RAM
   svc_upgrade
-  if proto_installed udp && [[ ! $v =~ ^1[01]$ || -n $RAM_NEW ]]; then          # desde la 4.1.0 no cambia nada: ni se reinicia
+  if proto_installed udp && [[ ! $v =~ ^1[0-2]$ || -n $RAM_NEW ]]; then          # desde la 4.1.0 no cambia nada: ni se reinicia
     [[ $v == "$HELPERS_V" ]] || info "Aplicando las mejoras de UDP Custom (se reconecta una vez)..."
     apply_proto udp >/dev/null 2>&1
     [[ -s $UDP_ACEL ]] || ! apt_busy || rm -f "$BASE/.helpers"      # sin compilador y apt ocupado: la proxima vez
@@ -6898,12 +6909,45 @@ ssh_legacy() {   # algoritmos extra con "+" (solo los que esta version de OpenSS
   return 0
 }
 
+# sshd espera con un solo ppoll() a sus puertos y a un sitio por cada entrada que permite MaxStartups, este o no ocupado. Si
+# son mas que su limite de archivos abiertos, el sistema rechaza la llamada y sshd la repite sin descanso: un nucleo al 100 % y
+# ninguna conexion atendida. El limite y MaxStartups van siempre juntos.
+SSH_NOFILE=65536
+SSH_DROP=/etc/systemd/system/ssh.service.d/vpspanel.conf
+ssh_limits() {
+  local t
+  printf -v t '[Service]\nTasksMax=infinity\nLimitNOFILE=%s' "$SSH_NOFILE"
+  [[ -f $SSH_DROP && $(< "$SSH_DROP") == "$t" ]] && return 0
+  mkdir -p "${SSH_DROP%/*}" && printf '%s\n' "$t" > "$SSH_DROP" && systemctl daemon-reload
+}
+ssh_archivos() {   # limite real del sshd en marcha: un contenedor u otro ajuste pueden dejarlo mas bajo de lo pedido
+  local u p=''
+  for u in ssh sshd; do
+    p=$(systemctl show -p MainPID --value "$u" 2>/dev/null)
+    [[ $p =~ ^[1-9][0-9]*$ ]] && break
+  done
+  [[ $p =~ ^[1-9][0-9]*$ ]] && awk '/^Max open files/ { print $4; exit }' "/proc/$p/limits" 2>/dev/null
+}
+ssh_entradas() { sshd -T 2>/dev/null | awk -v i="$1" '$1 == "maxstartups" { split($2, a, ":"); print a[i]; exit }'; }   # 1 o 3
+ssh_cabe() {   # el sshd en marcha puede con sus MaxStartups
+  local n m
+  n=$(ssh_archivos); m=$(ssh_entradas 3)
+  [[ $n =~ ^[0-9]+$ && $m =~ ^[0-9]+$ ]] || return 0                # no se puede comprobar
+  (( n >= m + 16 ))
+}
+ssh_ajusta() {   # si no puede, las entradas bajan a lo que cabe: antes menos a la vez que SSH colgado
+  local n
+  ssh_cabe && return 0
+  n=$(( $(ssh_archivos) - 16 )); (( n >= 16 )) || return 0
+  sed -i "s/^MaxStartups .*/MaxStartups $(( n * 3 / 4 )):30:$n/" /etc/ssh/sshd_config.d/00-vpspanel.conf
+  logln "sshd solo puede abrir $(( n + 16 )) archivos: MaxStartups baja a $n"
+  ssh_restart
+}
+
 # Por cada conexion de un usuario, PAM abria una sesion completa (un systemd --user por usuario, unos 3 MB) y rehacia el
 # mensaje de bienvenida del sistema. Las cuentas de tunel (shell /bin/false) no lo necesitan; las demas siguen igual.
 ssh_pam() {
   local f=/etc/pam.d/sshd t l='session [success=done default=ignore] pam_succeed_if.so quiet shell = /bin/false # vpspanel'
-  mkdir -p /etc/systemd/system/ssh.service.d && [[ -f /etc/systemd/system/ssh.service.d/vpspanel.conf ]] ||
-    { printf '[Service]\nTasksMax=infinity\n' > /etc/systemd/system/ssh.service.d/vpspanel.conf; systemctl daemon-reload; }
   [[ -f $f ]] && ! grep -q '# vpspanel$' "$f" && [[ -n $(find /lib /usr/lib -name pam_succeed_if.so 2>/dev/null | head -1) ]] || return 0
   t=$(mktemp) || return 0
   awk -v l="$l" '!p && /^[ \t]*(session|@include[ \t]+common-session)/ { print l; p = 1 } { print } END { exit !p }' "$f" > "$t" &&
@@ -6922,6 +6966,7 @@ cfg_ssh() {
   [[ -d /run/sshd ]] || install -d -m 0755 -o root -g root /run/sshd   # sshd -t la exige (root, 0755)
   grep -qE '^\s*Include\s+/etc/ssh/sshd_config\.d' /etc/ssh/sshd_config \
     || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+  ssh_limits
   ssh_pam
   hk=$(ssh_hostkeys)
   lg=$(ssh_legacy)
@@ -6966,6 +7011,7 @@ cfg_ssh() {
     logln "sshd_config: se comento PasswordAuthentication no"
   fi
   ssh_restart
+  ssh_ajusta
   return 0
 }
 
@@ -12442,7 +12488,8 @@ menu_v2() {
 # Se crean, se renuevan, vencen y se eliminan juntas; LEG_DB solo dice que nombres son legendarios.
 # Quitar el limite no basta para que entren y naveguen bien 700 personas: el "modo" prepara el VPS. Cada cambio sale de poner
 # 700 moviles con el mismo usuario y buscar donde se atascaban (en V2Ray, ver tambien "V2Ray con cientos de personas"):
-#  1. SSH directo (puerto 22): sshd empezaba a rechazar con 300 entradas a la vez; de 700, 166 se quedaban fuera.
+#  1. SSH directo (puerto 22): sshd empezaba a rechazar con 300 entradas a la vez; de 700, 166 se quedaban fuera. Con mas
+#     entradas necesita tambien mas archivos abiertos (ver ssh_limits): sin eso se queda colgado gastando un nucleo.
 #  2. RAM: con lineas lentas una sesion de OpenSSH ocupa 2,8 MB y una de Dropbear 0,24. Las sesiones de WebSocket, SSL, SOCKS
 #     y HCR usan OpenSSH (gasta menos CPU por MB) mientras sobre RAM y pasan solas a Dropbear bastante antes de que falte.
 #  3. CPU: con todos los nucleos ocupados, cientos de procesos de SSH dejaban sin turno a UDP Custom (un solo proceso): su
@@ -12498,7 +12545,7 @@ leg_activar() {   # prepara el VPS para LEG_N personas. Se puede repetir: solo c
   netopt_apply quiet
   log_use legendario "Preparar el VPS para $LEG_N personas"
   ok "Red: colas, conntrack y memoria TCP ampliadas"
-  cfg_ssh && ok "SSH: admite $(( LEG_N * 3 / 2 )) entradas a la vez"
+  cfg_ssh && ok "SSH: admite $(ssh_entradas 1) entradas a la vez"
   for k in ws socks wsepro ssl hcr; do apply_proto "$k" >/dev/null 2>&1; done
   if proto_installed dropbear; then ok "WebSocket y SSL: con poca RAM pasan a Dropbear"
   else warn "Sin Dropbear cada persona gasta mucha mas RAM: instalalo."; fi
@@ -12792,8 +12839,8 @@ leg_capacidad() {   # que tiene este VPS para LEG_N personas y que le falta
   elif (( r < 3000 )); then nline "SWAP:" "sin swap (activa el 18)" warn
   else nline "SWAP:" "no hace falta" ok; fi
   if leg_on; then nline "MODO $LEG_N:" "activado" ok; else nline "MODO $LEG_N:" "apagado (opcion 8)" bad; fi
-  x=$(sshd -T 2>/dev/null | awk '$1 == "maxstartups" { split($2, a, ":"); print a[1]; exit }')
-  if (( ${x:-0} >= LEG_N )); then st=ok; else st=bad; fi
+  x=$(ssh_entradas 1)
+  if (( ${x:-0} >= LEG_N )) && ssh_cabe; then st=ok; else st=bad; fi
   nline "SSH DIRECTO:" "${x:-?} entradas a la vez" "$st"
   x=$(sysv net.core.somaxconn); if (( ${x:-0} >= LEG_N * 10 )); then st=ok; else st=warn; fi
   nline "COLAS DE RED:" "${x:-?} por servicio" "$st"
